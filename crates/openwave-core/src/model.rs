@@ -153,6 +153,7 @@ pub enum DeviceSetting {
     HeadphoneDb(f64),
     Phantom(bool),
     LowImpedance(bool),
+    LowCut(bool),
     MonitorMix(u16),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

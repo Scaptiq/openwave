@@ -725,7 +725,14 @@ impl UnitBackend for SyncedDevice {
             protocol::validate_setting(self.vendor.unit.profile, *setting)?;
         }
         let mut config = self.vendor.read_config()?;
-        let before = (self.vendor.unit.profile == ProfileId::XlrDockMk2).then(|| config.clone());
+        let before = self
+            .vendor
+            .unit
+            .profile
+            .profile()
+            .legacy
+            .is_none()
+            .then(|| config.clone());
         for setting in settings {
             config.apply(*setting)?;
         }

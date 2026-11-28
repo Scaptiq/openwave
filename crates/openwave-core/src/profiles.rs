@@ -117,6 +117,9 @@ impl DeviceProfile {
             None => true,
         }
     }
+    pub const fn has_low_cut(&self) -> bool {
+        matches!(self.id, ProfileId::WaveXlrMk2)
+    }
     pub const fn hp_min_db(&self) -> f64 {
         if self.legacy.is_some() { -128.0 } else { -60.0 }
     }

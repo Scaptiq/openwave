@@ -29,6 +29,7 @@ pub struct Sidebar {
     gain: DeviceSlider,
     gain_lock: gtk::ToggleButton,
     phantom: adw::SwitchRow,
+    low_cut: adw::SwitchRow,
     knob: gtk::Label,
     knob_row: adw::ActionRow,
     headphone: DeviceSlider,
@@ -138,6 +139,11 @@ impl Sidebar {
             .subtitle("For condenser microphones. Leave off for dynamic mics.")
             .build();
         microphone.add(&phantom);
+        let low_cut = adw::SwitchRow::builder()
+            .title("Low Cut")
+            .subtitle("Hardware high-pass filter")
+            .build();
+        microphone.add(&low_cut);
         let (knob_row, knob) = value_row("Knob Controls", 0);
         knob_row.set_subtitle("What the physical knob adjusts");
         knob.remove_css_class("monospace");
@@ -243,6 +249,7 @@ impl Sidebar {
         for (row, setting) in [
             (&mute, DeviceSetting::Mute as fn(bool) -> DeviceSetting),
             (&phantom, DeviceSetting::Phantom),
+            (&low_cut, DeviceSetting::LowCut),
             (&low_z, DeviceSetting::LowImpedance),
         ] {
             let interaction = interaction.clone();
@@ -382,6 +389,7 @@ impl Sidebar {
             gain,
             gain_lock,
             phantom,
+            low_cut,
             knob,
             knob_row,
             headphone,
@@ -464,6 +472,8 @@ impl Sidebar {
         self.info.set_sensitive(selected.is_some());
         self.phantom
             .set_visible(selected.is_some_and(|unit| unit.id.profile.profile().has_phantom()));
+        self.low_cut
+            .set_visible(selected.is_some_and(|unit| unit.id.profile.profile().has_low_cut()));
         self.low_z
             .set_visible(selected.is_some_and(|unit| unit.id.profile.profile().has_low_z()));
         let has_monitor = selected.is_some_and(|unit| unit.id.profile.profile().has_monitor_mix());
@@ -514,6 +524,7 @@ impl Sidebar {
         let mut headphone = state.map(|state| state.hp_volume_db);
         let mut phantom = state.and_then(|state| state.phantom);
         let mut low_z = state.and_then(|state| state.low_impedance);
+        let mut low_cut = state.and_then(|state| state.low_cut);
         let mut monitor = state.and_then(|state| state.monitor_mix);
         if let Some(intents) = unit.and_then(|unit| snapshot.unit_intents.get(&unit.id)) {
             for intent in intents {
@@ -522,6 +533,7 @@ impl Sidebar {
                     DeviceSetting::HeadphoneDb(value) => headphone = Some(value),
                     DeviceSetting::Phantom(value) => phantom = Some(value),
                     DeviceSetting::LowImpedance(value) => low_z = Some(value),
+                    DeviceSetting::LowCut(value) => low_cut = Some(value),
                     DeviceSetting::MonitorMix(value) => monitor = Some(value),
                     DeviceSetting::Mute(_) => {}
                 }
@@ -557,6 +569,8 @@ impl Sidebar {
         self.phantom.set_active(phantom.unwrap_or(false));
         self.low_z.set_sensitive(low_z.is_some());
         self.low_z.set_active(low_z.unwrap_or(false));
+        self.low_cut.set_sensitive(low_cut.is_some());
+        self.low_cut.set_active(low_cut.unwrap_or(false));
         self.monitor.render(
             unit.and_then(|unit| monitor.map(|raw| (unit.id, f64::from(raw)))),
             true,

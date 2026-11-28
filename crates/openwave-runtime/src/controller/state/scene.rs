@@ -53,6 +53,11 @@ impl Controller {
                         } else {
                             None
                         },
+                        low_cut: if profile.has_low_cut() {
+                            state.low_cut
+                        } else {
+                            None
+                        },
                         monitor_mix: if profile.has_monitor_mix() {
                             state.monitor_mix
                         } else {
@@ -230,6 +235,7 @@ impl Controller {
                     entry.patch.low_impedance.is_some(),
                     SettingField::LowImpedance,
                 ),
+                (entry.patch.low_cut.is_some(), SettingField::LowCut),
                 (entry.patch.monitor_mix.is_some(), SettingField::Monitor),
             ] {
                 if present {
@@ -411,6 +417,13 @@ impl Controller {
                     settings.push(DeviceSetting::LowImpedance(low_z));
                 } else {
                     skip("low impedance", "Unsupported by this profile");
+                }
+            }
+            if let Some(low_cut) = patch.low_cut {
+                if profile.has_low_cut() {
+                    settings.push(DeviceSetting::LowCut(low_cut));
+                } else {
+                    skip("low cut", "Unsupported by this profile");
                 }
             }
             if let Some(monitor) = patch.monitor_mix {

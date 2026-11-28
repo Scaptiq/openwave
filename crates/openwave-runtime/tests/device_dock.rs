@@ -127,6 +127,9 @@ mod device {
         }
     }
     fn fixture() -> (SyncedDevice, Arc<Mutex<DockMemory>>) {
+        fixture_for(ProfileId::XlrDockMk2)
+    }
+    fn fixture_for(profile: ProfileId) -> (SyncedDevice, Arc<Mutex<DockMemory>>) {
         let mut settings = vec![0xa5; 38];
         settings[0] = 30;
         settings[1] = 0xba; // Phantom on, mute off, unrelated DSP flags preserved.
@@ -144,7 +147,7 @@ mod device {
         }));
         let vendor = VendorDevice {
             unit: UnitId {
-                profile: ProfileId::XlrDockMk2,
+                profile,
                 bus: 3,
                 address: 8,
                 incarnation: 1,
@@ -207,6 +210,23 @@ mod device {
         assert_eq!(m.blocks[&5], [50, 0xf7]);
         assert_eq!(m.blocks[&1], [150, 11, 22, 33, 44, 55]);
         assert_eq!(m.blocks[&4][1] & 2, 2);
+    }
+
+    #[test]
+    fn wave_xlr_mk2_writes_each_changed_vendor_block() {
+        let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+        backend
+            .apply(&[
+                DeviceSetting::LowCut(true),
+                DeviceSetting::HeadphoneDb(-20.0),
+                DeviceSetting::MonitorMix(150),
+            ])
+            .unwrap();
+        let memory = fixture_lock(&memory);
+        assert_eq!(memory.writes, [4, 5, 1]);
+        assert_eq!(memory.blocks[&4][1] & 0x10, 0x10);
+        assert_eq!(memory.blocks[&5][0], 80);
+        assert_eq!(memory.blocks[&1][0], 150);
     }
 
     #[test]

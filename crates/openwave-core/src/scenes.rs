@@ -87,6 +87,8 @@ pub struct HardwarePatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub low_impedance: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_cut: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub monitor_mix: Option<u16>,
 }
 
@@ -213,6 +215,7 @@ impl HardwarePatch {
             mute: boolean(&mut map, "mute")?,
             hp_volume_db: number(&mut map, "hp_volume_db", -128.0, 0.0)?,
             low_impedance: boolean(&mut map, "low_impedance")?,
+            low_cut: boolean(&mut map, "low_cut")?,
             monitor_mix: integer(&mut map, "monitor_mix")?,
         };
         unsupported(&map, "hardware patch")?;

@@ -5,7 +5,7 @@ OpenWave enables exact VID:PID profiles, not a family-wide match on the word “
 | Product / variant | PID | Software scope |
 |---|---|---|
 | Wave XLR | `007d` | Enabled XLR profile: 34-byte config, 10-byte meter, 51-byte device info |
-| Wave XLR MK.2 | `00b6` | Enabled vendor-block profile on interface 3; gain, mute, 48 V, headphones, low impedance and monitor mix |
+| Wave XLR MK.2 | `00b6` | Enabled vendor-block profile on interface 3; gain, mute, 48 V, low cut, headphones, low impedance and monitor mix |
 | Wave:3 | `0070` | Enabled microphone profile: 16-byte config, 8-byte meter, 64-byte device info |
 | XLR Dock MK.2 | `00c7` | Enabled three-block vendor protocol; read-only `0103` / `0203` bank detection |
 | Any other PID, including `00a6` | Other | Not enabled by these profiles |
@@ -21,6 +21,7 @@ OpenWave enables exact VID:PID profiles, not a family-wide match on the word “
 | Headphone volume | Signed Q8.8 dB | Signed Q8.8 dB | −60 to 0 dB, quarter-dB steps |
 | 48 V phantom power | Yes, config byte 6 | No | Yes, settings byte 1 bit 1 |
 | Low impedance mode | Yes | No | Yes |
+| Low cut | Host-side effect | Host-side effect | Wave XLR MK.2 settings byte 1 bit 4 |
 | Microphone/PC monitor mix | No | Yes, 0–100% | Yes, 0–200 raw (0 = mic, 200 = PC) |
 | Knob mode, firmware/API/serial, meters | Profile-defined | Profile-defined | No physical knob; USB descriptor serial; firmware/API unavailable; PCM meters |
 

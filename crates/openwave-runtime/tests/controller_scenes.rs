@@ -252,6 +252,7 @@ impl Fixture {
                     DeviceSetting::Mute(value) => state.muted = *value,
                     DeviceSetting::HeadphoneDb(value) => state.hp_volume_db = *value,
                     DeviceSetting::LowImpedance(value) => state.low_impedance = Some(*value),
+                    DeviceSetting::LowCut(value) => state.low_cut = Some(*value),
                     DeviceSetting::MonitorMix(value) => state.monitor_mix = Some(*value),
                     DeviceSetting::Phantom(_) => panic!("scene submitted phantom"),
                 }
@@ -282,7 +283,7 @@ impl Drop for Fixture {
 fn device_state(profile: ProfileId) -> DeviceState {
     match profile.profile().legacy {
         Some(legacy) => ConfigBuffer::decode(profile, &vec![0; legacy.config_len]),
-        None => ConfigBuffer::decode_dock(&[0; 38], &[0; 2], &[0; 6]),
+        None => ConfigBuffer::decode_vendor(profile, &[0; 38], &[0; 2], &[0; 6]),
     }
     .unwrap()
     .state()

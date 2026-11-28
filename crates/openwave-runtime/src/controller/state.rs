@@ -21,6 +21,7 @@ enum SettingField {
     Headphones,
     Phantom,
     LowImpedance,
+    LowCut,
     Monitor,
 }
 fn setting_field(setting: DeviceSetting) -> SettingField {
@@ -30,6 +31,7 @@ fn setting_field(setting: DeviceSetting) -> SettingField {
         DeviceSetting::HeadphoneDb(_) => SettingField::Headphones,
         DeviceSetting::Phantom(_) => SettingField::Phantom,
         DeviceSetting::LowImpedance(_) => SettingField::LowImpedance,
+        DeviceSetting::LowCut(_) => SettingField::LowCut,
         DeviceSetting::MonitorMix(_) => SettingField::Monitor,
     }
 }

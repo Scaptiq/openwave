@@ -49,6 +49,7 @@ pub struct DeviceState {
     pub hp_volume_db: f64,
     pub phantom: Option<bool>,
     pub low_impedance: Option<bool>,
+    pub low_cut: Option<bool>,
     pub monitor_mix: Option<u16>,
     pub knob_mode: KnobMode,
 }
@@ -147,6 +148,7 @@ impl ConfigBuffer {
                 hp_volume_db: -f64::from(self.headphones[0]) / 4.0,
                 phantom: Some(self.bytes[1] & 2 != 0),
                 low_impedance: Some(self.headphones[1] & 2 != 0),
+                low_cut: profile.has_low_cut().then(|| self.bytes[1] & 0x10 != 0),
                 monitor_mix: Some(u16::from(self.monitor[0])),
                 knob_mode: KnobMode::None,
             };
@@ -163,6 +165,7 @@ impl ConfigBuffer {
                 / f64::from(profile.hp_scale),
             phantom: p.off_phantom.map(|offset| self.bytes[offset] != 0),
             low_impedance: p.off_low_z.map(|offset| self.bytes[offset] != 0),
+            low_cut: None,
             monitor_mix: p
                 .off_monitor_mix
                 .map(|offset| read_u16(&self.bytes, offset)),
@@ -189,6 +192,9 @@ impl ConfigBuffer {
                 DeviceSetting::LowImpedance(value) => {
                     self.headphones[1] = (self.headphones[1] & !2) | (u8::from(value) << 1);
                 }
+                DeviceSetting::LowCut(value) => {
+                    self.bytes[1] = (self.bytes[1] & !0x10) | (u8::from(value) << 4);
+                }
                 DeviceSetting::MonitorMix(value) => self.monitor[0] = value as u8,
             }
             return Ok(());
@@ -210,6 +216,7 @@ impl ConfigBuffer {
             DeviceSetting::MonitorMix(value) => {
                 self.put_u16(p.off_monitor_mix.expect("validated capability"), value)
             }
+            DeviceSetting::LowCut(_) => unreachable!("legacy profiles have no hardware low cut"),
         }
         Ok(())
     }
@@ -241,6 +248,7 @@ pub fn validate_setting(profile: ProfileId, setting: DeviceSetting) -> Result<De
         DeviceSetting::LowImpedance(_) if !p.has_low_z() => {
             return Err(unsupported("low impedance mode"));
         }
+        DeviceSetting::LowCut(_) if !p.has_low_cut() => return Err(unsupported("low cut")),
         DeviceSetting::MonitorMix(_) if !p.has_monitor_mix() => {
             return Err(unsupported("monitor mix"));
         }

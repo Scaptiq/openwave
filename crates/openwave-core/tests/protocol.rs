@@ -238,6 +238,10 @@ fn wave_xlr_mk2_uses_the_vendor_blocks_not_the_legacy_xlr_layout() {
         ConfigBuffer::decode_vendor(ProfileId::WaveXlrMk2, &settings, &[48, 0], &[100; 6]).unwrap();
     assert_eq!(config.state().gain_raw, 40);
     assert_eq!(config.state().phantom, Some(true));
+    assert_eq!(config.state().low_cut, Some(false));
+    config.apply(DeviceSetting::LowCut(true)).unwrap();
+    assert_eq!(config.state().low_cut, Some(true));
+    assert_eq!(config.as_bytes()[1] & 0x10, 0x10);
     config.apply(DeviceSetting::MonitorMix(150)).unwrap();
     assert_eq!(config.state().monitor_mix, Some(150));
     assert!(ConfigBuffer::decode(ProfileId::WaveXlrMk2, &[0; 34]).is_err());
@@ -284,6 +288,7 @@ fn dock_patches_preserve_reserved_bits_and_every_unrelated_block() {
                     expected_headphones[1] = (flags & !2) | (u8::from(on) << 1)
                 }
                 DeviceSetting::MonitorMix(_) => expected_monitor[0] = 200,
+                DeviceSetting::LowCut(_) => unreachable!("Dock MK.2 does not expose this control"),
             }
             let mut patched = original.clone();
             patched.apply(setting).unwrap();
