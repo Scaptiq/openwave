@@ -13,6 +13,7 @@ pub struct FxSettings {
     pub comp: bool,
     pub comp_thresh: f64,
     pub comp_ratio: f64,
+    pub clipguard: bool,
     pub eq_low: f64,
     pub eq_mid: f64,
     pub eq_high: f64,
@@ -29,6 +30,7 @@ impl Default for FxSettings {
             comp: false,
             comp_thresh: -18.0,
             comp_ratio: 3.0,
+            clipguard: false,
             eq_low: 0.0,
             eq_mid: 0.0,
             eq_high: 0.0,
@@ -53,13 +55,14 @@ impl FxSettings {
         let mut settings = Self::default();
         for (key, value) in object {
             match key.as_str() {
-                "gate" | "comp" | "mono" => {
+                "gate" | "comp" | "clipguard" | "mono" => {
                     let value = value.as_bool().ok_or_else(|| {
                         OperationError::invalid(format!("{key} must be a boolean"))
                     })?;
                     match key.as_str() {
                         "gate" => settings.gate = value,
                         "comp" => settings.comp = value,
+                        "clipguard" => settings.clipguard = value,
                         _ => settings.mono = value,
                     }
                 }
@@ -125,6 +128,7 @@ impl FxSettings {
         self.lowcut != 0
             || self.gate
             || (self.comp && self.comp_ratio > 1.0)
+            || self.clipguard
             || self.eq_low != 0.0
             || self.eq_mid != 0.0
             || self.eq_high != 0.0
@@ -139,6 +143,7 @@ impl FxSettings {
             "lowcut" => next.lowcut = if next.lowcut == 0 { 80 } else { 0 },
             "gate" => next.gate = !next.gate,
             "comp" => next.comp = !next.comp,
+            "clipguard" => next.clipguard = !next.clipguard,
             "mono" => next.mono = !next.mono,
             _ => return Err(OperationError::invalid("effect cannot be toggled")),
         }
@@ -268,6 +273,17 @@ pub fn render_fx_config(source: &Source, channels: u32, owner: &str) -> Result<O
                     "Knee radius (dB)":3.0,"Makeup gain (dB)":0.0
                 })),
                 Some("sc4m_1916"),
+                None,
+            );
+        }
+        if settings.clipguard {
+            add(
+                "clipguard",
+                "fast_lookahead_limiter",
+                Some(json!({
+                    "Input gain (dB)":0.0,"Limit (dB)":-1.0,"Release time (s)":0.1
+                })),
+                Some("fast_lookahead_limiter_1913"),
                 None,
             );
         }

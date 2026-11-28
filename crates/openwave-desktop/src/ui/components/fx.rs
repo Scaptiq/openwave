@@ -12,6 +12,7 @@ pub(crate) struct FxControls {
     lowcut: gtk::DropDown,
     gate: gtk::Switch,
     comp: gtk::Switch,
+    clipguard: gtk::Switch,
     mono: gtk::Switch,
     scales: Vec<gtk::Scale>,
     delay: gtk::SpinButton,
@@ -87,6 +88,18 @@ impl FxControls {
         let gate = switches[0].1.clone();
         let comp = switches[1].1.clone();
         let mono = switches[2].1.clone();
+        let clipguard = gtk::Switch::builder()
+            .halign(gtk::Align::Start)
+            .valign(gtk::Align::Center)
+            .build();
+        fx_row(&body, "Clip Guard", &clipguard);
+        let (guard, settings, callback) = (updating.clone(), value.clone(), changed.clone());
+        clipguard.connect_active_notify(move |switch| {
+            if !guard.get() {
+                settings.borrow_mut().clipguard = switch.is_active();
+                callback(settings.borrow().clone());
+            }
+        });
         let mut scales = Vec::new();
         for (index, title, low, high, step) in [
             (0, "Gate dB", -70.0, -20.0, 1.0),
@@ -162,6 +175,7 @@ impl FxControls {
             lowcut,
             gate,
             comp,
+            clipguard,
             mono,
             scales,
             delay,
@@ -177,6 +191,7 @@ impl FxControls {
         });
         self.gate.set_active(settings.gate);
         self.comp.set_active(settings.comp);
+        self.clipguard.set_active(settings.clipguard);
         self.mono.set_active(settings.mono);
         for (scale, value) in self.scales.iter().zip([
             settings.gate_thresh,

@@ -89,6 +89,22 @@ fn invalid_settings_fail_both_direct_and_serde_decoding() {
 }
 
 #[test]
+fn clip_guard_renders_a_lookahead_limiter_and_can_be_toggled() {
+    let mut settings = FxSettings::default();
+    settings.toggle("clipguard").unwrap();
+    assert!(settings.clipguard);
+    let record = source(json!({"clipguard":true}));
+    let graph = args(&record, 1);
+    assert!(
+        graph["filter.graph"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|node| node["plugin"] == "fast_lookahead_limiter_1913")
+    );
+}
+
+#[test]
 fn plugin_bounds_are_applied_before_rendering() {
     let record = source(
         json!({"gate":true,"gate_thresh":-1000,"comp":true,"comp_thresh":-1000,"comp_ratio":1000,"eq_low":-1000,"eq_mid":1000,"eq_high":1000,"delay_ms":1000}),
