@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 use openwave_core::{
     model::{OperationError, Result, UnitId},
     profiles::ProfileId,
-    protocol::{DOCK_BLOCKS, MAX_CONFIG_LEN},
+    protocol::{DOCK_BLOCKS, MAX_CONFIG_LEN, WAVE_XLR_MK2_BLOCKS},
 };
 use std::{
     io::{self, BufRead, Read, Write},
@@ -179,13 +179,17 @@ pub fn execute(
         ProbeCommand::Dump { wvalue, len } => {
             let p = device.profile().profile();
             let mut bytes = vec![0; usize::from(*len)];
-            let blocks = match p.legacy {
-                Some(p) => [
-                    ("config", p.wvalue_config, p.config_len),
-                    ("meter", p.wvalue_meter, p.meter_len),
-                    ("devinfo", p.wvalue_devinfo, p.devinfo_len),
-                ],
-                None => DOCK_BLOCKS,
+            let legacy_blocks = p.legacy.map(|legacy| {
+                [
+                    ("config", legacy.wvalue_config, legacy.config_len),
+                    ("meter", legacy.wvalue_meter, legacy.meter_len),
+                    ("devinfo", legacy.wvalue_devinfo, legacy.devinfo_len),
+                ]
+            });
+            let blocks: &[(&str, u16, usize)] = match legacy_blocks.as_ref() {
+                Some(blocks) => blocks,
+                None if device.profile() == ProfileId::WaveXlrMk2 => &WAVE_XLR_MK2_BLOCKS,
+                None => &DOCK_BLOCKS,
             };
             let mut first_error = None;
             for (name, selector, expected) in blocks {

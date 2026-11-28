@@ -257,11 +257,20 @@ impl VendorDevice {
             self.unit.profile,
             ProfileId::WaveXlrMk2 | ProfileId::XlrDockMk2
         ) {
-            let (_, _, length) = protocol::DOCK_BLOCKS.iter()
+            let blocks = if self.unit.profile == ProfileId::WaveXlrMk2 {
+                protocol::WAVE_XLR_MK2_BLOCKS.as_slice()
+            } else {
+                protocol::DOCK_BLOCKS.as_slice()
+            };
+            let (_, _, length) = blocks
+                .iter()
                 .find(|(_, block, _)| *block == selector)
-                .ok_or_else(|| OperationError::new(
-                    ErrorCode::Unsupported, "Unknown Dock block; only settings, headphones and monitor reads are enabled"
-                ))?;
+                .ok_or_else(|| {
+                    OperationError::new(
+                        ErrorCode::Unsupported,
+                        "Unknown vendor block; only documented profile blocks are enabled",
+                    )
+                })?;
             bytes.len().min(*length)
         } else {
             bytes.len()

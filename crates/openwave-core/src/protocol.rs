@@ -15,6 +15,14 @@ pub const MAX_METER_LEN: usize = 10;
 pub const MAX_INFO_LEN: usize = 117;
 pub const DOCK_BLOCKS: [(&str, u16, usize); 3] =
     [("settings", 4, 38), ("headphones", 5, 2), ("monitor", 1, 6)];
+/// Read-only documented blocks for the Wave XLR MK.2. The identity block is
+/// included for firmware/serial diagnostics; writes remain limited to settings.
+pub const WAVE_XLR_MK2_BLOCKS: [(&str, u16, usize); 4] = [
+    ("identity", 0, 117),
+    ("settings", 4, 38),
+    ("headphones", 5, 2),
+    ("monitor", 1, 6),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KnobMode {

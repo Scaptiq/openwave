@@ -2,8 +2,8 @@ use openwave_core::{
     model::{DeviceSetting, ErrorCode},
     profiles::ProfileId,
     protocol::{
-        ConfigBuffer, KnobMode, MeterLevels, decode_device_info, decode_meters,
-        decode_wave_xlr_mk2_info, validate_setting,
+        ConfigBuffer, KnobMode, MeterLevels, WAVE_XLR_MK2_BLOCKS, decode_device_info,
+        decode_meters, decode_wave_xlr_mk2_info, validate_setting,
     },
 };
 
@@ -187,6 +187,19 @@ fn wave_xlr_mk2_identity_exposes_only_documented_fields() {
     assert_eq!(info.firmware, "1.0.15");
     assert_eq!(info.serial, "MK2-123");
     assert!(decode_wave_xlr_mk2_info(&identity[..116]).is_err());
+}
+
+#[test]
+fn wave_xlr_mk2_diagnostics_allow_only_documented_blocks() {
+    assert_eq!(
+        WAVE_XLR_MK2_BLOCKS,
+        [
+            ("identity", 0, 117),
+            ("settings", 4, 38),
+            ("headphones", 5, 2),
+            ("monitor", 1, 6),
+        ]
+    );
 }
 
 #[test]
