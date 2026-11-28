@@ -7,10 +7,10 @@ use openwave_core::{
 fn only_exact_enabled_vid_pid_pairs_are_admitted() {
     for (vid, pid, expected) in [
         (0x0fd9, 0x007d, Some(ProfileId::WaveXlr)),
-        (0x0fd9, 0x00a6, Some(ProfileId::WaveXlrMk2)),
+        (0x0fd9, 0x00a6, None),
         (0x0fd9, 0x0070, Some(ProfileId::Wave3)),
         (0x0fd9, 0x00c7, Some(ProfileId::XlrDockMk2)),
-        (0x0fd9, 0x00b6, None),
+        (0x0fd9, 0x00b6, Some(ProfileId::WaveXlrMk2)),
         (0x0fd9, 0x9999, None),
         (0x046d, 0x007d, None),
     ] {
@@ -23,7 +23,7 @@ fn scan_preserves_duplicate_models_and_sorts_physical_locations() {
     let scan = supported_devices([
         UsbIdentity {
             vid: 0x0fd9,
-            pid: 0x00a6,
+            pid: 0x00b6,
             bus: 3,
             address: 2,
         },
@@ -41,7 +41,7 @@ fn scan_preserves_duplicate_models_and_sorts_physical_locations() {
         },
         UsbIdentity {
             vid: 0x0fd9,
-            pid: 0x00a6,
+            pid: 0x00b6,
             bus: 1,
             address: 5,
         },

@@ -5,7 +5,7 @@ fn main() {
         .join("../../VERSION");
     println!("cargo:rerun-if-changed={}", path.display());
     let text = fs::read_to_string(&path).expect("read release VERSION");
-    let version = text.strip_suffix('\n').unwrap_or(&text);
+    let version = text.trim_end_matches(['\r', '\n']);
     let parts: Vec<_> = version.split('.').collect();
     assert!(
         parts.len() == 3

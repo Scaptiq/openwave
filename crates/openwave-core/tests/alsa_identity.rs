@@ -20,10 +20,10 @@ fn unit(profile: ProfileId, address: u8) -> UnitId {
 fn card_pairing_requires_exact_vendor_product_bus_and_address() {
     let target = unit(ProfileId::WaveXlrMk2, 4);
     let cards = [
-        AlsaCardIdentity::parse(3, "0fd9:00a6", "011/007").unwrap(),
+        AlsaCardIdentity::parse(3, "0fd9:00b6", "011/007").unwrap(),
         AlsaCardIdentity::parse(4, "0fd9:007d", "002/004").unwrap(),
-        AlsaCardIdentity::parse(5, "0FD9:00A6\n", "002/004\n").unwrap(),
-        AlsaCardIdentity::parse(6, "046d:00a6", "002/004").unwrap(),
+        AlsaCardIdentity::parse(5, "0FD9:00B6\n", "002/004\n").unwrap(),
+        AlsaCardIdentity::parse(6, "046d:00b6", "002/004").unwrap(),
     ];
     assert_eq!(card_for_unit(target, &cards), Some(5));
     assert_eq!(card_for_unit(unit(ProfileId::Wave3, 4), &cards), None);
@@ -41,10 +41,10 @@ fn card_pairing_requires_exact_vendor_product_bus_and_address() {
         ),
         None
     );
-    assert!(AlsaCardIdentity::parse(3, "0fd9:00a6", "").is_err());
-    assert!(AlsaCardIdentity::parse(3, "0fd9:00a6", "002/999").is_err());
+    assert!(AlsaCardIdentity::parse(3, "0fd9:00b6", "").is_err());
+    assert!(AlsaCardIdentity::parse(3, "0fd9:00b6", "002/999").is_err());
     assert!(AlsaCardIdentity::parse(3, "Elgato", "002/004").is_err());
-    assert!(AlsaCardIdentity::parse(3, "0fd9:00a6", "2/4").is_err());
+    assert!(AlsaCardIdentity::parse(3, "0fd9:00b6", "2/4").is_err());
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn serial_identity_follows_unit_instead_of_recycled_card() {
     ];
     assert_eq!(device_for_capture("UNIT_A", &units), Some(original));
     assert_eq!(
-        device_for_capture("Elgato_Systems_Elgato_XLR_Dock_UNIT_A", &units),
+        device_for_capture("Elgato_Wave_XLR_MK.2_UNIT_A", &units),
         Some(original)
     );
     assert_eq!(device_for_capture("UNIT_A", &units[..1]), None);
@@ -73,7 +73,7 @@ fn serial_identity_follows_unit_instead_of_recycled_card() {
         "",
         "UNIT",
         "UNIT_AB",
-        "Elgato_Systems_Elgato_XLR_Dock_UNIT_AB",
+        "Elgato_Wave_XLR_MK.2_UNIT_AB",
         "Elgato_Systems_Elgato_Wave_3_UNIT_A",
     ] {
         assert_eq!(device_for_capture(serial, &units), None);
@@ -93,10 +93,7 @@ fn absent_disconnected_and_duplicate_serials_never_authorize_a_target() {
     };
     assert_eq!(device_for_capture("UNIT_A", &[original, duplicate]), None);
     assert_eq!(
-        device_for_capture(
-            "Elgato_Systems_Elgato_XLR_Dock_UNIT_A",
-            &[original, duplicate]
-        ),
+        device_for_capture("Elgato_Wave_XLR_MK.2_UNIT_A", &[original, duplicate]),
         None
     );
     assert_eq!(
@@ -125,14 +122,11 @@ fn absent_disconnected_and_duplicate_serials_never_authorize_a_target() {
     };
     assert_eq!(device_for_capture("UNIT_A", &[original, other_model]), None);
     assert_eq!(
-        device_for_capture("Elgato_Systems_Elgato_XLR_Dock_UNIT_A", &[other_model]),
+        device_for_capture("Elgato_Wave_XLR_MK.2_UNIT_A", &[other_model]),
         None
     );
     assert_eq!(
-        device_for_capture(
-            "Elgato_Systems_Elgato_XLR_Dock_UNIT_A",
-            &[original, other_model]
-        ),
+        device_for_capture("Elgato_Wave_XLR_MK.2_UNIT_A", &[original, other_model]),
         Some(original.unit)
     );
     let dock = ConnectedIdentity {
@@ -170,7 +164,7 @@ numid=13,iface=MIXER,name='Wave XLR Mk3 Playback Volume'
     let gain = controls.gain.unwrap();
     assert_eq!(gain.numid, 12);
     assert_eq!(
-        gain.clamp(fw_gain_to_alsa(ProfileId::WaveXlrMk2, 75 * 256))
+        gain.clamp(fw_gain_to_alsa(ProfileId::WaveXlrMk2, 75))
             .unwrap(),
         150
     );

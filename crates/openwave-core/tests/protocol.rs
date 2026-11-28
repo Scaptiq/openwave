@@ -10,7 +10,6 @@ use openwave_core::{
 fn production_blocks_require_exact_model_lengths() {
     for (profile, config, meter, info) in [
         (ProfileId::WaveXlr, 34, 10, 51),
-        (ProfileId::WaveXlrMk2, 34, 10, 51),
         (ProfileId::Wave3, 16, 8, 64),
     ] {
         for length in 0..=65 {
@@ -27,7 +26,7 @@ fn production_blocks_require_exact_model_lengths() {
 
 #[test]
 fn xlr_patches_preserve_every_reserved_byte_and_decode_signed_headphones() {
-    for profile in [ProfileId::WaveXlr, ProfileId::WaveXlrMk2] {
+    for profile in [ProfileId::WaveXlr] {
         let original = [0xa5; 34];
         let mut block = ConfigBuffer::decode(profile, &original).unwrap();
         block.apply(DeviceSetting::GainRaw(u16::MAX)).unwrap();
@@ -88,7 +87,6 @@ fn refused_settings_leave_config_unchanged_and_fail_queue_admission() {
         (ProfileId::Wave3, DeviceSetting::Phantom(true)),
         (ProfileId::Wave3, DeviceSetting::LowImpedance(true)),
         (ProfileId::WaveXlr, DeviceSetting::MonitorMix(100)),
-        (ProfileId::WaveXlrMk2, DeviceSetting::MonitorMix(0)),
     ] {
         let bytes = vec![0x6a; profile.profile().legacy.unwrap().config_len];
         let mut block = ConfigBuffer::decode(profile, &bytes).unwrap();
@@ -165,7 +163,6 @@ fn knob_modes_follow_profile_specific_mapping_and_unknown_means_gain() {
 fn info_uses_model_offsets_and_ascii_replacement_without_trimming_content() {
     for (profile, length, fw, serial) in [
         (ProfileId::WaveXlr, 51, 6, 27),
-        (ProfileId::WaveXlrMk2, 51, 6, 27),
         (ProfileId::Wave3, 64, 21, 36),
     ] {
         let mut bytes = vec![0; length];
@@ -181,11 +178,7 @@ fn info_uses_model_offsets_and_ascii_replacement_without_trimming_content() {
 
 #[test]
 fn vendor_meters_decode_unsigned_words_and_ignore_reserved_tail() {
-    for (profile, length) in [
-        (ProfileId::WaveXlr, 10),
-        (ProfileId::WaveXlrMk2, 10),
-        (ProfileId::Wave3, 8),
-    ] {
+    for (profile, length) in [(ProfileId::WaveXlr, 10), (ProfileId::Wave3, 8)] {
         let mut bytes = vec![0xaa; length];
         bytes[0..4].copy_from_slice(&0x8000_0001_u32.to_le_bytes());
         bytes[4..8].copy_from_slice(&0xfedc_ba98_u32.to_le_bytes());
@@ -234,6 +227,20 @@ fn dock_requires_all_exact_blocks_and_refuses_legacy_decoders() {
             ErrorCode::Unsupported
         );
     }
+}
+
+#[test]
+fn wave_xlr_mk2_uses_the_vendor_blocks_not_the_legacy_xlr_layout() {
+    let mut settings = [0; 38];
+    settings[0] = 40;
+    settings[1] = 2;
+    let mut config =
+        ConfigBuffer::decode_vendor(ProfileId::WaveXlrMk2, &settings, &[48, 0], &[100; 6]).unwrap();
+    assert_eq!(config.state().gain_raw, 40);
+    assert_eq!(config.state().phantom, Some(true));
+    config.apply(DeviceSetting::MonitorMix(150)).unwrap();
+    assert_eq!(config.state().monitor_mix, Some(150));
+    assert!(ConfigBuffer::decode(ProfileId::WaveXlrMk2, &[0; 34]).is_err());
 }
 
 #[test]

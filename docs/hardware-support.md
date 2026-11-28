@@ -5,16 +5,16 @@ OpenWave enables exact VID:PID profiles, not a family-wide match on the word “
 | Product / variant | PID | Software scope |
 |---|---|---|
 | Wave XLR | `007d` | Enabled XLR profile: 34-byte config, 10-byte meter, 51-byte device info |
-| XLR Dock / Wave XLR MK.2, `00a6` variant | `00a6` | Enabled XLR-layout profile; product naming does not cover other Dock/MK.2 PIDs |
+| Wave XLR MK.2 | `00b6` | Enabled vendor-block profile on interface 3; gain, mute, 48 V, headphones, low impedance and monitor mix |
 | Wave:3 | `0070` | Enabled microphone profile: 16-byte config, 8-byte meter, 64-byte device info |
 | XLR Dock MK.2 | `00c7` | Enabled three-block vendor protocol; read-only `0103` / `0203` bank detection |
-| Any other PID, including `00b6` | Other | Not enabled by these profiles |
+| Any other PID, including `00a6` | Other | Not enabled by these profiles |
 
 “Enabled” means the implementation contains that exact profile, not that every firmware or multi-unit configuration has passed physical acceptance testing. The `00c7` implementation follows [OpenXLR's recorded hardware findings](https://github.com/emaspa/openxlr/blob/03bdae51b47fd01b599230957537474ec66b7cc9/docs/hardware-support.md) and its author's [Dock verification report](https://github.com/emaspa/openxlr/issues/1#issuecomment-5549540393). Those are upstream hardware results, not physical certification of this native backend. OpenWave's checks here use protocol fixtures and an actual device-free GTK surface. No physical `00c7` run was performed.
 
 ## Controls
 
-| Control | `007d` / `00a6` profile | `0070` profile | `00c7` profile |
+| Control | `007d` profile | `0070` profile | `00b6` / `00c7` profile |
 |---|---|---|---|
 | Microphone gain | Q8.8 dB, up to 80 dB | Q8.8 dB, up to 40 dB | Integer dB, 0–80 dB |
 | Mute | Yes | Yes | Yes |

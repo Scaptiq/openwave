@@ -69,7 +69,7 @@ impl ConfigBuffer {
         let legacy = profile.profile().legacy.ok_or_else(|| {
             OperationError::new(
                 ErrorCode::Unsupported,
-                "Dock config requires all three blocks",
+                "Vendor-block config requires all three blocks",
             )
         })?;
         exact_length(data, legacy.config_len, "config")?;
@@ -83,12 +83,23 @@ impl ConfigBuffer {
         })
     }
 
-    pub fn decode_dock(settings: &[u8], headphones: &[u8], monitor: &[u8]) -> Result<Self> {
+    pub fn decode_vendor(
+        profile: ProfileId,
+        settings: &[u8],
+        headphones: &[u8],
+        monitor: &[u8],
+    ) -> Result<Self> {
+        if profile.profile().legacy.is_some() {
+            return Err(OperationError::new(
+                ErrorCode::Unsupported,
+                "Legacy config is not a vendor-block config",
+            ));
+        }
         exact_length(settings, 38, "settings")?;
         exact_length(headphones, 2, "headphones")?;
         exact_length(monitor, 6, "monitor")?;
         let mut config = Self {
-            profile: ProfileId::XlrDockMk2,
+            profile,
             bytes: [0; MAX_CONFIG_LEN],
             headphones: [0; 2],
             monitor: [0; 6],
@@ -97,6 +108,10 @@ impl ConfigBuffer {
         config.headphones.copy_from_slice(headphones);
         config.monitor.copy_from_slice(monitor);
         Ok(config)
+    }
+
+    pub fn decode_dock(settings: &[u8], headphones: &[u8], monitor: &[u8]) -> Result<Self> {
+        Self::decode_vendor(ProfileId::XlrDockMk2, settings, headphones, monitor)
     }
 
     pub fn profile(&self) -> ProfileId {

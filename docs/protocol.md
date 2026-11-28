@@ -4,7 +4,7 @@ This is an engineering reference for the profiles enabled in OpenWave, derived f
 
 ## Transport and ownership
 
-The legacy `007d`, `00a6` and `0070` configuration protocols use USB Class control transfers on endpoint 0:
+The legacy `007d` and `0070` configuration protocols use USB Class control transfers on endpoint 0:
 
 | Field | Read | Write |
 |---|---|---|
@@ -23,7 +23,7 @@ Writes are whole-block read-modify-write operations: read the profile's config, 
 
 All multibyte fields below are little-endian.
 
-| Block | `wValue` | `007d` / `00a6` length | `0070` length |
+| Block | `wValue` | `007d` length | `0070` length |
 |---|---|---|---|
 | Config | `0x0000` | 34 bytes | 16 bytes |
 | Meter | `0x0001` | 10 bytes | 8 bytes |
@@ -31,7 +31,7 @@ All multibyte fields below are little-endian.
 
 The meter begins with two unsigned 32-bit raw levels; their PCM normalization is unverified. Native UI meters use captured PCM instead of treating these vendor integers as linear gain. Device-info API version is at bytes 0–1. XLR-profile firmware is at 6–8 and serial at 27–46; Wave:3 firmware is at 21–23 and serial at 36–47.
 
-### XLR profiles: `0fd9:007d` and `0fd9:00a6`
+### Wave XLR: `0fd9:007d`
 
 | Offset | Type | Field |
 |---|---|---|
@@ -42,7 +42,7 @@ The meter begins with two unsigned 32-bit raw levels; their PCM normalization is
 | 14 | byte | Knob mode: `2` selects headphone volume |
 | 33 | byte | Low impedance mode: `1` on, `0` off |
 
-The `00a6` profile uses this layout. It does not apply to the `00c7` Dock described below, `00b6` or every device sold as a Dock/MK.2.
+This layout does not apply to the `00b6` Wave XLR MK.2 or the `00c7` Dock MK.2 described below.
 
 ### Wave:3: `0fd9:0070`
 
@@ -56,9 +56,9 @@ The `00a6` profile uses this layout. It does not apply to the `00c7` Dock descri
 
 No phantom or low-impedance offset is defined for Wave:3. All unlisted bytes remain unknown/reserved.
 
-### XLR Dock MK.2: `0fd9:00c7`
+### Wave XLR MK.2 / XLR Dock MK.2: `0fd9:00b6` / `0fd9:00c7`
 
-Protocol evidence comes from OpenXLR's [hardware report](https://github.com/emaspa/openxlr/issues/1#issuecomment-5549540393), [documented bank variants](https://github.com/emaspa/openxlr/blob/03bdae51b47fd01b599230957537474ec66b7cc9/docs/hardware-support.md) and [MK.2 protocol implementation](https://github.com/emaspa/openxlr/blob/03bdae51b47fd01b599230957537474ec66b7cc9/src/OpenXLR.Core/Devices/WaveXlrMk2Device.cs). OpenWave independently implements those wire facts; no upstream implementation code is included.
+The Wave XLR MK.2 uses vendor request `0x01`, `wIndex=0x0203`, and the same documented settings, headphone and monitor blocks as the Dock. The Dock detects between its `0x0103` and `0x0203` banks; the Wave XLR MK.2 uses the fixed bank. OpenWave independently implements these wire facts; no upstream implementation code is included.
 
 Reads use `bmRequestType=0xC1`, writes use `0x41`, and both use `bRequest=0x01`. The `wValue` selects a block; `wIndex` is the bank. Only vendor interface 3 is claimed, without driver detach, alternate-setting changes or device reset.
 

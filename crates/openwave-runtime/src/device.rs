@@ -67,18 +67,31 @@ impl UsbTransport {
 }
 impl Transport for UsbTransport {
     fn read(&mut self, selector: u16, bytes: &mut [u8]) -> Result<usize> {
-        let dock = self.profile == ProfileId::XlrDockMk2;
+        let vendor_blocks = matches!(self.profile, ProfileId::WaveXlrMk2 | ProfileId::XlrDockMk2);
         let mut read = || {
             self.handle.read_control(
-                if dock { 0xc1 } else { protocol::RT_CLASS_IN },
-                if dock { 1 } else { protocol::BREQUEST_READ },
+                if vendor_blocks {
+                    0xc1
+                } else {
+                    protocol::RT_CLASS_IN
+                },
+                if vendor_blocks {
+                    1
+                } else {
+                    protocol::BREQUEST_READ
+                },
                 selector,
                 self.windex,
                 bytes,
                 protocol::TRANSFER_TIMEOUT,
             )
         };
-        let count = if dock { dock_read(&mut read) } else { read() }.map_err(|e| self.error(e))?;
+        let count = if vendor_blocks {
+            dock_read(&mut read)
+        } else {
+            read()
+        }
+        .map_err(|e| self.error(e))?;
         self.timed_out = false;
         Ok(count)
     }
@@ -86,7 +99,7 @@ impl Transport for UsbTransport {
         let count = self
             .handle
             .write_control(
-                if self.profile == ProfileId::XlrDockMk2 {
+                if matches!(self.profile, ProfileId::WaveXlrMk2 | ProfileId::XlrDockMk2) {
                     0x41
                 } else {
                     protocol::RT_CLASS_OUT
@@ -192,9 +205,20 @@ impl VendorDevice {
             } else {
                 // rusb releases this claim when the captured handle is dropped.
                 handle.claim_interface(3).map_err(usb_error)?;
-                let bank = detect_dock_bank(|bank, selector, bytes| {
-                    handle.read_control(0xc1, 1, selector, bank, bytes, protocol::TRANSFER_TIMEOUT)
-                })?;
+                let bank = if unit.profile == ProfileId::XlrDockMk2 {
+                    detect_dock_bank(|bank, selector, bytes| {
+                        handle.read_control(
+                            0xc1,
+                            1,
+                            selector,
+                            bank,
+                            bytes,
+                            protocol::TRANSFER_TIMEOUT,
+                        )
+                    })?
+                } else {
+                    0x0203
+                };
                 let serial = if descriptor.serial_number_string_index().is_some() {
                     handle
                         .read_serial_number_string_ascii(&descriptor)
@@ -231,7 +255,10 @@ impl VendorDevice {
                 "USB read length must be in 1..65535",
             ));
         }
-        let length = if self.unit.profile == ProfileId::XlrDockMk2 {
+        let length = if matches!(
+            self.unit.profile,
+            ProfileId::WaveXlrMk2 | ProfileId::XlrDockMk2
+        ) {
             let (_, _, length) = protocol::DOCK_BLOCKS.iter()
                 .find(|(_, block, _)| *block == selector)
                 .ok_or_else(|| OperationError::new(
@@ -267,12 +294,20 @@ impl VendorDevice {
         Ok(())
     }
     pub fn read_config(&mut self) -> Result<ConfigBuffer> {
-        if self.unit.profile == ProfileId::XlrDockMk2 {
+        if matches!(
+            self.unit.profile,
+            ProfileId::WaveXlrMk2 | ProfileId::XlrDockMk2
+        ) {
             let (mut settings, mut headphones, mut monitor) = ([0; 38], [0; 2], [0; 6]);
             let s = self.read_raw(4, &mut settings)?;
             let h = self.read_raw(5, &mut headphones)?;
             let m = self.read_raw(1, &mut monitor)?;
-            return ConfigBuffer::decode_dock(&settings[..s], &headphones[..h], &monitor[..m]);
+            return ConfigBuffer::decode_vendor(
+                self.unit.profile,
+                &settings[..s],
+                &headphones[..h],
+                &monitor[..m],
+            );
         }
         let mut bytes = [0; protocol::MAX_CONFIG_LEN];
         let p = self.unit.profile.profile().legacy.expect("legacy profile");

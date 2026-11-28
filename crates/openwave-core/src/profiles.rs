@@ -162,10 +162,20 @@ pub static PROFILES: [DeviceProfile; 4] = [
     XLR,
     DeviceProfile {
         id: ProfileId::WaveXlrMk2,
-        display_name: "Wave XLR MK.2 (0fd9:00a6)",
-        pid: 0x00a6,
-        capture_serial_prefix: "Elgato_Systems_Elgato_XLR_Dock_",
-        ..XLR
+        // This is the current Wave XLR MK.2, not the original XLR Dock.
+        // It uses the vendor block protocol on interface 3.
+        display_name: "Wave XLR MK.2",
+        vid: 0x0fd9,
+        pid: 0x00b6,
+        legacy: None,
+        gain_max: 80,
+        gain_scale: 1,
+        hp_scale: 4,
+        mix_max: 200,
+        capture_serial_prefix: "Elgato_Wave_XLR_MK.2_",
+        sync_alsa_mute: false,
+        sync_alsa_hp: false,
+        sync_alsa_gain: false,
     },
     DeviceProfile {
         id: ProfileId::Wave3,
