@@ -12,7 +12,7 @@ pub const RT_CLASS_OUT: u8 = 0x21;
 pub const TRANSFER_TIMEOUT: Duration = Duration::from_millis(1000);
 pub const MAX_CONFIG_LEN: usize = 38;
 pub const MAX_METER_LEN: usize = 10;
-pub const MAX_INFO_LEN: usize = 64;
+pub const MAX_INFO_LEN: usize = 117;
 pub const DOCK_BLOCKS: [(&str, u16, usize); 3] =
     [("settings", 4, 38), ("headphones", 5, 2), ("monitor", 1, 6)];
 
@@ -287,6 +287,33 @@ pub fn decode_device_info(profile: ProfileId, data: &[u8]) -> Result<DeviceInfo>
             "{}.{}.{}",
             data[p.devinfo_fw[0]], data[p.devinfo_fw[1]], data[p.devinfo_fw[2]]
         ),
+        serial,
+    })
+}
+
+/// The Wave XLR MK.2 identity block is a 117-byte vendor block. Its firmware
+/// is stored as major/minor/patch at 5..8 and its serial begins at byte 35.
+/// The remaining identity payload is intentionally preserved as opaque.
+pub fn decode_wave_xlr_mk2_info(data: &[u8]) -> Result<DeviceInfo> {
+    exact_length(data, 117, "Wave XLR MK.2 identity")?;
+    let serial_bytes = &data[35..53];
+    let serial_end = serial_bytes
+        .iter()
+        .rposition(|byte| *byte != 0)
+        .map_or(0, |i| i + 1);
+    let serial = serial_bytes[..serial_end]
+        .iter()
+        .map(|byte| {
+            if byte.is_ascii() {
+                char::from(*byte)
+            } else {
+                '\u{fffd}'
+            }
+        })
+        .collect();
+    Ok(DeviceInfo {
+        api: "Unavailable".into(),
+        firmware: format!("{}.{}.{}", data[5], data[6], data[7]),
         serial,
     })
 }

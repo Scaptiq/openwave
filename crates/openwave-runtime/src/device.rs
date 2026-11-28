@@ -226,14 +226,12 @@ impl VendorDevice {
                 } else {
                     String::new()
                 };
-                (
-                    bank,
-                    Some(DeviceInfo {
-                        api: "Unavailable".into(),
-                        firmware: "Unavailable".into(),
-                        serial,
-                    }),
-                )
+                let info = (unit.profile == ProfileId::XlrDockMk2).then(|| DeviceInfo {
+                    api: "Unavailable".into(),
+                    firmware: "Unavailable".into(),
+                    serial,
+                });
+                (bank, info)
             };
             return Ok(Self {
                 unit,
@@ -319,6 +317,10 @@ impl VendorDevice {
             return Ok(info.clone());
         }
         let mut bytes = [0; protocol::MAX_INFO_LEN];
+        if self.unit.profile == ProfileId::WaveXlrMk2 {
+            let count = self.transport.read(0, &mut bytes)?;
+            return protocol::decode_wave_xlr_mk2_info(&bytes[..count]);
+        }
         let p = self.unit.profile.profile().legacy.ok_or_else(|| {
             OperationError::new(
                 ErrorCode::Unsupported,

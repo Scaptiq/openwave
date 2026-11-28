@@ -2,7 +2,8 @@ use openwave_core::{
     model::{DeviceSetting, ErrorCode},
     profiles::ProfileId,
     protocol::{
-        ConfigBuffer, KnobMode, MeterLevels, decode_device_info, decode_meters, validate_setting,
+        ConfigBuffer, KnobMode, MeterLevels, decode_device_info, decode_meters,
+        decode_wave_xlr_mk2_info, validate_setting,
     },
 };
 
@@ -174,6 +175,18 @@ fn info_uses_model_offsets_and_ascii_replacement_without_trimming_content() {
         assert_eq!(info.firmware, "3.4.5");
         assert_eq!(info.serial, " A\0\u{fffd}\u{fffd}Z ");
     }
+}
+
+#[test]
+fn wave_xlr_mk2_identity_exposes_only_documented_fields() {
+    let mut identity = [0; 117];
+    identity[5..8].copy_from_slice(&[1, 0, 15]);
+    identity[35..42].copy_from_slice(b"MK2-123");
+    let info = decode_wave_xlr_mk2_info(&identity).unwrap();
+    assert_eq!(info.api, "Unavailable");
+    assert_eq!(info.firmware, "1.0.15");
+    assert_eq!(info.serial, "MK2-123");
+    assert!(decode_wave_xlr_mk2_info(&identity[..116]).is_err());
 }
 
 #[test]
