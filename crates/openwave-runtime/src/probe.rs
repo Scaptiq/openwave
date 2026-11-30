@@ -193,7 +193,7 @@ pub fn execute(
             };
             let mut first_error = None;
             for (name, selector, expected) in blocks {
-                let selector = wvalue.unwrap_or(selector);
+                let selector = wvalue.unwrap_or(*selector);
                 if wvalue.is_none() {
                     writeln!(output, "-- {name} (expected {expected} bytes)")?;
                 }
@@ -208,7 +208,7 @@ pub fn execute(
                         "wValue 0x{selector:04X}: {count} bytes\n{}",
                         hexdump(&bytes[..count])
                     )?;
-                    if wvalue.is_none() && count != expected {
+                    if wvalue.is_none() && count != *expected {
                         writeln!(
                             output,
                             "   DEVIATION: expected {expected} bytes, got {count}"
