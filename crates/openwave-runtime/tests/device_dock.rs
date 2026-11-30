@@ -217,14 +217,16 @@ mod device {
         let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
         backend
             .apply(&[
-                DeviceSetting::LowCut(true),
+                // The fixture starts with bit 0x10 set, so disable it to
+                // exercise the MK.2 settings-block write.
+                DeviceSetting::LowCut(false),
                 DeviceSetting::HeadphoneDb(-20.0),
                 DeviceSetting::MonitorMix(150),
             ])
             .unwrap();
         let memory = fixture_lock(&memory);
         assert_eq!(memory.writes, [4, 5, 1]);
-        assert_eq!(memory.blocks[&4][1] & 0x10, 0x10);
+        assert_eq!(memory.blocks[&4][1] & 0x10, 0);
         assert_eq!(memory.blocks[&5][0], 80);
         assert_eq!(memory.blocks[&1][0], 150);
     }
