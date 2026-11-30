@@ -107,7 +107,7 @@ fn clip_guard_renders_a_lookahead_limiter_and_can_be_toggled() {
 #[test]
 fn plugin_bounds_are_applied_before_rendering() {
     let record = source(
-        json!({"gate":true,"gate_thresh":-1000,"comp":true,"comp_thresh":-1000,"comp_ratio":1000,"eq_low":-1000,"eq_mid":1000,"eq_high":1000,"delay_ms":1000}),
+        json!({"gate":true,"gate_thresh":-1000,"comp":true,"comp_thresh":-1000,"comp_ratio":1000,"comp_attack_ms":-1000,"comp_release_ms":10000,"comp_makeup_gain_db":1000,"eq_low":-1000,"eq_mid":1000,"eq_high":1000,"delay_ms":1000}),
     );
     let graph = args(&record, 2);
     let nodes: HashMap<_, _> = graph["filter.graph"]["nodes"]
@@ -119,6 +119,9 @@ fn plugin_bounds_are_applied_before_rendering() {
     assert_eq!(nodes["gate_0"]["control"]["Threshold (dB)"], -70.0);
     assert_eq!(nodes["comp_0"]["control"]["Threshold level (dB)"], -30.0);
     assert_eq!(nodes["comp_0"]["control"]["Ratio (1:n)"], 10.0);
+    assert_eq!(nodes["comp_0"]["control"]["Attack time (ms)"], 1.0);
+    assert_eq!(nodes["comp_0"]["control"]["Release time (ms)"], 1000.0);
+    assert_eq!(nodes["comp_0"]["control"]["Makeup gain (dB)"], 24.0);
     assert_eq!(nodes["eq_low_0"]["control"]["Gain"], -12.0);
     assert_eq!(nodes["eq_mid_0"]["control"]["Gain"], 12.0);
     assert_eq!(nodes["eq_high_0"]["control"]["Gain"], 12.0);

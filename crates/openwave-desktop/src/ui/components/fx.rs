@@ -105,9 +105,12 @@ impl FxControls {
             (0, "Gate dB", -70.0, -20.0, 1.0),
             (1, "Comp dB", -30.0, 0.0, 1.0),
             (2, "Ratio", 1.0, 10.0, 0.5),
-            (3, "Low dB", -12.0, 12.0, 1.0),
-            (4, "Mid dB", -12.0, 12.0, 1.0),
-            (5, "High dB", -12.0, 12.0, 1.0),
+            (3, "Attack ms", 1.0, 200.0, 1.0),
+            (4, "Release ms", 10.0, 1000.0, 10.0),
+            (5, "Makeup dB", -24.0, 24.0, 0.5),
+            (6, "Low dB", -12.0, 12.0, 1.0),
+            (7, "Mid dB", -12.0, 12.0, 1.0),
+            (8, "High dB", -12.0, 12.0, 1.0),
         ] {
             if index == 0 {
                 fx_row(&body, "Gate", &gate);
@@ -116,10 +119,10 @@ impl FxControls {
                 fx_row(&body, "Comp", &comp);
             }
             let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, low, high, step);
-            scale.set_digits(if index == 2 { 1 } else { 0 });
+            scale.set_digits(if matches!(index, 2 | 5) { 1 } else { 0 });
             scale.set_hexpand(true);
             scale.set_size_request(160, -1);
-            if index >= 3 {
+            if index >= 6 {
                 scale.add_mark(0.0, gtk::PositionType::Bottom, None);
             }
             fx_row(&body, title, &scale);
@@ -132,8 +135,11 @@ impl FxControls {
                             0 => settings.gate_thresh = scale.value(),
                             1 => settings.comp_thresh = scale.value(),
                             2 => settings.comp_ratio = scale.value(),
-                            3 => settings.eq_low = scale.value(),
-                            4 => settings.eq_mid = scale.value(),
+                            3 => settings.comp_attack_ms = scale.value(),
+                            4 => settings.comp_release_ms = scale.value(),
+                            5 => settings.comp_makeup_gain_db = scale.value(),
+                            6 => settings.eq_low = scale.value(),
+                            7 => settings.eq_mid = scale.value(),
                             _ => settings.eq_high = scale.value(),
                         }
                         settings.clone()
@@ -149,7 +155,13 @@ impl FxControls {
                 scale.set_sensitive(switch.is_active());
             }
         });
-        let comp_scales = [scales[1].downgrade(), scales[2].downgrade()];
+        let comp_scales = [
+            scales[1].downgrade(),
+            scales[2].downgrade(),
+            scales[3].downgrade(),
+            scales[4].downgrade(),
+            scales[5].downgrade(),
+        ];
         comp.connect_active_notify(move |switch| {
             for scale in &comp_scales {
                 if let Some(scale) = scale.upgrade() {
@@ -197,6 +209,9 @@ impl FxControls {
             settings.gate_thresh,
             settings.comp_thresh,
             settings.comp_ratio,
+            settings.comp_attack_ms,
+            settings.comp_release_ms,
+            settings.comp_makeup_gain_db,
             settings.eq_low,
             settings.eq_mid,
             settings.eq_high,
@@ -208,6 +223,9 @@ impl FxControls {
         self.scales[0].set_sensitive(settings.gate);
         self.scales[1].set_sensitive(settings.comp);
         self.scales[2].set_sensitive(settings.comp);
+        self.scales[3].set_sensitive(settings.comp);
+        self.scales[4].set_sensitive(settings.comp);
+        self.scales[5].set_sensitive(settings.comp);
         // set_value rewrites editable text even when the number is unchanged.
         if self.delay.value() != settings.delay_ms {
             self.delay.set_value(settings.delay_ms);

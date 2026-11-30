@@ -13,6 +13,9 @@ pub struct FxSettings {
     pub comp: bool,
     pub comp_thresh: f64,
     pub comp_ratio: f64,
+    pub comp_attack_ms: f64,
+    pub comp_release_ms: f64,
+    pub comp_makeup_gain_db: f64,
     pub clipguard: bool,
     pub eq_low: f64,
     pub eq_mid: f64,
@@ -30,6 +33,9 @@ impl Default for FxSettings {
             comp: false,
             comp_thresh: -18.0,
             comp_ratio: 3.0,
+            comp_attack_ms: 15.0,
+            comp_release_ms: 150.0,
+            comp_makeup_gain_db: 0.0,
             clipguard: false,
             eq_low: 0.0,
             eq_mid: 0.0,
@@ -66,8 +72,17 @@ impl FxSettings {
                         _ => settings.mono = value,
                     }
                 }
-                "lowcut" | "gate_thresh" | "comp_thresh" | "comp_ratio" | "eq_low" | "eq_mid"
-                | "eq_high" | "delay_ms" => {
+                "lowcut"
+                | "gate_thresh"
+                | "comp_thresh"
+                | "comp_ratio"
+                | "comp_attack_ms"
+                | "comp_release_ms"
+                | "comp_makeup_gain_db"
+                | "eq_low"
+                | "eq_mid"
+                | "eq_high"
+                | "delay_ms" => {
                     let number = value.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
                         OperationError::invalid(format!("{key} must be a finite number"))
                     })?;
@@ -83,6 +98,9 @@ impl FxSettings {
                         "gate_thresh" => settings.gate_thresh = number,
                         "comp_thresh" => settings.comp_thresh = number,
                         "comp_ratio" => settings.comp_ratio = number,
+                        "comp_attack_ms" => settings.comp_attack_ms = number,
+                        "comp_release_ms" => settings.comp_release_ms = number,
+                        "comp_makeup_gain_db" => settings.comp_makeup_gain_db = number,
                         "eq_low" => settings.eq_low = number,
                         "eq_mid" => settings.eq_mid = number,
                         "eq_high" => settings.eq_high = number,
@@ -109,6 +127,14 @@ impl FxSettings {
             ("gate_thresh", &mut result.gate_thresh, -70.0, -20.0),
             ("comp_thresh", &mut result.comp_thresh, -30.0, 0.0),
             ("comp_ratio", &mut result.comp_ratio, 1.0, 10.0),
+            ("comp_attack_ms", &mut result.comp_attack_ms, 1.0, 200.0),
+            ("comp_release_ms", &mut result.comp_release_ms, 10.0, 1000.0),
+            (
+                "comp_makeup_gain_db",
+                &mut result.comp_makeup_gain_db,
+                -24.0,
+                24.0,
+            ),
             ("eq_low", &mut result.eq_low, -12.0, 12.0),
             ("eq_mid", &mut result.eq_mid, -12.0, 12.0),
             ("eq_high", &mut result.eq_high, -12.0, 12.0),
@@ -269,8 +295,9 @@ pub fn render_fx_config(source: &Source, channels: u32, owner: &str) -> Result<O
                 "sc4m",
                 Some(json!({
                     "Threshold level (dB)":settings.comp_thresh,"Ratio (1:n)":settings.comp_ratio,
-                    "RMS/peak":0.0,"Attack time (ms)":15.0,"Release time (ms)":150.0,
-                    "Knee radius (dB)":3.0,"Makeup gain (dB)":0.0
+                    "RMS/peak":0.0,"Attack time (ms)":settings.comp_attack_ms,
+                    "Release time (ms)":settings.comp_release_ms,"Knee radius (dB)":3.0,
+                    "Makeup gain (dB)":settings.comp_makeup_gain_db
                 })),
                 Some("sc4m_1916"),
                 None,
