@@ -30,6 +30,9 @@ pub struct Sidebar {
     gain_lock: gtk::ToggleButton,
     phantom: adw::SwitchRow,
     low_cut: adw::SwitchRow,
+    expander: adw::SwitchRow,
+    voice_tune: adw::SwitchRow,
+    compressor: adw::SwitchRow,
     knob: gtk::Label,
     knob_row: adw::ActionRow,
     headphone: DeviceSlider,
@@ -144,6 +147,21 @@ impl Sidebar {
             .subtitle("Hardware high-pass filter")
             .build();
         microphone.add(&low_cut);
+        let expander = adw::SwitchRow::builder()
+            .title("Expander")
+            .subtitle("Hardware background-noise reduction")
+            .build();
+        microphone.add(&expander);
+        let voice_tune = adw::SwitchRow::builder()
+            .title("Voice Tune")
+            .subtitle("Hardware voice enhancement")
+            .build();
+        microphone.add(&voice_tune);
+        let compressor = adw::SwitchRow::builder()
+            .title("Compressor")
+            .subtitle("Hardware dynamic-range compression")
+            .build();
+        microphone.add(&compressor);
         let (knob_row, knob) = value_row("Knob Controls", 0);
         knob_row.set_subtitle("What the physical knob adjusts");
         knob.remove_css_class("monospace");
@@ -250,6 +268,9 @@ impl Sidebar {
             (&mute, DeviceSetting::Mute as fn(bool) -> DeviceSetting),
             (&phantom, DeviceSetting::Phantom),
             (&low_cut, DeviceSetting::LowCut),
+            (&expander, DeviceSetting::Expander),
+            (&voice_tune, DeviceSetting::VoiceTune),
+            (&compressor, DeviceSetting::Compressor),
             (&low_z, DeviceSetting::LowImpedance),
         ] {
             let interaction = interaction.clone();
@@ -390,6 +411,9 @@ impl Sidebar {
             gain_lock,
             phantom,
             low_cut,
+            expander,
+            voice_tune,
+            compressor,
             knob,
             knob_row,
             headphone,
@@ -474,6 +498,10 @@ impl Sidebar {
             .set_visible(selected.is_some_and(|unit| unit.id.profile.profile().has_phantom()));
         self.low_cut
             .set_visible(selected.is_some_and(|unit| unit.id.profile.profile().has_low_cut()));
+        let has_wave_fx = selected.is_some_and(|unit| unit.id.profile.profile().has_wave_fx());
+        self.expander.set_visible(has_wave_fx);
+        self.voice_tune.set_visible(has_wave_fx);
+        self.compressor.set_visible(has_wave_fx);
         self.low_z
             .set_visible(selected.is_some_and(|unit| unit.id.profile.profile().has_low_z()));
         let has_monitor = selected.is_some_and(|unit| unit.id.profile.profile().has_monitor_mix());
@@ -525,6 +553,9 @@ impl Sidebar {
         let mut phantom = state.and_then(|state| state.phantom);
         let mut low_z = state.and_then(|state| state.low_impedance);
         let mut low_cut = state.and_then(|state| state.low_cut);
+        let mut expander = state.and_then(|state| state.expander);
+        let mut voice_tune = state.and_then(|state| state.voice_tune);
+        let mut compressor = state.and_then(|state| state.compressor);
         let mut monitor = state.and_then(|state| state.monitor_mix);
         if let Some(intents) = unit.and_then(|unit| snapshot.unit_intents.get(&unit.id)) {
             for intent in intents {
@@ -534,6 +565,9 @@ impl Sidebar {
                     DeviceSetting::Phantom(value) => phantom = Some(value),
                     DeviceSetting::LowImpedance(value) => low_z = Some(value),
                     DeviceSetting::LowCut(value) => low_cut = Some(value),
+                    DeviceSetting::Expander(value) => expander = Some(value),
+                    DeviceSetting::VoiceTune(value) => voice_tune = Some(value),
+                    DeviceSetting::Compressor(value) => compressor = Some(value),
                     DeviceSetting::MonitorMix(value) => monitor = Some(value),
                     DeviceSetting::Mute(_) => {}
                 }
@@ -571,6 +605,12 @@ impl Sidebar {
         self.low_z.set_active(low_z.unwrap_or(false));
         self.low_cut.set_sensitive(low_cut.is_some());
         self.low_cut.set_active(low_cut.unwrap_or(false));
+        self.expander.set_sensitive(expander.is_some());
+        self.expander.set_active(expander.unwrap_or(false));
+        self.voice_tune.set_sensitive(voice_tune.is_some());
+        self.voice_tune.set_active(voice_tune.unwrap_or(false));
+        self.compressor.set_sensitive(compressor.is_some());
+        self.compressor.set_active(compressor.unwrap_or(false));
         self.monitor.render(
             unit.and_then(|unit| monitor.map(|raw| (unit.id, f64::from(raw)))),
             true,

@@ -101,7 +101,7 @@ A current known observation can prove that a departing capture is absent and rel
 
 ## Scenes
 
-Scenes store source trims/mutes, send levels/mutes, per-mix output choices and masters, plus supported hardware settings: `gain_raw`, `mute`, `hp_volume_db`, `low_impedance`, `low_cut` and `monitor_mix`. They do not redefine routing topology, create missing sources/mixes or capture effects/phantom power. Saving uses the latest serialized device-poll cache, not synchronous GTK USB reads; a just-moved physical control may not appear until its next completed poll.
+Scenes store source trims/mutes, send levels/mutes, per-mix output choices and masters, plus supported hardware settings: `gain_raw`, `mute`, `hp_volume_db`, `low_impedance`, `low_cut`, `expander`, `voice_tune`, `compressor` and `monitor_mix`. They do not redefine routing topology, create missing sources/mixes or capture software effects, phantom power or undocumented EQ parameters. Saving uses the latest serialized device-poll cache, not synchronous GTK USB reads; a just-moved physical control may not appear until its next completed poll.
 
 Hardware matching uses exact serial identity. A legacy model-only scene entry can match only an unambiguous single connected unit of that model. Missing and ambiguous targets are reported rather than applied to another unit. Source/mix IDs must still exist for their scene entries to be usable.
 

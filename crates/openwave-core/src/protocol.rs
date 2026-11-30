@@ -58,6 +58,9 @@ pub struct DeviceState {
     pub phantom: Option<bool>,
     pub low_impedance: Option<bool>,
     pub low_cut: Option<bool>,
+    pub expander: Option<bool>,
+    pub voice_tune: Option<bool>,
+    pub compressor: Option<bool>,
     pub monitor_mix: Option<u16>,
     pub knob_mode: KnobMode,
 }
@@ -157,6 +160,9 @@ impl ConfigBuffer {
                 phantom: Some(self.bytes[1] & 2 != 0),
                 low_impedance: Some(self.headphones[1] & 2 != 0),
                 low_cut: profile.has_low_cut().then(|| self.bytes[1] & 0x10 != 0),
+                expander: profile.has_wave_fx().then(|| self.bytes[1] & 0x20 != 0),
+                voice_tune: profile.has_wave_fx().then(|| self.bytes[1] & 0x40 != 0),
+                compressor: profile.has_wave_fx().then(|| self.bytes[1] & 0x80 != 0),
                 monitor_mix: Some(u16::from(self.monitor[0])),
                 knob_mode: KnobMode::None,
             };
@@ -174,6 +180,9 @@ impl ConfigBuffer {
             phantom: p.off_phantom.map(|offset| self.bytes[offset] != 0),
             low_impedance: p.off_low_z.map(|offset| self.bytes[offset] != 0),
             low_cut: None,
+            expander: None,
+            voice_tune: None,
+            compressor: None,
             monitor_mix: p
                 .off_monitor_mix
                 .map(|offset| read_u16(&self.bytes, offset)),
@@ -203,6 +212,15 @@ impl ConfigBuffer {
                 DeviceSetting::LowCut(value) => {
                     self.bytes[1] = (self.bytes[1] & !0x10) | (u8::from(value) << 4);
                 }
+                DeviceSetting::Expander(value) => {
+                    self.bytes[1] = (self.bytes[1] & !0x20) | (u8::from(value) << 5);
+                }
+                DeviceSetting::VoiceTune(value) => {
+                    self.bytes[1] = (self.bytes[1] & !0x40) | (u8::from(value) << 6);
+                }
+                DeviceSetting::Compressor(value) => {
+                    self.bytes[1] = (self.bytes[1] & !0x80) | (u8::from(value) << 7);
+                }
                 DeviceSetting::MonitorMix(value) => self.monitor[0] = value as u8,
             }
             return Ok(());
@@ -225,6 +243,11 @@ impl ConfigBuffer {
                 self.put_u16(p.off_monitor_mix.expect("validated capability"), value)
             }
             DeviceSetting::LowCut(_) => unreachable!("legacy profiles have no hardware low cut"),
+            DeviceSetting::Expander(_)
+            | DeviceSetting::VoiceTune(_)
+            | DeviceSetting::Compressor(_) => {
+                unreachable!("legacy profiles have no Wave FX controls")
+            }
         }
         Ok(())
     }
@@ -257,6 +280,9 @@ pub fn validate_setting(profile: ProfileId, setting: DeviceSetting) -> Result<De
             return Err(unsupported("low impedance mode"));
         }
         DeviceSetting::LowCut(_) if !p.has_low_cut() => return Err(unsupported("low cut")),
+        DeviceSetting::Expander(_) if !p.has_wave_fx() => return Err(unsupported("expander")),
+        DeviceSetting::VoiceTune(_) if !p.has_wave_fx() => return Err(unsupported("voice tune")),
+        DeviceSetting::Compressor(_) if !p.has_wave_fx() => return Err(unsupported("compressor")),
         DeviceSetting::MonitorMix(_) if !p.has_monitor_mix() => {
             return Err(unsupported("monitor mix"));
         }

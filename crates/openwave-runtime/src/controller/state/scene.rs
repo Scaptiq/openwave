@@ -58,6 +58,21 @@ impl Controller {
                         } else {
                             None
                         },
+                        expander: if profile.has_wave_fx() {
+                            state.expander
+                        } else {
+                            None
+                        },
+                        voice_tune: if profile.has_wave_fx() {
+                            state.voice_tune
+                        } else {
+                            None
+                        },
+                        compressor: if profile.has_wave_fx() {
+                            state.compressor
+                        } else {
+                            None
+                        },
                         monitor_mix: if profile.has_monitor_mix() {
                             state.monitor_mix
                         } else {
@@ -236,6 +251,9 @@ impl Controller {
                     SettingField::LowImpedance,
                 ),
                 (entry.patch.low_cut.is_some(), SettingField::LowCut),
+                (entry.patch.expander.is_some(), SettingField::Expander),
+                (entry.patch.voice_tune.is_some(), SettingField::VoiceTune),
+                (entry.patch.compressor.is_some(), SettingField::Compressor),
                 (entry.patch.monitor_mix.is_some(), SettingField::Monitor),
             ] {
                 if present {
@@ -424,6 +442,27 @@ impl Controller {
                     settings.push(DeviceSetting::LowCut(low_cut));
                 } else {
                     skip("low cut", "Unsupported by this profile");
+                }
+            }
+            if let Some(expander) = patch.expander {
+                if profile.has_wave_fx() {
+                    settings.push(DeviceSetting::Expander(expander));
+                } else {
+                    skip("expander", "Unsupported by this profile");
+                }
+            }
+            if let Some(voice_tune) = patch.voice_tune {
+                if profile.has_wave_fx() {
+                    settings.push(DeviceSetting::VoiceTune(voice_tune));
+                } else {
+                    skip("voice tune", "Unsupported by this profile");
+                }
+            }
+            if let Some(compressor) = patch.compressor {
+                if profile.has_wave_fx() {
+                    settings.push(DeviceSetting::Compressor(compressor));
+                } else {
+                    skip("compressor", "Unsupported by this profile");
                 }
             }
             if let Some(monitor) = patch.monitor_mix {

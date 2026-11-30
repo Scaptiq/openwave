@@ -36,7 +36,7 @@ OpenWave is an open-source, reverse-engineered alternative to Elgato Wave Link f
 |---|---|---|
 |**Wave XLR**|`0fd9:007d`|Gain, mute, 48 V phantom power, headphone volume, low impedance mode|
 |**XLR Dock**|`0fd9:00a6`|Not yet supported|
-|**Wave XLR MK.2**|`0fd9:00b6`|Gain, mute, 48 V phantom power, headphone volume, low impedance mode, hardware monitor mix|
+|**Wave XLR MK.2**|`0fd9:00b6`|Gain, mute, 48 V phantom power, headphone volume, low impedance mode, hardware monitor mix, Low Cut, Expander, Voice Tune and Compressor toggles|
 |**Wave:3**|`0fd9:0070`|Gain, mute, headphone volume, monitor mix|
 |**XLR Dock MK.2**|`0fd9:00c7`|Gain, mute, 48 V phantom power, headphone volume, low impedance mode, hardware monitor mix|
 

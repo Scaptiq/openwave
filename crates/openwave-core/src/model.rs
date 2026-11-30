@@ -154,6 +154,9 @@ pub enum DeviceSetting {
     Phantom(bool),
     LowImpedance(bool),
     LowCut(bool),
+    Expander(bool),
+    VoiceTune(bool),
+    Compressor(bool),
     MonitorMix(u16),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

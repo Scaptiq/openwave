@@ -87,6 +87,9 @@ fn refused_settings_leave_config_unchanged_and_fail_queue_admission() {
     for (profile, setting) in [
         (ProfileId::Wave3, DeviceSetting::Phantom(true)),
         (ProfileId::Wave3, DeviceSetting::LowImpedance(true)),
+        (ProfileId::Wave3, DeviceSetting::Expander(true)),
+        (ProfileId::Wave3, DeviceSetting::VoiceTune(true)),
+        (ProfileId::Wave3, DeviceSetting::Compressor(true)),
         (ProfileId::WaveXlr, DeviceSetting::MonitorMix(100)),
     ] {
         let bytes = vec![0x6a; profile.profile().legacy.unwrap().config_len];
@@ -268,6 +271,13 @@ fn wave_xlr_mk2_uses_the_vendor_blocks_not_the_legacy_xlr_layout() {
     config.apply(DeviceSetting::LowCut(true)).unwrap();
     assert_eq!(config.state().low_cut, Some(true));
     assert_eq!(config.as_bytes()[1] & 0x10, 0x10);
+    config.apply(DeviceSetting::Expander(true)).unwrap();
+    config.apply(DeviceSetting::VoiceTune(true)).unwrap();
+    config.apply(DeviceSetting::Compressor(true)).unwrap();
+    assert_eq!(config.state().expander, Some(true));
+    assert_eq!(config.state().voice_tune, Some(true));
+    assert_eq!(config.state().compressor, Some(true));
+    assert_eq!(config.as_bytes()[1] & 0xf0, 0xf0);
     config.apply(DeviceSetting::MonitorMix(150)).unwrap();
     assert_eq!(config.state().monitor_mix, Some(150));
     assert!(ConfigBuffer::decode(ProfileId::WaveXlrMk2, &[0; 34]).is_err());
@@ -314,7 +324,12 @@ fn dock_patches_preserve_reserved_bits_and_every_unrelated_block() {
                     expected_headphones[1] = (flags & !2) | (u8::from(on) << 1)
                 }
                 DeviceSetting::MonitorMix(_) => expected_monitor[0] = 200,
-                DeviceSetting::LowCut(_) => unreachable!("Dock MK.2 does not expose this control"),
+                DeviceSetting::LowCut(_)
+                | DeviceSetting::Expander(_)
+                | DeviceSetting::VoiceTune(_)
+                | DeviceSetting::Compressor(_) => {
+                    unreachable!("Dock MK.2 does not expose these Wave XLR MK.2 controls")
+                }
             }
             let mut patched = original.clone();
             patched.apply(setting).unwrap();

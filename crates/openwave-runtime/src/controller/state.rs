@@ -22,6 +22,9 @@ enum SettingField {
     Phantom,
     LowImpedance,
     LowCut,
+    Expander,
+    VoiceTune,
+    Compressor,
     Monitor,
 }
 fn setting_field(setting: DeviceSetting) -> SettingField {
@@ -32,6 +35,9 @@ fn setting_field(setting: DeviceSetting) -> SettingField {
         DeviceSetting::Phantom(_) => SettingField::Phantom,
         DeviceSetting::LowImpedance(_) => SettingField::LowImpedance,
         DeviceSetting::LowCut(_) => SettingField::LowCut,
+        DeviceSetting::Expander(_) => SettingField::Expander,
+        DeviceSetting::VoiceTune(_) => SettingField::VoiceTune,
+        DeviceSetting::Compressor(_) => SettingField::Compressor,
         DeviceSetting::MonitorMix(_) => SettingField::Monitor,
     }
 }

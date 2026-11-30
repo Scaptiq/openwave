@@ -253,6 +253,9 @@ impl Fixture {
                     DeviceSetting::HeadphoneDb(value) => state.hp_volume_db = *value,
                     DeviceSetting::LowImpedance(value) => state.low_impedance = Some(*value),
                     DeviceSetting::LowCut(value) => state.low_cut = Some(*value),
+                    DeviceSetting::Expander(value) => state.expander = Some(*value),
+                    DeviceSetting::VoiceTune(value) => state.voice_tune = Some(*value),
+                    DeviceSetting::Compressor(value) => state.compressor = Some(*value),
                     DeviceSetting::MonitorMix(value) => state.monitor_mix = Some(*value),
                     DeviceSetting::Phantom(_) => panic!("scene submitted phantom"),
                 }
