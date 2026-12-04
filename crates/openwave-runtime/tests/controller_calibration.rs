@@ -657,7 +657,15 @@ fn mk2_calibration_captures_exact_unit_and_expires_on_replacement() {
         {
             assert_eq!(actual, token);
             assert_eq!(seconds, 3);
-            assert_eq!(actual_unit, Some(unit));
+            assert_eq!(
+                actual_unit,
+                Some((
+                    unit,
+                    openwave_core::calibration::InputReference::from_state(
+                        snapshot.state.known().unwrap()
+                    )
+                ))
+            );
             break;
         }
     }

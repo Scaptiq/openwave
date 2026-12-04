@@ -9,9 +9,13 @@ hardware behavior or acoustic equivalence.
 
 Nix source run 47400506010 at `5396fc6` passed the device-owner capture queue
 regression, including serialization, cancellation and waiting for cleanup.
-Calibration-worker integration at `903bdb0` is still under test. The next change
+Calibration-worker integration at `903bdb0` passed Nix source run
+47400960068, including exact-unit binding/replacement and preservation of
+restoration errors after cancellation. Full installed acceptance is pending. The next change
 adds session invalidation on observed gain/mute/phantom changes and direct USB
-input-state comparisons around capture. These checks do not prove that no
+input-state comparisons around capture. The session reference now travels with
+every queued measurement and must match the fresh USB state before recording;
+this closes the stale-controller-observation gap between phases. These checks do not prove that no
 physical control changed and returned between observations; hardware-backed
 validation and complete Auto Gain proposal/application remain outstanding.
 

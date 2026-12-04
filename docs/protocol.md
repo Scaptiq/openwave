@@ -61,7 +61,9 @@ retain their existing host capture path. Measurements and restoration errors
 return through the calibration worker; cancellation cannot mask a restoration
 failure. The session records observed gain, mute and phantom state; changes or
 unavailable settings expire it, including changes later reverted. The USB owner
-also reads input settings immediately before and after each successful capture
+also receives the session input reference with each queued request and rejects a
+fresh USB state that differs before any tap write or recording. It reads input
+settings immediately before and after each successful capture
 and rejects changed or unreadable settings while still restoring the tap. A
 muted input cannot start capture. These are endpoint/observation checks, not a
 guarantee against a physical knob change and reversal entirely between reads.

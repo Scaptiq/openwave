@@ -5,6 +5,23 @@ use crate::{
     model::{OperationError, Result},
 };
 
+/// Input settings shared by both measurement phases, checked by the USB owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputReference {
+    pub gain_raw: u16,
+    pub muted: bool,
+    pub phantom: Option<bool>,
+}
+impl InputReference {
+    pub fn from_state(state: &crate::protocol::DeviceState) -> Self {
+        Self {
+            gain_raw: state.gain_raw,
+            muted: state.muted,
+            phantom: state.phantom,
+        }
+    }
+}
+
 pub const RATE: u32 = 48_000;
 pub const WINDOW_FRAMES: usize = 800;
 pub const MIN_WINDOWS: usize = 30;

@@ -12,6 +12,44 @@ mod device {
     }
 
     #[test]
+    fn raw_capture_checks_session_reference_before_any_tap_write() {
+        for changed in 0..3 {
+            let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+            backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+            fixture_lock(&memory).blocks.get_mut(&1).unwrap()[4] = 0xa2;
+            let reference =
+                InputReference::from_state(&backend.vendor.read_config().unwrap().state());
+            assert_eq!(
+                backend
+                    .vendor
+                    .with_raw_capture_reference(Some(reference), || Ok(42))
+                    .unwrap(),
+                42
+            );
+            {
+                let mut m = fixture_lock(&memory);
+                m.writes.clear();
+                let settings = m.blocks.get_mut(&4).unwrap();
+                match changed {
+                    0 => settings[0] += 1,
+                    1 => settings[1] ^= 1,
+                    _ => settings[1] ^= 2,
+                }
+            }
+            let error = backend
+                .vendor
+                .with_raw_capture_reference(Some(reference), || -> Result<()> {
+                    panic!("changed input must not start another measurement")
+                })
+                .unwrap_err();
+            assert!(error.to_string().contains("no longer matches"));
+            let m = fixture_lock(&memory);
+            assert!(m.writes.is_empty());
+            assert_eq!(m.blocks[&1][4], 0xa2);
+        }
+    }
+
+    #[test]
     fn raw_capture_rejects_changed_input_parameters_and_still_restores_tap() {
         for tap in [0, 1, 2] {
             for change in 0..4 {

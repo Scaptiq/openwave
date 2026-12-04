@@ -2,6 +2,7 @@
 // and vendor-control leases before starting discovery or opening a raw device.
 use crate::process::CommandRunner;
 use openwave_core::{
+    calibration::InputReference,
     model::{
         DeviceSetting, ErrorCode, Observation, OperationError, OperationIssue, Result, UnitId,
         UnitSnapshot,
@@ -340,6 +341,13 @@ impl VendorDevice {
     /// The callback must honor cancellation; no other USB owner may run meanwhile.
     /// Used by the calibration worker through the incarnation-scoped capture queue.
     pub fn with_raw_capture<T>(&mut self, capture: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.with_raw_capture_reference(None, capture)
+    }
+    fn with_raw_capture_reference<T>(
+        &mut self,
+        reference: Option<InputReference>,
+        capture: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
         use openwave_core::capture_tap::{self, CaptureTap};
         let before = self.read_capture_block()?;
         match capture_tap::decode(&before)? {
@@ -353,6 +361,11 @@ impl VendorDevice {
         }
         let original = before[4] & 3;
         let input = self.read_config()?.state();
+        if reference.is_some_and(|expected| expected != InputReference::from_state(&input)) {
+            return Err(OperationError::invalid(
+                "Microphone input no longer matches the calibration session",
+            ));
+        }
         if input.muted {
             return Err(OperationError::invalid(
                 "Unmute the microphone before calibration",
@@ -914,7 +927,11 @@ trait UnitBackend: Send {
     fn info(&mut self) -> Result<DeviceInfo>;
     fn poll(&mut self) -> Result<(DeviceState, Vec<OperationIssue>)>;
     fn apply(&mut self, settings: &[DeviceSetting]) -> Result<DeviceState>;
-    fn capture(&mut self, _capture: CaptureOperation) -> Result<Vec<u8>> {
+    fn capture(
+        &mut self,
+        _reference: InputReference,
+        _capture: CaptureOperation,
+    ) -> Result<Vec<u8>> {
         Err(OperationError::new(
             ErrorCode::Unsupported,
             "Raw capture is unavailable for this backend",
@@ -928,8 +945,9 @@ struct SyncedDevice {
     mirror: Mirror,
 }
 impl UnitBackend for SyncedDevice {
-    fn capture(&mut self, capture: CaptureOperation) -> Result<Vec<u8>> {
-        self.vendor.with_raw_capture(capture)
+    fn capture(&mut self, reference: InputReference, capture: CaptureOperation) -> Result<Vec<u8>> {
+        self.vendor
+            .with_raw_capture_reference(Some(reference), capture)
     }
     fn info(&mut self) -> Result<DeviceInfo> {
         self.vendor.read_info()
@@ -1050,6 +1068,7 @@ enum Job {
         settings: Vec<DeviceSetting>,
     },
     Capture {
+        reference: InputReference,
         operation: CaptureOperation,
         cancel: Arc<AtomicBool>,
         reply: mpsc::Sender<Result<Vec<u8>>>,
@@ -1137,6 +1156,7 @@ impl DeviceCaptureClient {
     pub fn capture(
         &self,
         unit: UnitId,
+        reference: InputReference,
         cancel: Arc<AtomicBool>,
         operation: impl FnOnce() -> Result<Vec<u8>> + Send + 'static,
     ) -> Result<Vec<u8>> {
@@ -1163,6 +1183,7 @@ impl DeviceCaptureClient {
                 return Err(cancelled());
             }
             state.jobs.push_back(Job::Capture {
+                reference,
                 operation: Box::new(operation),
                 cancel,
                 reply,
@@ -1391,6 +1412,7 @@ fn unit_worker(
                             failed
                         }
                         Job::Capture {
+                            reference,
                             operation,
                             cancel,
                             reply,
@@ -1406,7 +1428,7 @@ fn unit_worker(
                                 Err(cancelled())
                             } else {
                                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    device.capture(operation)
+                                    device.capture(reference, operation)
                                 }))
                                 .unwrap_or_else(|_| {
                                     Err(OperationError::unavailable(

@@ -63,7 +63,12 @@ mod device {
         }
     }
     impl UnitBackend for Backend {
-        fn capture(&mut self, capture: CaptureOperation) -> Result<Vec<u8>> {
+        fn capture(
+            &mut self,
+            reference: InputReference,
+            capture: CaptureOperation,
+        ) -> Result<Vec<u8>> {
+            assert_eq!(reference.gain_raw, 20);
             capture()
         }
         fn info(&mut self) -> Result<DeviceInfo> {
@@ -162,11 +167,16 @@ mod device {
         let (mut manager, events) = DeviceManager::start_with(Arc::new(Factory(fixture))).unwrap();
         let unit = connected(&events);
         let client = manager.capture_client();
+        let reference = InputReference {
+            gain_raw: 20,
+            muted: false,
+            phantom: Some(false),
+        };
         let mut stale = unit;
         stale.incarnation += 1;
         assert!(
             client
-                .capture(stale, Arc::new(AtomicBool::new(false)), || {
+                .capture(stale, reference, Arc::new(AtomicBool::new(false)), || {
                     panic!("a stale unit must never capture")
                 })
                 .is_err()
@@ -178,7 +188,7 @@ mod device {
         let (release, released) = mpsc::channel();
         let (finished, result) = mpsc::channel();
         let capture = thread::spawn(move || {
-            let value = client.capture(unit, cancel, move || {
+            let value = client.capture(unit, reference, cancel, move || {
                 started.send(()).unwrap();
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while !observed_cancel.load(Ordering::Acquire) {

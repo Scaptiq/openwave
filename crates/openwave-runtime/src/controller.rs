@@ -364,7 +364,7 @@ pub enum BackendCommand {
     RecordCalibration {
         token: CalibrationToken,
         seconds: u32,
-        unit: Option<UnitId>,
+        unit: Option<(UnitId, openwave_core::calibration::InputReference)>,
     },
     CancelCalibration(CalibrationToken),
     Autostart {

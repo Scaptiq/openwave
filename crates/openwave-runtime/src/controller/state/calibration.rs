@@ -1,6 +1,6 @@
 use super::*;
 use openwave_core::{
-    calibration::{self as analysis, Analysis, Metrics, ToneProposal},
+    calibration::{self as analysis, Analysis, InputReference, Metrics, ToneProposal},
     effects::{capture_channels, validate_raw_node},
 };
 
@@ -8,7 +8,7 @@ pub(super) struct CalibrationSession {
     token: CalibrationToken,
     binding: CaptureBinding,
     unit: Option<UnitId>,
-    input_reference: Option<(u16, bool, Option<bool>)>,
+    input_reference: Option<InputReference>,
     recording: Option<(CommandId, bool)>,
     floor: Option<Metrics>,
     proposal: Option<(Analysis, ToneProposal)>,
@@ -117,10 +117,7 @@ impl Controller {
         Ok(())
     }
 
-    fn calibration_input_reference(
-        &self,
-        unit: Option<UnitId>,
-    ) -> Result<Option<(u16, bool, Option<bool>)>> {
+    fn calibration_input_reference(&self, unit: Option<UnitId>) -> Result<Option<InputReference>> {
         let Some(unit) = unit else {
             return Ok(None);
         };
@@ -136,7 +133,7 @@ impl Controller {
                 "Unmute the microphone before calibration",
             ));
         }
-        Ok(Some((state.gain_raw, state.muted, state.phantom)))
+        Ok(Some(InputReference::from_state(state)))
     }
 
     fn calibration_phase(&mut self, phase: CalibrationPhase) {
@@ -225,7 +222,7 @@ impl Controller {
         }
         if let Err(error) = self.backend.dispatch(BackendCommand::RecordCalibration {
             token: token.clone(),
-            unit: session.unit,
+            unit: session.unit.zip(session.input_reference),
             seconds: if speech {
                 analysis::SPEECH_SECONDS
             } else {

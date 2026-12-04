@@ -1,6 +1,6 @@
 use crate::process::OwnedChild;
 use openwave_core::{
-    calibration::{self, GRACE_SECONDS, Metrics, RATE},
+    calibration::{self, GRACE_SECONDS, InputReference, Metrics, RATE},
     model::{CalibrationToken, ErrorCode, OperationError, Result, UnitId},
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -223,7 +223,7 @@ pub struct CalibrationEvent {
 struct Request {
     token: CalibrationToken,
     seconds: u32,
-    unit: Option<UnitId>,
+    unit: Option<(UnitId, InputReference)>,
     cancel: Arc<AtomicBool>,
 }
 #[derive(Default)]
@@ -244,10 +244,10 @@ impl CalibrationWorker {
         client: crate::device::DeviceCaptureClient,
     ) -> Result<(Self, mpsc::Receiver<CalibrationEvent>)> {
         Self::start_with_bound(Arc::new(move |token, seconds, cancel, unit| {
-            if let Some(unit) = unit {
+            if let Some((unit, reference)) = unit {
                 let token = token.clone();
                 let capture_cancel = cancel.clone();
-                client.capture(unit, cancel, move || {
+                client.capture(unit, reference, cancel, move || {
                     check_cancel(&capture_cancel)?;
                     capture_token(&token, seconds, capture_cancel)
                 })
@@ -273,7 +273,12 @@ impl CalibrationWorker {
     }
     fn start_with_bound(
         capture: Arc<
-            dyn Fn(&CalibrationToken, u32, Arc<AtomicBool>, Option<UnitId>) -> Result<Vec<u8>>
+            dyn Fn(
+                    &CalibrationToken,
+                    u32,
+                    Arc<AtomicBool>,
+                    Option<(UnitId, InputReference)>,
+                ) -> Result<Vec<u8>>
                 + Send
                 + Sync,
         >,
@@ -335,7 +340,7 @@ impl CalibrationWorker {
         &self,
         token: CalibrationToken,
         seconds: u32,
-        unit: Option<UnitId>,
+        unit: Option<(UnitId, InputReference)>,
     ) -> Result<()> {
         validate_capture(&token.node_name, seconds, token.channels)?;
         if seconds != calibration::FLOOR_SECONDS && seconds != calibration::SPEECH_SECONDS {
@@ -415,6 +420,11 @@ mod bound_capture_tests {
             address: 2,
             incarnation: 3,
         };
+        let reference = InputReference {
+            gain_raw: 20,
+            muted: false,
+            phantom: Some(false),
+        };
         let token = CalibrationToken {
             session: 1,
             source: openwave_core::model::SourceId::new("mic").unwrap(),
@@ -428,7 +438,7 @@ mod bound_capture_tests {
         let (started, ready) = mpsc::channel();
         let (mut worker, events) =
             CalibrationWorker::start_with_bound(Arc::new(move |_, _, cancel, captured| {
-                assert_eq!(captured, Some(unit));
+                assert_eq!(captured, Some((unit, reference)));
                 started.send(()).unwrap();
                 let deadline = Instant::now() + Duration::from_secs(3);
                 while !cancel.load(Ordering::Acquire) {
@@ -439,7 +449,11 @@ mod bound_capture_tests {
             }))
             .unwrap();
         worker
-            .record_for_unit(token.clone(), calibration::FLOOR_SECONDS, Some(unit))
+            .record_for_unit(
+                token.clone(),
+                calibration::FLOOR_SECONDS,
+                Some((unit, reference)),
+            )
             .unwrap();
         ready.recv_timeout(Duration::from_secs(3)).unwrap();
         worker.cancel(&token).unwrap();
