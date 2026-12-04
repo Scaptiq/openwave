@@ -357,6 +357,18 @@ impl VendorDevice {
         let count = self.read_raw(p.wvalue_devinfo, &mut bytes[..p.devinfo_len])?;
         protocol::decode_device_info(self.unit.profile, &bytes[..count])
     }
+    fn read_status(&mut self) -> Result<Option<openwave_core::hardware_status::Status>> {
+        use openwave_core::hardware_status;
+        if self.unit.profile != ProfileId::WaveXlrMk2 {
+            return Ok(None);
+        }
+        if !hardware_status::supported(self.unit.profile, &self.read_info()?.firmware) {
+            return Ok(None);
+        }
+        let mut bytes = [0; hardware_status::LENGTH];
+        let count = self.read_raw(hardware_status::BLOCK, &mut bytes)?;
+        hardware_status::decode(&bytes[..count]).map(Some)
+    }
     pub fn read_meters(&mut self) -> Result<MeterLevels> {
         let mut bytes = [0; protocol::MAX_METER_LEN];
         let p = self.unit.profile.profile().legacy.ok_or_else(|| {
@@ -744,7 +756,11 @@ impl UnitBackend for SyncedDevice {
         if dirty {
             self.vendor.write_config_raw(config.as_bytes())?;
         }
-        let state = config.state();
+        let mut state = config.state();
+        state.hardware_status = match self.vendor.read_status() {
+            Ok(status) => status.map(openwave_core::model::Observation::Known),
+            Err(error) => Some(openwave_core::model::Observation::Unknown(error)),
+        };
         self.mirror.committed(state.clone());
         Ok((state, errors))
     }

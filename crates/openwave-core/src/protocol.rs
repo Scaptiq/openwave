@@ -52,6 +52,8 @@ pub struct DeviceInfo {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceState {
+    /// Independent read-only telemetry; unavailable reads never invalidate controls.
+    pub hardware_status: Option<crate::model::Observation<crate::hardware_status::Status>>,
     pub gain_raw: u16,
     pub muted: bool,
     pub hp_volume_db: f64,
@@ -173,6 +175,7 @@ impl ConfigBuffer {
         let profile = self.profile.profile();
         let Some(p) = profile.legacy else {
             return DeviceState {
+                hardware_status: None,
                 gain_raw: u16::from(self.bytes[0]),
                 muted: self.bytes[1] & 1 != 0,
                 hp_volume_db: -f64::from(self.headphones[0]) / 4.0,
@@ -203,6 +206,7 @@ impl ConfigBuffer {
             _ => KnobMode::Gain,
         };
         DeviceState {
+            hardware_status: None,
             gain_raw: read_u16(&self.bytes, p.off_gain),
             muted: self.bytes[p.off_mute] != 0,
             hp_volume_db: f64::from(read_i16(&self.bytes, p.off_hp_vol))

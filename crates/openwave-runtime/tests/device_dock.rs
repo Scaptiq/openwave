@@ -163,6 +163,7 @@ mod device {
                 (4, settings),
                 (5, vec![48, 0xf5]),
                 (1, vec![100, 11, 22, 33, 44, 55]),
+                (6, vec![0; 17]),
             ]
             .into(),
             reads: Vec::new(),
@@ -192,6 +193,45 @@ mod device {
             },
             memory,
         )
+    }
+
+    #[test]
+    fn telemetry_failure_does_not_disable_controls_and_next_poll_recovers() {
+        use openwave_core::model::Observation;
+        let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+        backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+        {
+            let mut m = fixture_lock(&memory);
+            let status = m.blocks.get_mut(&6).unwrap();
+            status[0] = 3;
+            status[10..14].copy_from_slice(&48000u32.to_le_bytes());
+            status[14] = 1;
+        }
+        let (state, errors) = backend.poll().unwrap();
+        assert!(errors.is_empty());
+        let status = state.hardware_status.unwrap();
+        let status = status.known().unwrap();
+        assert!(
+            status.microphone_connected && status.headphones_connected && status.storing_settings
+        );
+        assert_eq!(status.sample_rate_hz, 48000);
+        fixture_lock(&memory).short = Some(6);
+        let (state, _) = backend.poll().unwrap();
+        assert!(matches!(
+            state.hardware_status,
+            Some(Observation::Unknown(_))
+        ));
+        assert_eq!(state.gain_raw, 30);
+        backend.apply(&[DeviceSetting::GainRaw(31)]).unwrap();
+        fixture_lock(&memory).short = None;
+        let (state, _) = backend.poll().unwrap();
+        assert_eq!(state.gain_raw, 31);
+        assert!(state.hardware_status.unwrap().known().is_some());
+        assert_eq!(fixture_lock(&memory).writes, [4], "telemetry never writes");
+        backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.14".into();
+        fixture_lock(&memory).reads.clear();
+        assert!(backend.poll().unwrap().0.hardware_status.is_none());
+        assert!(!fixture_lock(&memory).reads.contains(&6));
     }
 
     #[test]

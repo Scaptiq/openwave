@@ -99,8 +99,7 @@ describe read-only block `0x0006`, exactly 17 bytes, on Wave XLR MK.2 firmware
 status read only for the MK.2's 1.0.15-or-newer 1.x firmware layout. It reports
 the decoded fields without a serial or any writes. Incorrect transfer lengths
 fail without printing misleading connection flags. This uses the probe's
-existing exclusive vendor lease; close other vendor clients first. Automatic
-UI polling/display and physical acceptance are still outstanding. Core decoder
+existing exclusive vendor lease; close other vendor clients first. Core decoder
 tests pass locally; the read-only transport/CLI regression also passed in the
 Linux Nix source build [47384808998](https://github.com/Scaptiq/openwave/actions/runs/47384808998).
 That fixture verifies request sequencing and output, not physical hardware.
@@ -111,6 +110,16 @@ regression covers supported MK.2, older/unknown firmware and the unrelated
 Dock profile, including refusal before transport access. Linux acceptance of
 this correction is pending; the earlier simulated probe test alone did not
 establish a usable hardware path.
+
+The normal serialized device poll now reads supported status blocks as an
+independent observation. A failed status read leaves the configuration controls
+available and reports unknown telemetry; subsequent polls retry. The sidebar's
+read-only Device status section shows microphone/headphone connections, sample
+rate and whether settings are being stored. Unsupported devices/firmware hide
+the section; disconnect clears its values. Status is not a scene setting, and
+the raw detection reading remains confined to diagnostics. Runtime recovery
+and GTK rendering regressions have been added; Linux execution, screenshot
+review and physical validation of this integration are pending.
 
 | Bytes | Encoding | Reported meaning |
 |---|---|---|

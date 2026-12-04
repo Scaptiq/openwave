@@ -51,6 +51,11 @@ pub struct Sidebar {
     hidden_autostart: adw::SwitchRow,
     tray_color: adw::ComboRow,
     info: adw::ExpanderRow,
+    hardware_status: adw::ExpanderRow,
+    status_microphone: gtk::Label,
+    status_headphones: gtk::Label,
+    status_rate: gtk::Label,
+    status_storage: gtk::Label,
     firmware: gtk::Label,
     api: gtk::Label,
     serial: gtk::Label,
@@ -306,6 +311,12 @@ impl Sidebar {
         content.append(&info_group);
         let info = adw::ExpanderRow::builder().title("Device Info").build();
         info_group.add(&info);
+        let hardware_status = adw::ExpanderRow::builder().title("Device status").build();
+        info_group.add(&hardware_status);
+        let status_microphone = info_row(&hardware_status, "Microphone");
+        let status_headphones = info_row(&hardware_status, "Headphones");
+        let status_rate = info_row(&hardware_status, "Sample rate");
+        let status_storage = info_row(&hardware_status, "Settings storage");
         let firmware = info_row(&info, "Firmware");
         let api = info_row(&info, "API");
         let serial = info_row(&info, "Serial");
@@ -505,6 +516,11 @@ impl Sidebar {
             hidden_autostart,
             tray_color,
             info,
+            hardware_status,
+            status_microphone,
+            status_headphones,
+            status_rate,
+            status_storage,
             firmware,
             api,
             serial,
@@ -768,6 +784,42 @@ impl Sidebar {
             });
         self.firmware
             .set_label(unit.map_or("—", |unit| nonempty(&unit.info.firmware)));
+        self.hardware_status.set_visible(unit.is_some_and(|unit| {
+            openwave_core::hardware_status::supported(unit.id.profile, &unit.info.firmware)
+        }));
+        let observation = state.and_then(|state| state.hardware_status.as_ref());
+        let missing = if state.is_some() && observation.is_none() {
+            "Reading…"
+        } else {
+            "Unavailable"
+        };
+        let reading = observation.and_then(|value| value.known());
+        let connected = |value| if value { "Connected" } else { "Not connected" };
+        self.status_microphone
+            .set_label(reading.map_or(missing, |s| connected(s.microphone_connected)));
+        self.status_headphones
+            .set_label(reading.map_or(missing, |s| connected(s.headphones_connected)));
+        self.status_rate.set_label(&reading.map_or_else(
+            || missing.to_owned(),
+            |s| format!("{} Hz", s.sample_rate_hz),
+        ));
+        self.status_storage.set_label(reading.map_or(missing, |s| {
+            if s.storing_settings {
+                "Saving…"
+            } else {
+                "Idle"
+            }
+        }));
+        self.hardware_status.set_subtitle(match observation {
+            Some(openwave_core::model::Observation::Unknown(_)) => {
+                "Status unavailable; controls remain available"
+            }
+            _ => "",
+        });
+        self.hardware_status.set_tooltip_text(match observation {
+            Some(openwave_core::model::Observation::Unknown(error)) => Some(error.message.as_str()),
+            _ => None,
+        });
         self.api
             .set_label(unit.map_or("—", |unit| nonempty(&unit.info.api)));
         self.serial
@@ -812,6 +864,101 @@ fn info_row(expander: &adw::ExpanderRow, title: &str) -> gtk::Label {
 mod tests {
     use super::*;
     use crate::ui::test_support::{Rig, descendants, icons, unit};
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn mk2_status_renders_errors_and_disconnect_without_writes() {
+        use openwave_core::{
+            hardware_status::Status,
+            model::{Observation, OperationError},
+            profiles::ProfileId,
+            protocol::ConfigBuffer,
+        };
+        adw::init().unwrap();
+        let mut mk2 = unit("MK2", 1, 0.0);
+        mk2.id.profile = ProfileId::WaveXlrMk2;
+        mk2.info.firmware = "1.0.15".into();
+        let mut state =
+            ConfigBuffer::decode_vendor(ProfileId::WaveXlrMk2, &[0; 38], &[0; 2], &[0; 6])
+                .unwrap()
+                .with_firmware("1.0.15")
+                .state();
+        state.hardware_status = Some(Observation::Known(Status {
+            microphone_connected: true,
+            headphones_connected: false,
+            sample_rate_hz: 48000,
+            storing_settings: true,
+            microphone_detection_raw: 60,
+        }));
+        mk2.state = Observation::Known(state.clone());
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let received = commands.clone();
+        let sidebar = Sidebar::new(
+            icons(),
+            Rc::new(move |command| received.borrow_mut().push(command)),
+        );
+        let render = |unit: UnitSnapshot| {
+            sidebar.render(Arc::new(AppSnapshot {
+                lifecycle: Lifecycle::Running,
+                selected_unit: Some(unit.id),
+                units: vec![unit].into(),
+                ..Default::default()
+            }))
+        };
+        render(mk2.clone());
+        assert!(sidebar.hardware_status.is_visible());
+        assert_eq!(sidebar.status_microphone.label(), "Connected");
+        assert_eq!(sidebar.status_headphones.label(), "Not connected");
+        assert_eq!(sidebar.status_rate.label(), "48000 Hz");
+        assert_eq!(sidebar.status_storage.label(), "Saving…");
+        let window = adw::Window::builder()
+            .default_width(460)
+            .default_height(900)
+            .content(&sidebar.widget)
+            .build();
+        sidebar.hardware_status.set_expanded(true);
+        window.present();
+        if std::env::var("OPENWAVE_SMOKE_SANDBOX").as_deref() == Ok("1") {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while std::time::Instant::now() < deadline {
+                while glib::MainContext::default().pending() {
+                    glib::MainContext::default().iteration(false);
+                }
+                let adjustment = sidebar.widget.vadjustment();
+                adjustment.set_value(adjustment.upper());
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(
+                std::process::Command::new("timeout")
+                    .args([
+                        "5",
+                        "import",
+                        "-window",
+                        "root",
+                        "/work/evidence/mk2-status.png"
+                    ])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        state.hardware_status = Some(Observation::Unknown(OperationError::unavailable(
+            "status read failed",
+        )));
+        mk2.state = Observation::Known(state);
+        render(mk2.clone());
+        assert_eq!(sidebar.status_microphone.label(), "Unavailable");
+        assert_eq!(sidebar.status_rate.label(), "Unavailable");
+        assert!(sidebar.mute.is_sensitive());
+        mk2.info.firmware = "1.0.14".into();
+        render(mk2);
+        assert!(!sidebar.hardware_status.is_visible());
+        sidebar.render(Arc::new(AppSnapshot::default()));
+        assert!(!sidebar.hardware_status.is_visible());
+        assert_eq!(sidebar.status_microphone.label(), "Unavailable");
+        assert!(commands.borrow().is_empty());
+        window.close();
+    }
 
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]
