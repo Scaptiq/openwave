@@ -641,7 +641,7 @@ fn dock_mk2_capture_is_offered_with_its_own_device_identity() {
 }
 
 #[test]
-fn single_wave_legacy_send_migrates_and_protected_row_requires_known_absence() {
+fn single_wave_legacy_send_migrates_and_removed_connected_row_stays_removed() {
     let mut f = Rig::new(
         json!({}),
         json!({"mic.personal":{"volume":0.375,"muted":true,"note":"preserved"}}),
@@ -668,19 +668,13 @@ fn single_wave_legacy_send_migrates_and_protected_row_requires_known_absence() {
         "preserved"
     );
     assert!(!snapshot.desired.matrix.cells.contains_key("mic.personal"));
-    let protected = f.submit(AppCommand::RemoveSource {
-        source: source.id.clone(),
-    });
-    assert!(matches!(f.result(protected), CommandOutcome::Rejected(_)));
-    f.graph(vec![], IndexMap::new());
-    f.barrier("absent");
     f.apply(AppCommand::RemoveSource {
         source: source.id.clone(),
     });
     assert!(!f.handle.snapshot().desired.sources.contains_key(&source.id));
     assert!(!f.handle.snapshot().desired.matrix.cells.contains_key(&key));
     assert!(
-        !f.handle
+        f.handle
             .snapshot()
             .preferences
             .offered_capture_nodes
@@ -691,22 +685,36 @@ fn single_wave_legacy_send_migrates_and_protected_row_requires_known_absence() {
         serde_json::from_slice(&std::fs::read(f.root.path().join("ui-state.json")).unwrap())
             .unwrap();
     assert!(
-        !preferences["offered_capture_nodes"]
+        preferences["offered_capture_nodes"]
             .as_array()
             .unwrap()
             .contains(&json!(name))
     );
     f.graph(vec![capture(name, None, None)], IndexMap::new());
+    f.barrier("still-connected-after-removal");
+    f.graph(vec![], IndexMap::new());
+    f.barrier("unplugged-after-removal");
+    f.graph(vec![capture(name, None, None)], IndexMap::new());
     f.barrier("replugged");
     let snapshot = f.handle.snapshot();
-    let replacement = snapshot
-        .desired
-        .sources
-        .values()
-        .find(|row| row.node_name == name)
-        .unwrap();
-    assert!(replacement.protected);
-    assert_ne!(replacement.id, source.id);
+    assert!(
+        !snapshot
+            .desired
+            .sources
+            .values()
+            .any(|row| row.node_name == name)
+    );
+    let mut restored = Source::new("Restored input".into(), SourceKind::Device);
+    restored.node_name = name.into();
+    f.apply(AppCommand::AddSource { source: restored });
+    assert!(
+        f.handle
+            .snapshot()
+            .desired
+            .sources
+            .values()
+            .any(|row| row.node_name == name)
+    );
 }
 
 #[test]
@@ -904,7 +912,7 @@ fn atomic_displayed_mute_supersedes_a_pending_drag() {
 }
 
 #[test]
-fn offered_capture_marker_is_retained_until_its_last_source_is_removed() {
+fn offered_capture_marker_survives_removal_of_the_last_source() {
     let node = "alsa_input.usb-Elgato_Systems_Elgato_Wave_XLR_shared.analog-stereo";
     let mut f = Rig::new(
         json!({"a":{"kind":"device","node_name":node},"b":{"kind":"device","node_name":node}}),
@@ -923,17 +931,14 @@ fn offered_capture_marker_is_retained_until_its_last_source_is_removed() {
         vec![node.to_string()]
     );
     f.apply(AppCommand::RemoveSource { source: sid("b") });
-    assert!(
-        f.handle
-            .snapshot()
-            .preferences
-            .offered_capture_nodes
-            .is_empty()
+    assert_eq!(
+        f.handle.snapshot().preferences.offered_capture_nodes,
+        vec![node.to_string()]
     );
     f.graph(vec![capture(node, None, None)], IndexMap::new());
-    f.barrier("offered-again");
+    f.barrier("not-offered-again");
     assert!(
-        f.handle
+        !f.handle
             .snapshot()
             .desired
             .sources
@@ -1155,28 +1160,25 @@ fn failed_quit_keeps_mutations_frozen_and_allows_drain_retry() {
 }
 
 #[test]
-fn protected_source_removal_requires_a_current_known_absence() {
+fn protected_source_can_be_removed_while_graph_is_unknown() {
     let mut f = Rig::new(
         json!({"mic":{"kind":"device","node_name":"mic_a","protected":true}}),
         json!({}),
         None,
     );
-    let initial = f.submit(AppCommand::RemoveSource { source: sid("mic") });
-    assert!(matches!(f.result(initial), CommandOutcome::Rejected(_)));
-    assert!(f.handle.snapshot().desired.sources.contains_key("mic"));
-    f.graph(vec![], IndexMap::new());
-    f.barrier("known-absent");
     f.incoming
         .send(BackendEvent::Graph(MixerObservation::default()))
         .unwrap();
     f.barrier("discovery-unavailable");
-    let unknown = f.submit(AppCommand::RemoveSource { source: sid("mic") });
-    assert!(matches!(f.result(unknown), CommandOutcome::Rejected(_)));
-    assert!(f.handle.snapshot().desired.sources.contains_key("mic"));
-    f.graph(vec![], IndexMap::new());
-    f.barrier("known-absent-again");
     f.apply(AppCommand::RemoveSource { source: sid("mic") });
     assert!(!f.handle.snapshot().desired.sources.contains_key("mic"));
+    assert!(
+        f.handle
+            .snapshot()
+            .preferences
+            .offered_capture_nodes
+            .contains(&"mic_a".into())
+    );
 }
 
 fn mixed_group_fixture() -> (Rig, UnitSnapshot) {

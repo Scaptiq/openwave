@@ -690,22 +690,6 @@ impl Controller {
             .value()
             .get(source)
             .ok_or_else(|| OperationError::invalid("Unknown source"))?;
-        if row.protected && !matches!(self.graph_observation, Observation::Known(())) {
-            return Err(OperationError::unavailable(
-                "Capture availability is unknown; wait for graph discovery before removing a protected input",
-            ));
-        }
-        if row.protected
-            && self
-                .view
-                .captures
-                .iter()
-                .any(|capture| capture.node_name == row.node_name)
-        {
-            return Err(OperationError::invalid(
-                "Connected protected inputs cannot be removed",
-            ));
-        }
         let before = Arc::clone(&self.view.desired);
         let mut sources = self.store.sources.value().clone();
         sources.shift_remove(source);
@@ -713,7 +697,7 @@ impl Controller {
             && !sources
                 .values()
                 .any(|owner| owner.node_name == row.node_name)
-            && self
+            && !self
                 .view
                 .preferences
                 .offered_capture_nodes
@@ -722,7 +706,7 @@ impl Controller {
             let mut preferences = (*self.view.preferences).clone();
             preferences
                 .offered_capture_nodes
-                .retain(|node| node != &row.node_name);
+                .push(row.node_name.clone());
             Some(self.store.preferences.prepare(preferences)?)
         } else {
             None
@@ -733,15 +717,14 @@ impl Controller {
             .retain(|key, _| parse_cell_key(key).is_ok_and(|(id, _)| id != *source));
         let prepared_sources = self.store.sources.prepare(sources)?;
         let prepared_matrix = self.store.matrix.prepare(matrix)?;
+        // Record the user's dismissal before removing its last row, otherwise
+        // a preference write failure could immediately recreate that row.
+        if let Some(prepared) = prepared_preferences {
+            self.store.preferences.publish(prepared)?;
+            self.view.preferences = Arc::new(self.store.preferences.value().clone());
+        }
         self.store.sources.publish(prepared_sources)?;
         let matrix_result = self.store.matrix.publish(prepared_matrix);
-        let preferences_result = if let Some(prepared) = prepared_preferences {
-            let result = self.store.preferences.publish(prepared);
-            self.view.preferences = Arc::new(self.store.preferences.value().clone());
-            result
-        } else {
-            Ok(())
-        };
         self.invalidate_meters(&before.sources);
         self.cancel_pending(
             |key| matches!(key, PendingKey::Cell(id, _) | PendingKey::Fx(id) if id == source),
@@ -750,7 +733,7 @@ impl Controller {
         self.refresh_bindings();
         self.refresh_calibration_validity();
         self.route();
-        matrix_result.and(preferences_result)
+        matrix_result
     }
     fn remove_mix(&mut self, mix: &MixId) -> Result<()> {
         self.require_mix(mix)?;

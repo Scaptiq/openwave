@@ -138,21 +138,8 @@ pub fn remove_source(
     let Some(source) = snapshot.desired.sources.get(id) else {
         return;
     };
-    if source.protected
-        && snapshot
-            .captures
-            .iter()
-            .any(|capture| capture.node_name == source.node_name)
-    {
-        show_error(
-            parent,
-            "Device still connected",
-            "Disconnect the device before removing its protected source row.",
-        );
-        return;
-    }
     let consequence = if source.protected {
-        "If the device is plugged back in, the row is offered again."
+        "The row stays removed when the device reconnects. Use Add Source to add it again."
     } else if source.kind == SourceKind::App {
         "The bound application itself is not affected."
     } else {

@@ -772,12 +772,8 @@ impl MatrixState {
                 row.status.set_visible(!available || waiting);
                 css(&row.widget, "openwave-source-waiting", waiting);
                 css(&row.title, "dim-label", !available);
-                reserve(&row.remove, !source.protected || !available);
-                row.remove.set_tooltip_text(Some(if source.protected {
-                    "Remove disconnected device"
-                } else {
-                    "Remove source"
-                }));
+                reserve(&row.remove, true);
+                row.remove.set_tooltip_text(Some("Remove source"));
                 if let Some(fx) = &row.fx {
                     fx.render(
                         snapshot
