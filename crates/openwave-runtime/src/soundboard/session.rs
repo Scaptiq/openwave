@@ -1,6 +1,6 @@
 //! Owns the PCM producer and output together; control callers never write audio.
 use super::{PlaybackCommand, PlaybackOutput, PlaybackReply, PlaybackWorker, worker::BLOCK_FRAMES};
-use openwave_core::model::{NodeIdentity, OperationError, Result};
+use openwave_core::model::{ErrorCode, NodeIdentity, OperationError, Result};
 use std::{
     sync::{
         Arc, Mutex,
@@ -84,8 +84,22 @@ impl PlaybackSession {
                     let _ = send.send(SessionEvent::TransportStarted);
                     let result = (|| -> Result<()> {
                         while !stopping.load(Ordering::Acquire) {
-                            let reply = producer.submit(PlaybackCommand::Render)?;
                             let started = Instant::now();
+                            let reply = loop {
+                                if stopping.load(Ordering::Acquire) {
+                                    return Ok(());
+                                }
+                                match producer.submit(PlaybackCommand::Render) {
+                                    Ok(reply) => break reply,
+                                    Err(error)
+                                        if error.code == ErrorCode::Busy
+                                            && started.elapsed() < Duration::from_secs(2) =>
+                                    {
+                                        thread::sleep(Duration::from_millis(1));
+                                    }
+                                    Err(error) => return Err(error),
+                                }
+                            };
                             let reply = loop {
                                 if stopping.load(Ordering::Acquire) {
                                     return Ok(());

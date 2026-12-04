@@ -22,7 +22,20 @@ identity without disk IO, and its movable plan decodes on a worker.
 triggering, rejects removal/replacement or cancellation, and returns the current
 trim, gain and playback mode. It never writes metadata. A threaded regression
 covers edits during loading, removed sounds and cancelled-result cleanup; Linux
-validation is pending. The controller still needs to own and connect this job.
+validation of this new plan is pending.
+
+The controller now accepts `PlaySound` and `StopSoundboard`. It requires an
+owned, current app-channel target, decodes on an owned background worker and
+rechecks metadata/destination before starting. Cached clips permit immediate
+retriggering; a single cold load is admitted at a time (others receive Busy),
+with at most 64 retained decoded clips and free-space checks. Stop, shutdown
+and destination changes cancel/join loading and stop the session before cache
+directories are removed. A command acknowledgement confirms renderer control,
+not audible output. Output failures are separately reported as controller issues.
+Live library gain/policy edits currently take effect on the next trigger.
+The UI, active-sound display and installed controller playback acceptance are
+still missing; Linux compilation and tests for these controller additions are
+pending.
 
 Missing metadata is not seeded on read. Corrupt, oversized and nonregular files
 are rejected, and an external byte change detected before saving prevents
@@ -36,8 +49,8 @@ an explicit load error in `AppSnapshot.soundboard`. `UpdateSoundboard` persists
 metadata under the configuration lease and rejects stale expected library
 contents, newly selected nonexistent channels, and edits while configuration is
 read-only. `ReloadSoundboard` rereads repaired or externally edited metadata.
-Neither operation decodes media on the controller thread. Playback commands
-and the UI still need to be connected. Controller regression
+Neither operation decodes media on the controller thread. The UI still needs
+to be connected. Controller regression
 tests for these operations await Linux CI.
 
 Imports now have separate preparation and publication APIs. `plan_import`
@@ -152,7 +165,11 @@ now corrected. Run `47430366385` failed before playback because FFmpeg rejected
 the smoke WAV; bounded decoder stderr is now retained in the error to diagnose
 that failure. This does not yet establish a fix for the decoder failure.
 
-Still required: controller playback integration,
+Revision `87bdcf6` passed Nix source run `47432414682`, including the short
+float-WAV regression, bounded child diagnostics and both playback-session tests.
+This does not establish installed PipeWire playback success.
+
+Still required: controller playback acceptance and UI integration,
 channel routing and controls; abandoned-cache and unreferenced-asset cleanup;
 isolated PipeWire playback/continuity tests; images and shortcuts;
 Stream Deck integration; library/media backup; Flatpak decoder packaging; and

@@ -27,6 +27,10 @@ pub enum EditTiming {
 }
 #[derive(Debug, Clone)]
 pub enum AppCommand {
+    PlaySound {
+        sound: String,
+    },
+    StopSoundboard,
     ImportSound {
         source: PathBuf,
         name: String,

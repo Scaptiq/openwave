@@ -13,6 +13,7 @@ mod calibration;
 mod mutations;
 mod mutes;
 mod scene;
+mod sound_playback;
 mod soundboard;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -100,6 +101,8 @@ struct Controller {
     store: ConfigStore,
     soundboard: Option<crate::soundboard::LibraryStore>,
     sound_import: Option<soundboard::ImportJob>,
+    sound_player: Option<sound_playback::SoundPlayer>,
+    sound_load: Option<sound_playback::LoadJob>,
     backend: Box<dyn Backend>,
     shared: Arc<HandleState>,
     events: EventPublisher,
@@ -270,6 +273,8 @@ impl Controller {
             store,
             soundboard,
             sound_import: None,
+            sound_player: None,
+            sound_load: None,
             backend,
             shared,
             events,
@@ -314,6 +319,7 @@ impl Controller {
     fn run(mut self, receiver: mpsc::Receiver<CommandEnvelope>) {
         while !self.stopped {
             self.poll_sound_import();
+            self.poll_sound_playback();
             for _ in 0..256 {
                 let Some(event) = self.backend.next_event() else {
                     break;
@@ -351,6 +357,9 @@ impl Controller {
             }
         }
         self.drain_sound_import();
+        if let Err(error) = self.stop_sound_playback() {
+            self.issue("soundboard-playback", error);
+        }
         let mut admission = self
             .shared
             .admission
@@ -1030,6 +1039,11 @@ impl Controller {
                     } else {
                         None
                     };
+                if let Some(player) = &self.sound_player {
+                    let _ = player
+                        .session
+                        .observe_target(self.view.soundboard_output.clone());
+                }
                 if known {
                     for capture in &mut graph.captures {
                         if let Some((binding, muted)) = self.capture_intents.get(&capture.node_name)

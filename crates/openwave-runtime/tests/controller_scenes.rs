@@ -1585,6 +1585,22 @@ fn controller_import_publishes_only_after_decode_and_keeps_saved_settings() {
     assert_eq!(library.gain, 0.6);
     assert_eq!(library.sounds[0].frames, 4800);
     assert_eq!(library.sounds[0].name, "Imported");
+    let play = f.submit(AppCommand::PlaySound {
+        sound: library.sounds[0].id.clone(),
+    });
+    assert!(
+        matches!(f.outcome(play), CommandOutcome::Rejected(_)),
+        "playing without an owned app input must fail before spawning a decoder"
+    );
+    let stop = f.submit(AppCommand::StopSoundboard);
+    assert!(matches!(f.outcome(stop), CommandOutcome::Applied { .. }));
+    assert!(!std::fs::read_dir(f.root.path()).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".soundboard-playback-")
+    }));
     let saved = std::fs::read(f.root.path().join("soundboard.json")).unwrap();
     std::fs::write(&source, b"invalid audio").unwrap();
     let invalid = f.submit(AppCommand::ImportSound {

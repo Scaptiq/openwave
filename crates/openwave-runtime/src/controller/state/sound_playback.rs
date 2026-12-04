@@ -1,0 +1,352 @@
+use super::*;
+use crate::soundboard::{
+    DecodeBudget, PlaybackCommand, PlaybackReply, PlaybackSession, PreparedPlayback, SessionEvent,
+};
+use openwave_core::soundboard::Clip;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+struct Cached {
+    asset: String,
+    frames: usize,
+    clip: Arc<Clip>,
+    _directory: tempfile::TempDir,
+}
+pub(super) struct SoundPlayer {
+    pub(super) session: PlaybackSession,
+    target: NodeIdentity,
+    cache: HashMap<String, Cached>,
+    pending: Vec<(CommandId, mpsc::Receiver<Result<PlaybackReply>>)>,
+}
+pub(super) struct LoadJob {
+    id: CommandId,
+    sound: String,
+    target: NodeIdentity,
+    cancel: Arc<AtomicBool>,
+    thread: Option<JoinHandle<Result<PreparedPlayback>>>,
+    directory: Option<tempfile::TempDir>,
+}
+impl Drop for LoadJob {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cancelled_load_joins_before_removing_its_cache_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().to_owned();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let worker_path = path.clone();
+        let observed = Arc::new(AtomicBool::new(false));
+        let worker_observed = observed.clone();
+        let thread = std::thread::spawn(move || {
+            while !worker_cancel.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            worker_observed.store(worker_path.is_dir(), Ordering::Release);
+            Err(OperationError::new(ErrorCode::Cancelled, "cancelled"))
+        });
+        drop(LoadJob {
+            id: CommandId(1),
+            sound: "sound".into(),
+            target: NodeIdentity {
+                server_cookie: 7,
+                object_serial: "901".into(),
+            },
+            cancel,
+            thread: Some(thread),
+            directory: Some(directory),
+        });
+        assert!(observed.load(Ordering::Acquire));
+        assert!(!path.exists());
+    }
+}
+impl Controller {
+    pub(super) fn start_sound_playback(&mut self, id: CommandId, sound: String) -> Result<()> {
+        let target = self.view.soundboard_output.clone().ok_or_else(|| {
+            OperationError::unavailable("Select an available soundboard app channel before playing")
+        })?;
+        let library = self
+            .soundboard
+            .as_ref()
+            .ok_or_else(|| OperationError::unavailable("Soundboard library is unavailable"))?;
+        let entry = library
+            .current()
+            .sounds
+            .iter()
+            .find(|entry| entry.id == sound)
+            .ok_or_else(|| OperationError::invalid("Unknown sound"))?;
+        if self.sound_load.is_some() {
+            return Err(OperationError::new(
+                ErrorCode::Busy,
+                "A sound is still loading",
+            ));
+        }
+        if self
+            .sound_player
+            .as_ref()
+            .is_some_and(|player| player.target != target)
+        {
+            return Err(OperationError::unavailable(
+                "Soundboard output is changing; retry after it settles",
+            ));
+        }
+        if let Some(player) = &self.sound_player {
+            if player.pending.len() >= 32 {
+                return Err(OperationError::new(
+                    ErrorCode::Busy,
+                    "Soundboard controls are still pending",
+                ));
+            }
+            if let Some(cached) = player
+                .cache
+                .get(&sound)
+                .filter(|cached| cached.asset == entry.asset && cached.frames == entry.frames)
+            {
+                let clip = cached.clip.clone();
+                return self.trigger_loaded_sound(id, &sound, clip);
+            }
+        }
+        let plan = library.plan_playback(&sound)?;
+        let root = self
+            .store
+            .matrix
+            .path()
+            .parent()
+            .ok_or_else(|| OperationError::invalid("Configuration directory is unavailable"))?;
+        let directory = tempfile::Builder::new()
+            .prefix(".soundboard-playback-")
+            .tempdir_in(root)?;
+        let capacity = rustix::fs::statvfs(directory.path()).map_err(std::io::Error::from)?;
+        let bytes = (capacity.f_bavail as u64)
+            .saturating_mul(capacity.f_frsize as u64)
+            .saturating_sub(64 * 1024 * 1024)
+            .min(i64::MAX as u64 - 1);
+        if bytes < 8 {
+            return Err(OperationError::unavailable(
+                "Not enough free space to load a sound",
+            ));
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancelled = cancel.clone();
+        let path = directory.path().to_owned();
+        let thread = std::thread::Builder::new()
+            .name("openwave-sound-load".into())
+            .spawn(move || {
+                plan.prepare(
+                    &path,
+                    DecodeBudget {
+                        bytes,
+                        timeout: Duration::from_secs(300),
+                    },
+                    &cancelled,
+                )
+            })?;
+        self.sound_load = Some(LoadJob {
+            id,
+            sound,
+            target,
+            cancel,
+            thread: Some(thread),
+            directory: Some(directory),
+        });
+        self.requests
+            .get_mut(&id)
+            .expect("accepted playback")
+            .waiting = true;
+        Ok(())
+    }
+
+    fn trigger_loaded_sound(&mut self, id: CommandId, sound: &str, clip: Arc<Clip>) -> Result<()> {
+        let library = self
+            .soundboard
+            .as_ref()
+            .ok_or_else(|| OperationError::unavailable("Soundboard library is unavailable"))?
+            .current();
+        let playback = library
+            .sounds
+            .iter()
+            .find(|entry| entry.id == sound)
+            .ok_or_else(|| OperationError::invalid("Sound was removed"))?
+            .playback;
+        let player = self
+            .sound_player
+            .as_mut()
+            .ok_or_else(|| OperationError::unavailable("Soundboard session stopped"))?;
+        let reply = player.session.submit(PlaybackCommand::TriggerConfigured {
+            clip,
+            playback,
+            gain: library.gain,
+            multiple: library.multiple,
+        })?;
+        player.pending.push((id, reply));
+        self.requests
+            .get_mut(&id)
+            .expect("accepted playback")
+            .waiting = true;
+        Ok(())
+    }
+
+    pub(super) fn poll_sound_playback(&mut self) {
+        let target_changed = self
+            .sound_player
+            .as_ref()
+            .is_some_and(|player| Some(&player.target) != self.view.soundboard_output.as_ref())
+            || self
+                .sound_load
+                .as_ref()
+                .is_some_and(|job| Some(&job.target) != self.view.soundboard_output.as_ref());
+        if target_changed {
+            if let Err(error) = self.stop_sound_playback() {
+                self.issue("soundboard-playback", error);
+            }
+        }
+        let stopped = self.sound_player.as_ref().and_then(|player| {
+            while let Some(event) = player.session.next_event() {
+                if let SessionEvent::Stopped(result) = event {
+                    return Some(result);
+                }
+            }
+            None
+        });
+        if let Some(result) = stopped {
+            if let Err(error) = result {
+                self.issue("soundboard-playback", error);
+            }
+            if let Err(error) = self.stop_sound_playback() {
+                self.issue("soundboard-playback", error);
+            }
+        }
+        let mut completed = Vec::new();
+        if let Some(player) = &mut self.sound_player {
+            player.pending.retain(|(id, reply)| match reply.try_recv() {
+                Ok(result) => {
+                    completed.push((*id, result.map(|_| ())));
+                    false
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    completed.push((
+                        *id,
+                        Err(OperationError::unavailable(
+                            "Soundboard control worker stopped",
+                        )),
+                    ));
+                    false
+                }
+                Err(mpsc::TryRecvError::Empty) => true,
+            });
+        }
+        for (id, result) in completed {
+            self.finish_sound_playback(id, result);
+        }
+        if !self.sound_load.as_ref().is_some_and(|job| {
+            job.thread
+                .as_ref()
+                .is_some_and(|thread| thread.is_finished())
+        }) {
+            return;
+        }
+        let mut job = self.sound_load.take().unwrap();
+        let result =
+            job.thread.take().unwrap().join().unwrap_or_else(|_| {
+                Err(OperationError::unavailable("Sound loading worker panicked"))
+            });
+        let result = result.and_then(|prepared| {
+            if self.frozen || Some(&job.target) != self.view.soundboard_output.as_ref() {
+                return Err(OperationError::unavailable(
+                    "Soundboard destination changed while loading",
+                ));
+            }
+            let library = self
+                .soundboard
+                .as_ref()
+                .ok_or_else(|| OperationError::unavailable("Soundboard library is unavailable"))?;
+            let (clip, _) = library.resolve_playback(prepared, &job.cancel)?;
+            let entry = library
+                .current()
+                .sounds
+                .iter()
+                .find(|entry| entry.id == job.sound)
+                .unwrap();
+            if self.sound_player.is_none() {
+                self.sound_player = Some(SoundPlayer {
+                    session: PlaybackSession::spawn(job.target.clone())?,
+                    target: job.target.clone(),
+                    cache: HashMap::new(),
+                    pending: Vec::new(),
+                });
+            }
+            let player = self.sound_player.as_mut().unwrap();
+            // Retain at most 64 decoded clips. Active voices keep their source alive.
+            if player.cache.len() >= 64 {
+                let unused = player
+                    .cache
+                    .iter()
+                    .find(|(_, cached)| Arc::strong_count(&cached.clip) == 1)
+                    .map(|(id, _)| id.clone());
+                if let Some(unused) = unused {
+                    player.cache.remove(&unused);
+                } else {
+                    return Err(OperationError::new(
+                        ErrorCode::Busy,
+                        "All soundboard cache slots are in use",
+                    ));
+                }
+            }
+            player.cache.insert(
+                job.sound.clone(),
+                Cached {
+                    asset: entry.asset.clone(),
+                    frames: entry.frames,
+                    clip: clip.clone(),
+                    _directory: job.directory.take().unwrap(),
+                },
+            );
+            self.trigger_loaded_sound(job.id, &job.sound, clip)
+        });
+        let id = job.id;
+        drop(job);
+        if let Err(error) = result {
+            self.finish_sound_playback(id, Err(error));
+        }
+    }
+
+    fn finish_sound_playback(&mut self, id: CommandId, result: Result<()>) {
+        match result {
+            Ok(()) => self.finish(
+                id,
+                CommandOutcome::Applied {
+                    revision: self.view.revision,
+                },
+            ),
+            Err(error) => {
+                self.issue("soundboard-playback", &error);
+                self.finish(id, CommandOutcome::Rejected(error));
+            }
+        }
+    }
+
+    pub(super) fn stop_sound_playback(&mut self) -> Result<()> {
+        if let Some(job) = self.sound_load.take() {
+            let id = job.id;
+            drop(job);
+            self.finish(id, CommandOutcome::Cancelled);
+        }
+        if let Some(mut player) = self.sound_player.take() {
+            let stopped = player.session.stop();
+            for (id, _) in player.pending.drain(..) {
+                self.finish(id, CommandOutcome::Cancelled);
+            }
+            drop(player);
+            stopped?;
+        }
+        Ok(())
+    }
+}

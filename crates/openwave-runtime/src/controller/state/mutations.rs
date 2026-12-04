@@ -25,6 +25,8 @@ impl Controller {
     }
     fn execute(&mut self, id: CommandId, command: AppCommand) -> Result<()> {
         match command {
+            AppCommand::PlaySound { sound } => self.start_sound_playback(id, sound)?,
+            AppCommand::StopSoundboard => self.stop_sound_playback()?,
             AppCommand::ImportSound {
                 source,
                 name,
@@ -1043,6 +1045,9 @@ impl Controller {
         self.cancel_pending(|_| true);
         self.cancel_calibration();
         self.drain_sound_import();
+        if let Err(error) = self.stop_sound_playback() {
+            self.issue("soundboard-playback", error);
+        }
         if save_preferences && self.store.preferences.writable() {
             if let Err(error) = self
                 .store

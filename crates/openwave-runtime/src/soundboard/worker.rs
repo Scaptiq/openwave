@@ -19,7 +19,16 @@ pub const BLOCK_FRAMES: usize = 480;
 const QUEUE_CAPACITY: usize = 32;
 
 pub enum PlaybackCommand {
-    Trigger { clip: Arc<Clip>, playback: Playback },
+    TriggerConfigured {
+        clip: Arc<Clip>,
+        playback: Playback,
+        gain: f32,
+        multiple: bool,
+    },
+    Trigger {
+        clip: Arc<Clip>,
+        playback: Playback,
+    },
     Stop(String),
     StopAll,
     SetMultiple(bool),
@@ -130,6 +139,17 @@ fn cancelled() -> OperationError {
 }
 fn execute(player: &mut Player, command: PlaybackCommand) -> Result<PlaybackReply> {
     match command {
+        PlaybackCommand::TriggerConfigured {
+            clip,
+            playback,
+            gain,
+            multiple,
+        } => {
+            playback.validate_frames(clip.frame_count())?;
+            player.set_gain(gain)?;
+            player.set_multiple(multiple);
+            player.trigger(clip, playback)?;
+        }
         PlaybackCommand::Trigger { clip, playback } => player.trigger(clip, playback)?,
         PlaybackCommand::Stop(id) => player.stop(&id),
         PlaybackCommand::StopAll => player.stop_all(),

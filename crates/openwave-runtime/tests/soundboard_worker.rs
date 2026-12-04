@@ -34,6 +34,42 @@ fn audio(reply: Reply) -> (Box<[[f32; 2]; 480]>, usize) {
 }
 
 #[test]
+fn configured_trigger_applies_library_gain_and_cross_sound_policy_together() {
+    let mut worker = PlaybackWorker::spawn().unwrap();
+    for (name, multiple) in [("first", false), ("second", true)] {
+        receive(
+            worker
+                .submit(Command::TriggerConfigured {
+                    clip: Arc::new(Clip::new(name.into(), vec![[0.25, -0.5]; 2000]).unwrap()),
+                    playback: playback(),
+                    gain: 0.5,
+                    multiple,
+                })
+                .unwrap(),
+        )
+        .unwrap();
+    }
+    let (frames, voices) = audio(receive(worker.submit(Command::Render).unwrap()).unwrap());
+    assert_eq!(voices, 2);
+    assert!(frames.iter().all(|frame| *frame == [0.25, -0.5]));
+    receive(
+        worker
+            .submit(Command::TriggerConfigured {
+                clip: Arc::new(Clip::new("third".into(), vec![[0.25, -0.5]; 2000]).unwrap()),
+                playback: playback(),
+                gain: 0.25,
+                multiple: false,
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    let (frames, voices) = audio(receive(worker.submit(Command::Render).unwrap()).unwrap());
+    assert_eq!(voices, 1);
+    assert!(frames.iter().all(|frame| *frame == [0.0625, -0.125]));
+    worker.shutdown().unwrap();
+}
+
+#[test]
 fn ordered_controls_render_exactly_once_even_when_a_reply_is_dropped() {
     let mut worker = PlaybackWorker::spawn().unwrap();
     let clip = Arc::new(Clip::new("clip".into(), vec![[0.25, -0.5]; 2000]).unwrap());
