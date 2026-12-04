@@ -475,6 +475,10 @@ impl OwnedChild {
         self.process.try_wait()
     }
     pub fn terminate(&mut self) -> Result<()> {
+        self.terminate_with_diagnostics().map(|_| ())
+    }
+    /// Reap the helper and retrieve its bounded stderr capture once.
+    pub fn terminate_with_diagnostics(&mut self) -> Result<Vec<u8>> {
         let result = self.process.stop();
         self.stderr_stop.store(true, Ordering::Release);
         let drained = self
@@ -484,9 +488,9 @@ impl OwnedChild {
                 thread
                     .join()
                     .map_err(|_| OperationError::unavailable("Child stderr reader panicked"))
-                    .and_then(|result| result.map(|_| ()))
+                    .and_then(|result| result)
             })
-            .unwrap_or(Ok(()));
+            .unwrap_or_else(|| Ok(Vec::new()));
         result.and(drained)
     }
 }

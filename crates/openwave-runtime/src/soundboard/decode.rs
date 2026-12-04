@@ -197,9 +197,12 @@ pub fn decode_media_in(
         }
         if let Some(status) = child.try_wait()? {
             if !status.success() {
-                return Err(OperationError::invalid(
-                    "Audio decoder could not read this sound",
-                ));
+                let diagnostic = child.terminate_with_diagnostics()?;
+                let diagnostic = String::from_utf8_lossy(&diagnostic[..diagnostic.len().min(4096)]);
+                return Err(OperationError::invalid(format!(
+                    "Audio decoder could not read this sound: {}",
+                    diagnostic.trim()
+                )));
             }
             break;
         }

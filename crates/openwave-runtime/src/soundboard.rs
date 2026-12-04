@@ -3,12 +3,14 @@
 mod decode;
 mod library;
 mod output;
+mod session;
 mod worker;
 pub use decode::{DecodeBudget, DecodedMedia, decode_media, decode_media_in};
 pub use library::{ImportPlan, LibraryStore, PreparedImport};
 use openwave_core::model::{OperationError, Result};
 pub use output::PlaybackOutput;
 use rustix::fs::{Mode, OFlags, open};
+pub use session::{PlaybackSession, SessionEvent};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},

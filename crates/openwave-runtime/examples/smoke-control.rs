@@ -260,8 +260,7 @@ fn soundboard_output() -> Result {
         soundboard::{Playback, PlaybackMode},
     };
     use openwave_runtime::soundboard::{
-        DecodeBudget, PlaybackCommand, PlaybackOutput, PlaybackReply, PlaybackWorker,
-        decode_media_in, stage_media,
+        DecodeBudget, PlaybackCommand, PlaybackSession, SessionEvent, decode_media_in, stage_media,
     };
     use std::sync::{
         Arc, Mutex,
@@ -281,8 +280,6 @@ fn soundboard_output() -> Result {
     let paths = openwave_runtime::paths::RuntimePaths::for_executable(Path::new(
         "/installed/bin/openwave",
     ))?;
-    let mut output = PlaybackOutput::spawn_in(&paths, target.clone())?;
-    let mut worker = PlaybackWorker::spawn()?;
     let frames: Vec<[f32; 2]> = (0..48)
         .map(|i| {
             let sample = (0.25 * (std::f64::consts::TAU * i as f64 / 48.0).sin()) as f32;
@@ -326,7 +323,8 @@ fn soundboard_output() -> Result {
         return Err("Decoded fixture frame count changed".into());
     }
     let clip = Arc::new(decoded.into_clip("fixture-soundboard".into())?);
-    worker
+    let mut session = PlaybackSession::spawn_in(paths, target.clone())?;
+    session
         .submit(PlaybackCommand::Trigger {
             clip,
             playback: Playback {
@@ -358,59 +356,36 @@ fn soundboard_output() -> Result {
             if Instant::now() >= deadline {
                 return Err("Soundboard smoke stop deadline".into());
             }
-            let reply = worker
-                .submit(PlaybackCommand::Render)?
-                .recv_timeout(Duration::from_secs(2))??;
-            let PlaybackReply::Audio {
-                frames,
-                active_voices: 1,
-            } = reply
-            else {
-                return Err("Looping soundboard voice disappeared".into());
-            };
             let (at, observed) = current.lock().unwrap().clone();
-            output.write_block(
-                &frames,
-                if at.elapsed() < Duration::from_secs(2) {
-                    observed.as_ref()
-                } else {
-                    None
-                },
-                &cancel,
-                Duration::from_secs(2),
-            )?;
-            if !ready {
+            session.observe_target(if at.elapsed() < Duration::from_secs(2) {
+                observed
+            } else {
+                None
+            })?;
+            while let Some(event) = session.next_event() {
+                if let SessionEvent::Stopped(result) = event {
+                    result?;
+                    return Err("Soundboard session stopped before requested".into());
+                }
+            }
+            if !ready && session.active_voices() == 1 {
                 fs::write("/work/soundboard-ready", b"ready")?;
                 ready = true;
             }
+            thread::sleep(Duration::from_millis(5));
         }
-        worker
+        session
             .submit(PlaybackCommand::StopAll)?
             .recv_timeout(Duration::from_secs(2))??;
-        let reply = worker
-            .submit(PlaybackCommand::Render)?
-            .recv_timeout(Duration::from_secs(2))??;
-        let PlaybackReply::Audio {
-            frames,
-            active_voices: 0,
-        } = reply
-        else {
-            return Err("Soundboard stop retained an active voice".into());
-        };
-        if frames.iter().flatten().any(|sample| *sample != 0.0) {
-            return Err("Soundboard stop retained PCM".into());
-        }
         Ok(())
     })();
     cancel.store(true, Ordering::Release);
-    let stopped = output.stop();
-    let joined = worker.shutdown();
+    let stopped = session.stop();
     monitor
         .join()
         .map_err(|_| "Soundboard graph monitor panicked")?;
     result?;
     stopped?;
-    joined?;
     fs::write("/work/soundboard-stopped", b"stopped")?;
     Ok(())
 }

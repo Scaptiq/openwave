@@ -271,6 +271,7 @@ impl Rig {
                 default_sink: None,
                 meter_targets: vec![],
                 mix_identities: Default::default(),
+                source_inputs: Default::default(),
                 silent_sources: Default::default(),
                 errors: vec![],
                 revision: rig.handle.snapshot().revision,

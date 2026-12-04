@@ -130,7 +130,21 @@ Revision `5d608a8` passed Nix source run `47429903043`, including controller
 import publication and cache lifetime during cancellation/join. The newer
 source-input ownership and controller target-revision regressions await CI.
 
-Still required: playback-worker/output lifecycle,
+`PlaybackSession` now owns the render worker and output pump together. Controls
+are submitted without writing PCM on the caller thread; cancellation joins both
+workers and stops the helper. Missing, changed or stale target observations end
+the output session. Transport startup is explicitly distinct from audible output.
+Two exact-source tests pass in an isolated Windows harness with a bounded fake
+output: loop samples/control ordering and stop under output backpressure, plus
+target loss and rejection of subsequent controls. Actual PipeWire validation of
+this session remains pending; the installed smoke now uses the session API.
+
+Run `47430849486` exposed a missing `source_inputs` field in the GTK fixture,
+now corrected. Run `47430366385` failed before playback because FFmpeg rejected
+the smoke WAV; bounded decoder stderr is now retained in the error to diagnose
+that failure. This does not yet establish a fix for the decoder failure.
+
+Still required: controller playback integration,
 channel routing and controls; abandoned-cache and unreferenced-asset cleanup;
 isolated PipeWire playback/continuity tests; images and shortcuts;
 Stream Deck integration; library/media backup; Flatpak decoder packaging; and
