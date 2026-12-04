@@ -2365,8 +2365,11 @@ impl Reconciler {
         }
         // Retire old assignments before opening new ones: an output handover must
         // never briefly sum two independent mixes into the same physical device.
+        let mut retired_output_names = HashSet::new();
         for key in retired {
+            let name = self.routes[&key].name.clone();
             self.drop_route(&key)?;
+            retired_output_names.insert(name);
         }
         // Remove all old keys before inserting, so a permutation cannot replace
         // another still-live branch in the map.
@@ -2415,18 +2418,20 @@ impl Reconciler {
                         target: Some(output.identity.clone()),
                         description: None,
                     };
-                    if let Err(error) = self.route(
-                        graph,
-                        key,
-                        spec,
-                        if index == 0 {
-                            format!("openwave_loop_output_{id}")
-                        } else {
-                            format!("openwave_loop_output_{id}_{index}")
-                        },
-                        1.0,
-                        false,
-                    ) {
+                    let name = if index == 0 {
+                        format!("openwave_loop_output_{id}")
+                    } else {
+                        format!("openwave_loop_output_{id}_{index}")
+                    };
+                    // This pass still contains the old node in its snapshot. Its
+                    // owner has acknowledged termination above; use a fresh name
+                    // rather than waiting another full discovery pass for reuse.
+                    let name = if retired_output_names.contains(&name) {
+                        format!("{name}_{}", uuid::Uuid::new_v4().simple())
+                    } else {
+                        name
+                    };
+                    if let Err(error) = self.route(graph, key, spec, name, 1.0, false) {
                         errors.push(issue(format!("output:{id}"), error));
                     }
                 }

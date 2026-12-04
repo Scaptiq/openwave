@@ -2262,6 +2262,69 @@ fn fanout_keeps_remaining_output_live_when_another_disappears() {
 }
 
 #[test]
+fn output_replacement_starts_in_the_retirement_pass_without_reusing_stale_names() {
+    let mut f = Fixture::quiet();
+    f.world.lock().unwrap().sink("speakers", None, None);
+    f.converge(|w| w.route("openwave_personal_mix", "headphones", None));
+    f.observation(|o| o.revision == f.revision);
+    f.desired
+        .matrix
+        .assign_outputs(mid("personal"), "speakers".into())
+        .unwrap();
+    f.world
+        .lock()
+        .unwrap()
+        .fail_terminate
+        .insert("openwave_loop_output_personal".into());
+    f.apply();
+    let failed = f.observation(|o| o.revision == f.revision);
+    assert!(!failed.errors.is_empty());
+    {
+        let w = f.world.lock().unwrap();
+        assert!(w.route("openwave_personal_mix", "headphones", None));
+        assert!(!w.route("openwave_personal_mix", "speakers", None));
+    }
+    f.world.lock().unwrap().fail_terminate.clear();
+    f.apply();
+    let observed = f.observation(|o| o.revision == f.revision);
+    assert!(
+        !observed
+            .errors
+            .iter()
+            .any(|e| e.message.contains("Existing unowned route"))
+    );
+    {
+        let w = f.world.lock().unwrap();
+        assert!(!w.route("openwave_personal_mix", "headphones", None));
+        let output_names: Vec<_> = w
+            .objects
+            .values()
+            .filter_map(|object| {
+                let props = &object["info"]["props"];
+                (props["media.class"] == "Stream/Output/Audio")
+                    .then(|| props["node.name"].as_str())
+                    .flatten()
+            })
+            .filter(|name| name.starts_with("openwave_loop_output_personal"))
+            .collect();
+        assert_eq!(
+            output_names.len(),
+            1,
+            "replacement must already be spawned in this pass"
+        );
+        assert_ne!(output_names[0], "openwave_loop_output_personal");
+    }
+    f.apply();
+    f.observation(|o| o.revision == f.revision);
+    assert!(
+        f.world
+            .lock()
+            .unwrap()
+            .route("openwave_personal_mix", "speakers", None)
+    );
+}
+
+#[test]
 fn output_handover_retires_old_mix_before_opening_new_assignment() {
     let mut f = Fixture::new();
     f.apply();

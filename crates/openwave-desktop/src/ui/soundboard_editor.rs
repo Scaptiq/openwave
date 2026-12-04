@@ -44,7 +44,11 @@ impl Form {
         sound.playback.end = (self.end.value() * 48000.0).round() as usize;
         sound.playback.fade_in = (self.fade_in.value() * 48000.0).round() as usize;
         sound.playback.fade_out = (self.fade_out.value() * 48000.0).round() as usize;
-        sound.playback.gain = self.gain.value() as f32 / 100.0;
+        // Keep untouched metadata bit-for-bit. Casting the percentage before
+        // dividing introduces a second f32 rounding even without an edit.
+        if self.gain.changed.get() {
+            sound.playback.gain = (self.gain.value() / 100.0) as f32;
+        }
         sound.playback.validate_frames(sound.frames).map_err(|_| OperationError::invalid(
             "End must be after start, within the sound. Each fade must fit inside the selected range."
         ))?;
