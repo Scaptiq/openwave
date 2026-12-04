@@ -25,6 +25,9 @@ impl Controller {
     }
     fn execute(&mut self, id: CommandId, command: AppCommand) -> Result<()> {
         match command {
+            AppCommand::ShuffleSoundCategory { category } => {
+                self.shuffle_sound_category(id, category)?
+            }
             AppCommand::PlaceSound {
                 sound,
                 category,

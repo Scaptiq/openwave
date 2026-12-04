@@ -104,6 +104,7 @@ struct Controller {
     sound_import: Option<soundboard::ImportJob>,
     sound_player: Option<sound_playback::SoundPlayer>,
     sound_load: Option<sound_playback::LoadJob>,
+    sound_shuffle: sound_playback::SoundShuffle,
     backend: Box<dyn Backend>,
     shared: Arc<HandleState>,
     events: EventPublisher,
@@ -276,6 +277,7 @@ impl Controller {
             sound_import: None,
             sound_player: None,
             sound_load: None,
+            sound_shuffle: sound_playback::SoundShuffle::default(),
             backend,
             shared,
             events,
@@ -785,6 +787,8 @@ impl Controller {
             return;
         }
         self.requests.remove(&id);
+        self.sound_shuffle
+            .complete(id, matches!(outcome, CommandOutcome::Applied { .. }));
         self.view.scene_pending = self.requests.values().any(|request| request.scene);
         self.dirty = true;
         let before = self.intents.len();

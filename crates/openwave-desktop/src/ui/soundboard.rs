@@ -230,6 +230,14 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(group_names(), vec!["Effects", "Music"]);
+        descendants::<gtk::Button>(&view.window)
+            .into_iter()
+            .find(|button| button.widget_name() == "soundboard-shuffle-effects")
+            .unwrap()
+            .emit_clicked();
+        assert!(
+            matches!(commands.borrow_mut().remove(0), AppCommand::ShuffleSoundCategory { category: Some(category) } if category == "effects")
+        );
         let arrange = descendants::<gtk::MenuButton>(&view.window)
             .into_iter()
             .find(|button| button.widget_name() == "soundboard-arrange-another-effect")
@@ -694,6 +702,26 @@ impl SoundboardWindow {
                 "soundboard-group-{}",
                 id.unwrap_or("uncategorized")
             ));
+            let shuffle = gtk::Button::builder()
+                .icon_name("media-playlist-shuffle-symbolic")
+                .tooltip_text("Play a random sound from this category")
+                .sensitive(can_play)
+                .build();
+            shuffle.set_widget_name(&format!(
+                "soundboard-shuffle-{}",
+                id.unwrap_or("uncategorized")
+            ));
+            shuffle.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Shuffle {}",
+                category.map_or("Uncategorized", |category| category.name.as_str())
+            ))]);
+            let (submit, category_id) = (self.submit.clone(), id.map(str::to_owned));
+            shuffle.connect_clicked(move |_| {
+                submit(AppCommand::ShuffleSoundCategory {
+                    category: category_id.clone(),
+                })
+            });
+            group.set_header_suffix(Some(&shuffle));
             let list = gtk::ListBox::new();
             list.set_selection_mode(gtk::SelectionMode::None);
             list.add_css_class("boxed-list");

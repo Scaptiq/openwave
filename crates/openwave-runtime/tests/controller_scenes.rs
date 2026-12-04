@@ -1820,6 +1820,13 @@ fn controller_import_publishes_only_after_decode_and_keeps_saved_settings() {
     let stop_one = f.submit(AppCommand::StopSound {
         sound: library.sounds[0].id.clone(),
     });
+    for _ in 0..2 {
+        let shuffle = f.submit(AppCommand::ShuffleSoundCategory { category: None });
+        assert!(
+            matches!(f.outcome(shuffle), CommandOutcome::Rejected(error) if error.code == ErrorCode::Unavailable),
+            "failed target admission must release the shuffle reservation, not leave Busy"
+        );
+    }
     assert!(matches!(
         f.outcome(stop_one),
         CommandOutcome::Applied { .. }

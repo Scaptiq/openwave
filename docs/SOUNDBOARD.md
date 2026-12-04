@@ -317,3 +317,13 @@ creation/management UI. Older grouping revision `43348ed` failed installed run
 `47439531591` because its assertion read the helper's reverse sibling traversal
 as presentation order. Revision `28df769` already corrects that test; its running
 installed result must be checked before declaring grouping accepted.
+
+Category Shuffle is now connected to the controller, local action and category
+header button. One selection per category may be pending. Its candidate bag is
+committed only on an Applied renderer reply; rejected or cancelled requests
+release it without consuming the selection. Categories have independent cycles,
+and the existing core reconciles added/removed members without a UI-order reset.
+Runtime selection uses rejection sampling from the random bytes of UUID v4.
+Renderer acknowledgement is not proof of audible output. Cycles are session-local
+and reset on application restart. Nine core playback/shuffle tests pass locally;
+new reservation, controller-admission and GTK dispatch tests await Linux CI.

@@ -5,6 +5,55 @@ use crate::soundboard::{
 use openwave_core::soundboard::Clip;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[derive(Default)]
+pub(super) struct SoundShuffle {
+    bags: HashMap<Option<String>, openwave_core::soundboard::ShuffleBag>,
+    pending: HashMap<CommandId, (Option<String>, openwave_core::soundboard::ShuffleBag)>,
+}
+impl SoundShuffle {
+    fn reserve(
+        &mut self,
+        id: CommandId,
+        category: Option<String>,
+        members: &[String],
+        choose: impl FnMut(usize) -> usize,
+    ) -> Result<String> {
+        if self.pending.values().any(|(key, _)| key == &category) {
+            return Err(OperationError::new(
+                ErrorCode::Busy,
+                "This category is already starting a sound",
+            ));
+        }
+        let mut next = self.bags.get(&category).cloned().unwrap_or_default();
+        let sound = next
+            .next(members, choose)?
+            .ok_or_else(|| OperationError::unavailable("This category has no sounds"))?;
+        self.pending.insert(id, (category, next));
+        Ok(sound)
+    }
+    pub(super) fn complete(&mut self, id: CommandId, applied: bool) {
+        if let Some((category, bag)) = self.pending.remove(&id) {
+            if applied {
+                self.bags.insert(category, bag);
+            }
+        }
+    }
+}
+fn random_choice(count: usize) -> usize {
+    // The first four UUID-v4 bytes are random; version/variant bits occur later.
+    // Rejection avoids modulo bias, including for non-power-of-two categories.
+    let bound = count as u64;
+    let range = u32::MAX as u64 + 1;
+    let limit = range - range % bound;
+    loop {
+        let uuid = uuid::Uuid::new_v4();
+        let value = u32::from_be_bytes(uuid.as_bytes()[..4].try_into().unwrap()) as u64;
+        if value < limit {
+            return (value % bound) as usize;
+        }
+    }
+}
+
 struct Cached {
     asset: String,
     frames: usize,
@@ -40,6 +89,62 @@ impl Drop for LoadJob {
 mod tests {
     use super::*;
     #[test]
+    fn shuffle_reserves_without_consuming_failed_or_cancelled_starts() {
+        let mut shuffle = SoundShuffle::default();
+        let members = vec!["a".into(), "b".into()];
+        assert_eq!(
+            shuffle
+                .reserve(CommandId(1), None, &members, |_| 0)
+                .unwrap(),
+            "a"
+        );
+        assert!(
+            shuffle
+                .reserve(CommandId(2), None, &members, |_| 0)
+                .is_err()
+        );
+        shuffle.complete(CommandId(1), false);
+        assert_eq!(
+            shuffle
+                .reserve(CommandId(3), None, &members, |_| 0)
+                .unwrap(),
+            "a"
+        );
+        shuffle.complete(CommandId(3), true);
+        assert_eq!(
+            shuffle
+                .reserve(CommandId(4), None, &members, |_| 0)
+                .unwrap(),
+            "b"
+        );
+        shuffle.complete(CommandId(4), true);
+        assert_eq!(
+            shuffle
+                .reserve(CommandId(5), None, &members, |_| 0)
+                .unwrap(),
+            "a"
+        );
+        shuffle.complete(CommandId(5), false);
+        assert!(shuffle.reserve(CommandId(6), None, &[], |_| 0).is_err());
+        assert!(shuffle.pending.is_empty());
+        // A removed sound is never chosen; another category has its own cycle.
+        assert_eq!(
+            shuffle
+                .reserve(CommandId(7), None, &["b".into()], |_| 0)
+                .unwrap(),
+            "b"
+        );
+        assert_eq!(
+            shuffle
+                .reserve(CommandId(8), Some("other".into()), &members, |_| 0)
+                .unwrap(),
+            "a"
+        );
+        shuffle.complete(CommandId(7), true);
+        shuffle.complete(CommandId(8), false);
+        assert!(shuffle.pending.is_empty());
+    }
+    #[test]
     fn cancelled_load_joins_before_removing_its_cache_directory() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().to_owned();
@@ -71,6 +176,36 @@ mod tests {
     }
 }
 impl Controller {
+    pub(super) fn shuffle_sound_category(
+        &mut self,
+        id: CommandId,
+        category: Option<String>,
+    ) -> Result<()> {
+        let library = self
+            .soundboard
+            .as_ref()
+            .ok_or_else(|| OperationError::unavailable("Soundboard library is unavailable"))?
+            .current();
+        if category
+            .as_ref()
+            .is_some_and(|id| !library.categories.iter().any(|category| &category.id == id))
+        {
+            return Err(OperationError::unavailable("Category was removed"));
+        }
+        self.sound_shuffle.bags.retain(|key, _| {
+            key.as_ref()
+                .is_none_or(|id| library.categories.iter().any(|category| &category.id == id))
+        });
+        let sound = self.sound_shuffle.reserve(
+            id,
+            category.clone(),
+            &library.category_members(category.as_deref()),
+            random_choice,
+        )?;
+        // finish() commits only Applied replies. Rejected/cancelled loading or
+        // transport admission releases the reservation without consuming a pick.
+        self.start_sound_playback(id, sound)
+    }
     pub(super) fn start_sound_playback(&mut self, id: CommandId, sound: String) -> Result<()> {
         let target = self.view.soundboard_output.clone().ok_or_else(|| {
             OperationError::unavailable("Select an available soundboard app channel before playing")

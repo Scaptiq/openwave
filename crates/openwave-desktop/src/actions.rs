@@ -32,6 +32,7 @@ impl ActionRegistry {
         for (name, signature) in [
             ("play-sound", String::static_variant_type()),
             ("stop-sound", String::static_variant_type()),
+            ("shuffle-sound-category", String::static_variant_type()),
             (
                 "place-sound",
                 <(String, String, String)>::static_variant_type(),
@@ -188,6 +189,12 @@ fn parameter<T: glib::variant::FromVariant>(value: &Variant) -> Result<T> {
 
 fn command(name: &str, value: &Variant) -> Result<AppCommand> {
     Ok(match name {
+        "shuffle-sound-category" => {
+            let category: String = parameter(value)?;
+            AppCommand::ShuffleSoundCategory {
+                category: (!category.is_empty()).then_some(category),
+            }
+        }
         "place-sound" => {
             let (sound, category, before): (String, String, String) = parameter(value)?;
             AppCommand::PlaceSound {
@@ -315,6 +322,10 @@ mod tests {
     use super::*;
     #[test]
     fn soundboard_actions_validate_types_paths_and_levels() {
+        assert!(matches!(
+            command("shuffle-sound-category", &"".to_variant()).unwrap(),
+            AppCommand::ShuffleSoundCategory { category: None }
+        ));
         assert!(
             matches!(command("place-sound", &("sound", "", "next").to_variant()).unwrap(), AppCommand::PlaceSound { sound, category: None, before: Some(before) } if sound == "sound" && before == "next")
         );
