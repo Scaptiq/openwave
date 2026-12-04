@@ -929,18 +929,6 @@ impl AppUi {
         let Some((heading, body)) = setup_text(phase) else {
             return;
         };
-        let gain_available = calibration.gain_proposal.is_some()
-            && matches!(
-                calibration.phase,
-                CalibrationPhase::Review { .. } | CalibrationPhase::GainReview
-            );
-        if gain_available {
-            let gain = calibration.gain_proposal.as_ref().expect("available gain");
-            body.push_str(&format!("\n\nMicrophone gain: {} ? {} dB\nPredicted loud speech: {:.1} dBFS\nPredicted peak: {:.1} dBFS\n\nApply microphone gain to change only the device gain. Repeat calibration afterward to configure software effects.", gain.current_db, gain.proposed_db, gain.predicted_loud_voice_dbfs, gain.predicted_peak_dbfs));
-            if gain.hardware_limited {
-                body.push_str("\nThe device gain limit prevents reaching the target level.");
-            }
-        }
         let dialog = adw::AlertDialog::builder()
             .heading(heading)
             .body(&body)
@@ -1042,6 +1030,18 @@ impl AppUi {
             CalibrationPhase::Review { summary, .. } => ("Review calibration", summary.clone()),
             CalibrationPhase::Expired(message) => ("Calibration expired", format!("{message}\n\nNo proposed settings were applied. Repeat the measurements with the current input.")),
         };
+        let gain_available = calibration.gain_proposal.is_some()
+            && matches!(
+                calibration.phase,
+                CalibrationPhase::Review { .. } | CalibrationPhase::GainReview
+            );
+        if gain_available {
+            let gain = calibration.gain_proposal.as_ref().expect("available gain");
+            body.push_str(&format!("\n\nMicrophone gain: {} \u{2192} {} dB\nPredicted loud speech: {:.1} dBFS\nPredicted peak: {:.1} dBFS\n\nApply microphone gain to change only the device gain. Repeat calibration afterward to configure software effects.", gain.current_db, gain.proposed_db, gain.predicted_loud_voice_dbfs, gain.predicted_peak_dbfs));
+            if gain.hardware_limited {
+                body.push_str("\nThe device gain limit prevents reaching the target level.");
+            }
+        }
         let dialog = adw::AlertDialog::builder()
             .heading(heading)
             .body(&body)
@@ -1215,7 +1215,7 @@ mod tests {
         assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
         assert_eq!(dialog.response_label("apply-gain"), "Apply microphone gain");
         assert!(!dialog.has_response("apply"));
-        assert!(dialog.body().contains("30 ? 48 dB"));
+        assert!(dialog.body().contains("30 \u{2192} 48 dB"));
         snapshot.phase = CalibrationPhase::Review {
             proposal: openwave_core::effects::FxSettings::default(),
             summary: "Measured speech".into(),
