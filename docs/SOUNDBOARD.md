@@ -378,3 +378,24 @@ the entry disappears/changes. This does not implement global/background shortcut
 Registered GTK tests cover normalization, rebinding, conflict refusal, target loss
 and editor validation. Compilation, real keypress playback and visual acceptance
 of these new controls remain pending.
+
+Follow-up verification: installed runs `47440702367` (sound ordering),
+`47441401813` (Shuffle integration before its PCM case), and `47441632389`
+(current AT-SPI checkbox lookup) passed. The expanded category-manager capture
+from run `47441740787` was inspected: category controls and the Shuffle header
+are legible; playback rows continue below the scroll viewport.
+
+Installed run `47441962263` passed revision `3e17275`, including 32 GTK cases,
+confirmed sound removal, cached Shuffle PCM at 0.001 on both channels, targeted
+stop silence and routing restoration after restart. An earlier run
+`47441740787` timed out waiting for Shuffle activation with zero voices and no
+playback-projected error. This intermittent failure is not considered resolved
+by the later successful run. The smoke case now captures the general controller
+snapshot too, so command-admission errors are retained for diagnosis without
+relaxing the playback or PCM assertions.
+
+Nix source run `47442798138` passed the foreground-shortcut implementation.
+The ignored GTK case now additionally sends actual X11 key events to its focused
+application window and asserts exactly one target action, removal of old keys,
+canonical duplicate refusal and no dispatch after output loss. This extension
+awaits installed CI; it tests key-to-action dispatch, not key-to-PCM playback.
