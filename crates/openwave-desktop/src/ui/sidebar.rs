@@ -18,6 +18,8 @@ use super::components::{device_slider::DeviceSlider, value_row};
 
 mod hardware_eq;
 use hardware_eq::HardwareEq;
+mod hardware_meters;
+use hardware_meters::HardwareMeters;
 
 /// The sidebar renders controller state; it never owns device or preference state.
 pub struct Sidebar {
@@ -52,6 +54,7 @@ pub struct Sidebar {
     tray_color: adw::ComboRow,
     info: adw::ExpanderRow,
     hardware_status: adw::ExpanderRow,
+    hardware_meters: HardwareMeters,
     status_microphone: gtk::Label,
     status_headphones: gtk::Label,
     status_rate: gtk::Label,
@@ -313,6 +316,8 @@ impl Sidebar {
         info_group.add(&info);
         let hardware_status = adw::ExpanderRow::builder().title("Device status").build();
         info_group.add(&hardware_status);
+        let hardware_meters = HardwareMeters::new();
+        info_group.add(&hardware_meters.row);
         let status_microphone = info_row(&hardware_status, "Microphone");
         let status_headphones = info_row(&hardware_status, "Headphones");
         let status_rate = info_row(&hardware_status, "Sample rate");
@@ -527,6 +532,7 @@ impl Sidebar {
             tray_color,
             info,
             hardware_status,
+            hardware_meters,
             status_microphone,
             status_headphones,
             status_rate,
@@ -797,6 +803,8 @@ impl Sidebar {
         self.hardware_status.set_visible(unit.is_some_and(|unit| {
             openwave_core::hardware_status::supported(unit.id.profile, &unit.info.firmware)
         }));
+        self.hardware_meters
+            .render(self.hardware_status.is_visible(), state);
         let observation = state.and_then(|state| state.hardware_status.as_ref());
         let missing = if state.is_some() && observation.is_none() {
             "Reading…"
@@ -917,6 +925,7 @@ mod tests {
         };
         render(mk2.clone());
         assert!(sidebar.hardware_status.is_visible());
+        assert!(sidebar.hardware_meters.row.is_visible());
         assert_eq!(sidebar.status_microphone.label(), "Connected");
         assert_eq!(sidebar.status_headphones.label(), "Not connected");
         assert_eq!(sidebar.status_rate.label(), "48000 Hz");
@@ -963,8 +972,10 @@ mod tests {
         mk2.info.firmware = "1.0.14".into();
         render(mk2);
         assert!(!sidebar.hardware_status.is_visible());
+        assert!(!sidebar.hardware_meters.row.is_visible());
         sidebar.render(Arc::new(AppSnapshot::default()));
         assert!(!sidebar.hardware_status.is_visible());
+        assert!(!sidebar.hardware_meters.row.is_visible());
         assert_eq!(sidebar.status_microphone.label(), "Unavailable");
         assert!(commands.borrow().is_empty());
         window.close();

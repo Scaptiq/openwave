@@ -135,7 +135,13 @@ connection status: a failed meter read clears that observation to unavailable,
 keeps controls/status usable, and retries on the next poll. Configuration
 writes return no fabricated or stale meter reading. Meter samples are not
 stored in scenes. Runtime recovery/model-gate regression acceptance is pending;
-UI presentation and hardware timing/accuracy validation remain outstanding.
+The sidebar now exposes the observations in a read-only Hardware levels
+section: six stereo measurement points and expander/compressor reduction,
+detector and output. Measurement floor, initial read and failed reads are
+distinct; unsupported firmware hides the section and disconnect clears values.
+The GTK regression includes recovery and a screenshot at sidebar width.
+Its Linux/visual acceptance and hardware timing/accuracy validation remain
+outstanding.
 
 The Windows read-only diagnostic accepts `-IncludeMeters` to capture the
 same 21-byte sample for comparison with the Linux decoder. Its native helper
