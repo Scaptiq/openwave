@@ -7,6 +7,20 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Installed run 47420370634 at `13ef416` succeeded: 28 GTK cases and 28 PCM
+reports. Every PCM report checks 96,000 frames with 480-frame RMS windows.
+Smart Switch preferred-output, unplug fallback, replug selection and manual-off
+measurements all pass without relaxing thresholds. This is installed evidence
+for the output-route continuity correction, not proof against every possible
+future dropout or physical-device behavior. The retained backup-preview image
+shows all counts and change descriptions legibly in one dialog. This revision
+predates the Restore action, so its screenshot/GTK result does not accept that
+later confirmation flow. Evidence: `target/evidence-backup-preview-47420370634`.
+
+Nix source run 47421907080 at `72784c4` passed production-policy controller
+regressions for backup before mix-definition seeding and read-only diagnostics
+without routing/seeding after a required version backup fails.
+
 Nix source run 47421552026 at `e727518` passed all three version-snapshot
 regressions: one archive per version transition with earlier archives retained,
 failed capture preserving the previous version marker, and refusal to replace
