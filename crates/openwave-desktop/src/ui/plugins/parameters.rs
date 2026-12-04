@@ -152,6 +152,7 @@ mod tests {
             status: gtk::Label::new(None),
             apply: gtk::Button::new(),
             browse: gtk::Button::new(),
+            paste: gtk::Button::new(),
             picker: gtk::Box::new(gtk::Orientation::Vertical, 0),
             choices: gtk::DropDown::from_strings(&[]),
             inspected: RefCell::new(None),
