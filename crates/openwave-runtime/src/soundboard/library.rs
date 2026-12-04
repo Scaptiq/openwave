@@ -10,6 +10,7 @@ use openwave_core::{
 };
 use rustix::fs::{Mode, OFlags, open};
 use std::{
+    collections::VecDeque,
     fs::File,
     io::Read,
     path::{Path, PathBuf},
@@ -25,7 +26,11 @@ pub struct LibraryStore {
     original: Option<Vec<u8>>,
     library: Library,
     uncertain: bool,
+    undo: VecDeque<Vec<u8>>,
+    redo: VecDeque<Vec<u8>>,
 }
+const HISTORY_ENTRIES: usize = 64;
+const HISTORY_BYTES: usize = 16 * 1024 * 1024;
 fn read(path: &Path) -> Result<Option<Vec<u8>>> {
     let fd = match open(
         path,
@@ -74,6 +79,8 @@ impl LibraryStore {
             original,
             library,
             uncertain: false,
+            undo: VecDeque::new(),
+            redo: VecDeque::new(),
         })
     }
     pub fn current(&self) -> &Library {
@@ -81,6 +88,74 @@ impl LibraryStore {
     }
 
     fn publish(&mut self, candidate: Library) -> Result<()> {
+        let previous = self.library.encode()?;
+        let changed = candidate != self.library;
+        self.persist(candidate)?;
+        if changed {
+            self.undo.push_back(previous);
+            self.redo.clear();
+            self.trim_history();
+        }
+        Ok(())
+    }
+
+    fn trim_history(&mut self) {
+        while self.undo.len() + self.redo.len() > HISTORY_ENTRIES
+            || self
+                .undo
+                .iter()
+                .chain(&self.redo)
+                .map(Vec::len)
+                .sum::<usize>()
+                > HISTORY_BYTES
+        {
+            if self.undo.pop_front().is_none() {
+                self.redo.pop_front();
+            }
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.uncertain && !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.uncertain && !self.redo.is_empty()
+    }
+
+    /// Restore a committed in-session snapshot, including removed/imported
+    /// identities. Original managed assets are retained; playback revalidates
+    /// them normally. The controller must stop affected audio before calling.
+    pub fn undo(&mut self) -> Result<()> {
+        self.restore_history(false)
+    }
+
+    pub fn redo(&mut self) -> Result<()> {
+        self.restore_history(true)
+    }
+
+    fn restore_history(&mut self, redo: bool) -> Result<()> {
+        let stack = if redo { &self.redo } else { &self.undo };
+        let previous = stack
+            .back()
+            .ok_or_else(|| OperationError::invalid("No soundboard change to restore"))?;
+        let candidate = Library::decode(previous)?;
+        let current = self.library.encode()?;
+        // Keep both stacks intact unless the durable transaction succeeds.
+        // External edits and uncertain writes use the normal save guards.
+        self.persist(candidate)?;
+        let (source, destination) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        source.pop_back();
+        destination.push_back(current);
+        self.trim_history();
+        Ok(())
+    }
+
+    fn persist(&mut self, candidate: Library) -> Result<()> {
         let bytes = candidate.encode()?;
         if self.uncertain {
             return Err(OperationError::unavailable(
@@ -396,6 +471,92 @@ impl ImportPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn history_restores_committed_metadata_and_branches_only_after_success() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = LibraryStore::open(root.path()).unwrap();
+        assert!(!store.can_undo() && !store.can_redo());
+        assert!(store.undo().is_err());
+        let original = store.current().clone();
+        let mut first = original.clone();
+        first.gain = 0.4;
+        first
+            .categories
+            .push(openwave_core::soundboard::library::Category {
+                id: "music".into(),
+                name: "Music".into(),
+            });
+        store.save_metadata(first.clone()).unwrap();
+        let mut second = first.clone();
+        second.multiple = true;
+        store.save_metadata(second.clone()).unwrap();
+        store.undo().unwrap();
+        assert_eq!(store.current(), &first);
+        assert_eq!(LibraryStore::open(root.path()).unwrap().current(), &first);
+        store.save_metadata(first.clone()).unwrap();
+        assert!(store.can_redo(), "a no-op must preserve redo");
+        let mut invalid = first.clone();
+        invalid.gain = f32::NAN;
+        assert!(store.save_metadata(invalid).is_err());
+        assert!(store.can_redo(), "rejected edits must preserve redo");
+        store.redo().unwrap();
+        assert_eq!(store.current(), &second);
+        store.undo().unwrap();
+        store.undo().unwrap();
+        assert_eq!(store.current(), &original);
+        assert!(!store.can_undo() && store.can_redo());
+        store.redo().unwrap();
+        let mut branch = first.clone();
+        branch.gain = 0.75;
+        store.save_metadata(branch.clone()).unwrap();
+        assert!(!store.can_redo());
+        assert!(store.redo().is_err());
+        store.undo().unwrap();
+        assert_eq!(store.current(), &first);
+        let reopened = LibraryStore::open(root.path()).unwrap();
+        assert!(
+            !reopened.can_undo() && !reopened.can_redo(),
+            "history is session-local"
+        );
+
+        let path = root.path().join("soundboard.json");
+        let external = original.encode().unwrap();
+        std::fs::write(&path, &external).unwrap();
+        let undo = store.undo.clone();
+        let redo = store.redo.clone();
+        assert!(store.undo().is_err());
+        assert!(store.redo().is_err());
+        assert_eq!(store.undo, undo);
+        assert_eq!(store.redo, redo);
+        assert_eq!(store.current(), &first);
+        assert_eq!(std::fs::read(path).unwrap(), external);
+    }
+
+    #[test]
+    fn history_retention_is_bounded_and_uncertain_saves_disable_restoration() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = LibraryStore::open(root.path()).unwrap();
+        for index in 0..HISTORY_ENTRIES + 2 {
+            let mut candidate = store.current().clone();
+            candidate.gain = (index + 1) as f32 / 100.0;
+            store.save_metadata(candidate).unwrap();
+        }
+        assert_eq!(store.undo.len(), HISTORY_ENTRIES);
+        store.uncertain = true;
+        let undo = store.undo.clone();
+        assert!(!store.can_undo() && !store.can_redo());
+        assert!(store.undo().is_err());
+        assert_eq!(store.undo, undo);
+        // Test the encoded-byte cap independently of the entry cap.
+        store.undo = (0..5).map(|_| vec![0; MAX_LIBRARY_BYTES]).collect();
+        store.redo.clear();
+        store.trim_history();
+        assert_eq!(store.undo.len(), 4);
+        assert_eq!(
+            store.undo.iter().map(Vec::len).sum::<usize>(),
+            HISTORY_BYTES
+        );
+    }
     #[test]
     fn library_roundtrip_and_external_changes_preserve_existing_bytes() {
         let root = tempfile::tempdir().unwrap();

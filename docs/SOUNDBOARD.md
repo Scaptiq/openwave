@@ -546,3 +546,14 @@ checks the resulting Start position against the delivered pixel displacement,
 and confirms that End and submitted commands stay unchanged. Installed execution
 of this addition remains pending. Preview revision
 `2d25af6` passed Nix source build `47448776246`; its installed test is still running.
+
+The library store now retains in-session undo/redo snapshots of successfully
+committed metadata and imports. History is capped at 64 snapshots and 16 MiB of
+encoded metadata; managed media is retained separately. Undo/redo use the same
+external-change detection, atomic publication and uncertain-write freeze as
+normal edits. Failed edits and no-ops preserve redo; a successful new change
+starts a new branch. Reopening the store clears history. Tests cover durable
+restoration, branch behavior, retention bounds, external changes and restoring
+removed/imported sounds from managed media after deleting the selected original.
+Linux execution is pending. Controller actions, playback cancellation and visible
+Undo/Redo controls are still required before this is a user-facing feature.

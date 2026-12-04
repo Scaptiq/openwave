@@ -237,6 +237,34 @@ fn background_playback_uses_current_edits_and_rejects_removed_or_cancelled_sound
     assert!(store.resolve_playback(prepared, &active).is_err());
     assert!(store.plan_playback(&id).is_err());
     assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+
+    // Undo removal restores the validated identity and current trim. The
+    // selected original has already been deleted; only managed media remains.
+    store.undo().unwrap();
+    let prepared = store
+        .plan_playback(&id)
+        .unwrap()
+        .prepare(&cache, budget(100000), &active)
+        .unwrap();
+    let (clip, playback) = store.resolve_playback(prepared, &active).unwrap();
+    let mut player = Player::default();
+    player.trigger(clip, playback).unwrap();
+    player.render(&mut samples).unwrap();
+    assert_eq!(samples, [[-0.125, 0.25], [0.0, 0.0]]);
+    drop(player);
+    store.undo().unwrap(); // trim edit
+    store.undo().unwrap(); // import
+    assert!(store.current().sounds.is_empty());
+    assert!(store.plan_playback(&id).is_err());
+    store.redo().unwrap();
+    assert_eq!(store.current().sounds[0].id, id);
+    let prepared = store
+        .plan_playback(&id)
+        .unwrap()
+        .prepare(&cache, budget(100000), &active)
+        .unwrap();
+    drop(store.resolve_playback(prepared, &active).unwrap());
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
 }
 
 #[test]
