@@ -28,6 +28,7 @@ pub const NATIVE_PAYLOAD: &[&str] = &[
     "bin/openwave-probe",
     "libexec/openwave-maintenance",
     "libexec/openwave-plugin-live",
+    "libexec/openwave-plugin-probe",
     "share/applications/openwave.desktop",
     "share/openwave/openwave-autostart.desktop",
     "share/openwave/style.css",
@@ -169,6 +170,7 @@ fn legacy_files(prefix: &Path, module: &Path) -> BTreeSet<PathBuf> {
                 **name,
                 "libexec/openwave-maintenance"
                     | "libexec/openwave-plugin-live"
+                    | "libexec/openwave-plugin-probe"
                     | "share/openwave/style.css"
             )
         })

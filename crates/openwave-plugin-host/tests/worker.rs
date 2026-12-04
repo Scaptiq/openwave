@@ -43,6 +43,13 @@ fn real_vst3_gain_processes_stereo_and_rejects_mismatched_state() {
     );
     assert_eq!(inspected.details.buses.audio_inputs[0].channel_count, 2);
     assert_eq!(inspected.details.buses.audio_outputs[0].channel_count, 2);
+    let choices = openwave_core::plugins::decode_inspection(
+        &serde_json::to_vec(&inspected).unwrap(),
+        &module.canonicalize().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].class_id, "4F50454E574156454741494E00000001");
     // One broken module must not suppress a later valid plugin in a scan.
     let scan_root = root.path().join("plugins");
     fs::create_dir(&scan_root).unwrap();

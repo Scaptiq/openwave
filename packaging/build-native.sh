@@ -115,7 +115,7 @@ else
     SHLIBS=$(dpkg-shlibdeps -O -e"$STAGE/usr/bin/openwave" \
         -e"$STAGE/usr/bin/openwave-daemon" -e"$STAGE/usr/bin/openwave-diag" \
         -e"$STAGE/usr/bin/openwave-probe" -e"$STAGE/usr/libexec/openwave-maintenance" \
-        -e"$STAGE/usr/libexec/openwave-plugin-live")
+        -e"$STAGE/usr/libexec/openwave-plugin-live" -e"$STAGE/usr/libexec/openwave-plugin-probe")
     [[ "$SHLIBS" == shlibs:Depends=* ]]
     DEBARCH=$(dpkg --print-architecture)
     [[ "$DEBARCH" == amd64 ]] || { printf '%s\n' 'the supported Debian release architecture is amd64' >&2; exit 2; }

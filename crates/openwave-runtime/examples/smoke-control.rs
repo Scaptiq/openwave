@@ -881,14 +881,35 @@ fn ui(operation: &str, name: &str, value: Option<&str>) -> Result {
                     "org.a11y.atspi.Component",
                     "GrabFocus",
                     None,
-                )?
-                .get::<(bool,)>()
-                .ok_or("Invalid accessible focus result")?
-                .0;
-                if !focused {
-                    return Err(format!("Checkbox {name:?} refused keyboard focus").into());
+                )
+                .ok()
+                .and_then(|reply| reply.get::<(bool,)>())
+                .is_some_and(|(focused,)| focused);
+                if focused {
+                    command("xdotool", &["key", "--clearmodifiers", "space"])?;
+                } else {
+                    // GTK 4.14 may implement neither Action nor GrabFocus for
+                    // CheckButton. This test runs on Xvfb: use the matched
+                    // accessible's screen bounds, never hard-coded coordinates.
+                    let reply = call(
+                        &bus,
+                        &destination,
+                        &path,
+                        "org.a11y.atspi.Component",
+                        "GetExtents",
+                        Some(&(0_u32,).to_variant()),
+                    )?;
+                    let (x, y, width, height) = reply
+                        .child_value(0)
+                        .get::<(i32, i32, i32, i32)>()
+                        .ok_or("Invalid checkbox screen extents")?;
+                    if x < 0 || y < 0 || width <= 0 || height <= 0 {
+                        return Err(format!("Checkbox {name:?} has no usable screen bounds").into());
+                    }
+                    let x = (i64::from(x) + i64::from(width) / 2).to_string();
+                    let y = (i64::from(y) + i64::from(height) / 2).to_string();
+                    command("xdotool", &["mousemove", "--sync", &x, &y, "click", "1"])?;
                 }
-                command("xdotool", &["key", "--clearmodifiers", "space"])?;
                 return Ok(());
             }
             // Popover surfaces need not expose global screen coordinates.
@@ -1037,6 +1058,16 @@ fn run() -> Result {
     };
     match arg(0)? {
         "fixtures" => fixtures(Path::new(arg(1)?)),
+        "inspect-plugin" => {
+            let paths = openwave_runtime::paths::RuntimePaths::for_executable(Path::new("/installed/bin/openwave"))?;
+            let report = openwave_runtime::plugins::inspect_module(&paths, Path::new(arg(1)?),
+                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))?;
+            if report.classes.len() != 1 || report.classes[0].class_id != "4F50454E574156454741494E00000001" {
+                return Err("Installed inspector returned unexpected fixture classes".into());
+            }
+            println!("{}", report.classes[0].name);
+            Ok(())
+        },
         "fixture-output" => {
             let (sink, title) = match args.get(1).map(String::as_str) {
                 None => ("sink_name=fixture_output", "Fixture Output"),

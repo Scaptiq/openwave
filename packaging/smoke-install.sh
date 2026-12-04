@@ -375,6 +375,7 @@ start_watcher() {
 }
 start_audio
 if [[ -x /plugin-worker ]]; then
+    /smoke-control inspect-plugin /plugin-gain.so > /work/evidence/installed-plugin-inspection.txt
     # Independent live-transport test before the application starts. Only
     # fixture ports are linked; the normal mixer is not repaired by this test.
     cat > /work/evidence/plugin-live-request.json <<'PLUGIN'

@@ -62,6 +62,7 @@ appstream-util validate-relax --nonet %{buildroot}/usr/share/metainfo/com.github
 /usr/bin/openwave-probe
 /usr/libexec/openwave-maintenance
 /usr/libexec/openwave-plugin-live
+/usr/libexec/openwave-plugin-probe
 /usr/share/openwave/
 /usr/share/applications/openwave.desktop
 /usr/share/metainfo/com.github.openwave.metainfo.xml

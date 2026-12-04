@@ -3,7 +3,10 @@ use openwave_plugin_host::ProbeReport;
 use std::{io::Write, path::PathBuf};
 
 #[derive(Parser)]
-#[command(about = "Inspect one native VST3 module; run through the supervised inspection API")]
+#[command(
+    version,
+    about = "Inspect one native VST3 module; run through the supervised inspection API"
+)]
 struct Args {
     #[arg(long)]
     module: PathBuf,

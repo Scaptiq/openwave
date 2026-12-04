@@ -6,6 +6,67 @@ use std::{
     path::PathBuf,
 };
 
+/// UI-facing projection of the versioned probe protocol; no VST3 ABI dependency.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct PluginClass {
+    pub name: String,
+    pub category: String,
+    pub class_id: String,
+}
+#[derive(Deserialize)]
+struct ProbeDetails {
+    classes: Vec<PluginClass>,
+}
+#[derive(Deserialize)]
+struct ProbeEnvelope {
+    schema: u32,
+    module: PathBuf,
+    details: ProbeDetails,
+}
+
+/// Accept only audio classes from the exact canonical module we requested.
+/// Successful inspection is not proof of compatible buses or live processing.
+pub fn decode_inspection(bytes: &[u8], module: &std::path::Path) -> Result<Vec<PluginClass>> {
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err(OperationError::invalid(
+            "Plugin inspection report is too large",
+        ));
+    }
+    let report: ProbeEnvelope = serde_json::from_slice(bytes)?;
+    if report.schema != 1 || report.module != module || !module.is_absolute() {
+        return Err(OperationError::invalid(
+            "Plugin inspection identity mismatch",
+        ));
+    }
+    if report.details.classes.len() > 1024 {
+        return Err(OperationError::invalid("Plugin exports too many classes"));
+    }
+    let mut ids = HashSet::new();
+    let mut classes = Vec::new();
+    for mut class in report.details.classes {
+        if class.category != "Audio Module Class" {
+            continue;
+        }
+        class.class_id.make_ascii_uppercase();
+        if class.name.trim().is_empty()
+            || class.name.len() > 1024
+            || class.name.contains('\0')
+            || class.class_id.len() != 32
+            || !class.class_id.bytes().all(|b| b.is_ascii_hexdigit())
+            || !ids.insert(class.class_id.clone())
+        {
+            return Err(OperationError::invalid("Invalid or duplicate plugin class"));
+        }
+        classes.push(class);
+    }
+    if classes.is_empty() {
+        return Err(OperationError::invalid(
+            "Module contains no audio plugin classes",
+        ));
+    }
+    Ok(classes)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginState {

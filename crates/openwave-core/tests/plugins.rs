@@ -2,6 +2,32 @@ use openwave_core::{model::normalize_sources, scenes::SourcePatch};
 use serde_json::json;
 
 #[test]
+fn inspection_accepts_only_unique_audio_classes_for_the_requested_module() {
+    use openwave_core::plugins::decode_inspection;
+    let module = std::env::current_dir().unwrap().join("fixture.vst3");
+    let mut report = json!({"schema":1,"module":module,"details":{"classes":[
+        {"name":"Gain", "category":"Audio Module Class", "class_id":"4f50454e574156454741494e00000001"},
+        {"name":"Controller", "category":"Component Controller Class", "class_id":"ignored"}
+    ]}});
+    let parse =
+        |value: &serde_json::Value| decode_inspection(&serde_json::to_vec(value).unwrap(), &module);
+    let classes = parse(&report).unwrap();
+    assert_eq!(classes.len(), 1);
+    assert_eq!(classes[0].name, "Gain");
+    assert_eq!(classes[0].class_id, "4F50454E574156454741494E00000001");
+    report["schema"] = json!(2);
+    assert!(parse(&report).is_err());
+    report["schema"] = json!(1);
+    report["module"] = json!(module.with_file_name("another.vst3"));
+    assert!(parse(&report).is_err());
+    report["module"] = json!(module);
+    report["details"]["classes"][1] = report["details"]["classes"][0].clone();
+    assert!(parse(&report).is_err());
+    report["details"]["classes"] = json!([]);
+    assert!(parse(&report).is_err());
+}
+
+#[test]
 fn input_and_scene_roundtrip_keep_instance_order_state_and_explicit_bypass() {
     let module = std::env::current_dir().unwrap().join("fixture.vst3");
     let entry = json!({"id":"first", "module":module,

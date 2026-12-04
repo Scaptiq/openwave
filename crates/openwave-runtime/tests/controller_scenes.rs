@@ -587,7 +587,7 @@ fn save_uses_committed_levels_poll_cache_and_replaces_slug_without_private_field
     assert_eq!(saved["name"], "Saved Mix!");
     assert_eq!(
         saved["sources"]["a"],
-        json!({"level":0.7,"muted":true,"fx":null})
+        json!({"level":0.7,"muted":true,"fx":null,"plugins":[]})
     );
     assert_eq!(
         saved["cells"]["a.personal"],

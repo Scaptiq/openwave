@@ -9,6 +9,7 @@ pub mod installation;
 pub mod meter;
 pub mod mixer;
 pub mod paths;
+pub mod plugins;
 pub mod probe;
 pub mod process;
 pub mod recovery;

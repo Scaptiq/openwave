@@ -73,8 +73,13 @@ GTK exposed the output checkbox role as `checkbox` while the test required
 `check box`; the locator now recognizes both exact role spellings.
 [Run 47353127981](https://github.com/Scaptiq/openwave/actions/runs/47353127981)
 then reached the control but GTK reported no action at index zero. The smoke
-driver now focuses that checkbox and presses Space; Linux validation of this
-keyboard path and the subsequent two-output PCM checks remains pending.
+driver first tries focus and Space, then falls back to clicking the exact
+accessible's reported screen bounds in Xvfb. The fallback was needed because
+[run 47355445125](https://github.com/Scaptiq/openwave/actions/runs/47355445125)
+reported `NotSupported` for checkbox focus. Two-output PCM acceptance remains
+pending. That run passed both single-plugin and two-plugin-chain live PCM
+checks, each producing 0.0625 on both channels; the earlier all-zero recording
+therefore remains an intermittent failure, not a proven chain-processing defect.
 
 The existing [PipeWire filter chain](https://pipewire.pages.freedesktop.org/pipewire/page_module_filter_chain.html)
 hosts LADSPA, LV2 and built-in filters, not VST3. Adding an LV2 picker alone
@@ -108,6 +113,18 @@ uses stereo at 48 kHz, duplicates mono input, and requires Linux acceptance.
 The picker/editor UI, live state capture and seamless chain edits remain open.
 Scene save currently preserves configured state and parameter overrides, not a
 fresh opaque-state snapshot from the running worker.
+The installed private probe now has a background-only runtime API with a
+10-second deadline, cancellation, bounded JSON reading and exact module/schema
+validation. It returns only unique audio classes for the picker; controller
+classes are excluded. This does not yet expose a plugin-picker UI. Local tests
+cover malformed reports and decoding an actual native fixture's probe report;
+the installed Linux inspection path is exercised by the smoke suite.
+
+[Run 47356659889](https://github.com/Scaptiq/openwave/actions/runs/47356659889)
+compiled the mixer integration and passed the new controller scene round-trip
+test. It stopped at an older exact scene assertion that omitted `plugins: []`.
+The assertion now includes the explicit empty chain needed to clear plugins on
+recall; mixer routing and installed app PCM acceptance are still pending.
 A successful scan is not audio-hosting
 acceptance. Keep plugin loading outside the GTK/controller process and publish
 the processed source to the existing shared input path so all mix sends receive
