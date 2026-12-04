@@ -17,6 +17,7 @@ pub mod recovery;
 pub mod release;
 pub mod service;
 pub mod setup;
+pub mod soundboard;
 pub mod store;
 pub mod uninstall;
 

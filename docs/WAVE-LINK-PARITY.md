@@ -7,6 +7,17 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Soundboard runtime media staging now accepts the seven documented extensions,
+enforces a 50,000,000-byte input limit, streams through an 8 KiB buffer and
+stores content under its SHA-256 in a private owned asset directory. Publication
+is synced and no-clobber; existing hashes are reused only after content proof.
+Source files stay unchanged, and symlink/nonregular/empty/oversize inputs are
+rejected. Three Linux tests cover deduplication, tampering, invalid inputs and
+symlinked existing assets; execution is pending. Extension admission is not
+codec validation: staged bytes do not become library entries until a decoder
+has verified them. Decoding, library storage/commit, playback output and UI are
+still absent, and media bytes are not yet integrated into configuration backups.
+
 Soundboard metadata now has a versioned, size-bounded library model covering
 ordered sounds/categories, managed media/image hashes, frame length, trims,
 fades, playback mode, per-sound/master gain, output-source selection and shortcut
