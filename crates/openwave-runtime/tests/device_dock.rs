@@ -12,6 +12,31 @@ mod device {
     }
 
     #[test]
+    fn status_block_passes_the_real_vendor_boundary_only_for_supported_mk2() {
+        for profile in [ProfileId::WaveXlrMk2, ProfileId::XlrDockMk2] {
+            for firmware in ["Unavailable", "1.0.14", "2.0.0", "1.0.15"] {
+                let (mut backend, memory) = fixture_for(profile);
+                backend.vendor.usb_info.as_mut().unwrap().firmware = firmware.into();
+                fixture_lock(&memory).blocks.insert(6, vec![0xa5; 17]);
+                let mut bytes = [0; 512];
+                let result = backend.vendor.read_raw(6, &mut bytes);
+                let allowed = profile == ProfileId::WaveXlrMk2 && firmware == "1.0.15";
+                assert_eq!(result.is_ok(), allowed);
+                let memory = fixture_lock(&memory);
+                if allowed {
+                    assert_eq!(result.unwrap(), 17);
+                    assert_eq!(&bytes[..17], &[0xa5; 17]);
+                    assert!(bytes[17..].iter().all(|byte| *byte == 0));
+                    assert_eq!(memory.reads, [6]);
+                } else {
+                    assert!(memory.reads.is_empty());
+                }
+                assert!(memory.writes.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn bank_selection_requires_every_block_and_never_masks_transport_failure() {
         for preferred_failure in [None, Some(4), Some(5), Some(1)] {
             let mut calls = Vec::new();

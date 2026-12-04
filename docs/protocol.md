@@ -104,6 +104,13 @@ UI polling/display and physical acceptance are still outstanding. Core decoder
 tests pass locally; the read-only transport/CLI regression also passed in the
 Linux Nix source build [47384808998](https://github.com/Scaptiq/openwave/actions/runs/47384808998).
 That fixture verifies request sequencing and output, not physical hardware.
+Follow-up review found that the real `VendorDevice::read_raw` allowlist still
+rejected status block 6. The transport now admits that block only after its
+own model/firmware check and caps reads at 17 bytes. A production-boundary
+regression covers supported MK.2, older/unknown firmware and the unrelated
+Dock profile, including refusal before transport access. Linux acceptance of
+this correction is pending; the earlier simulated probe test alone did not
+establish a usable hardware path.
 
 | Bytes | Encoding | Reported meaning |
 |---|---|---|

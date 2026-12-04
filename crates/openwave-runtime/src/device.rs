@@ -253,7 +253,18 @@ impl VendorDevice {
                 "USB read length must be in 1..65535",
             ));
         }
-        let length = if matches!(
+        let length = if self.unit.profile == ProfileId::WaveXlrMk2
+            && selector == openwave_core::hardware_status::BLOCK
+        {
+            let firmware = self.read_info()?.firmware;
+            if !openwave_core::hardware_status::supported(self.unit.profile, &firmware) {
+                return Err(OperationError::new(
+                    ErrorCode::Unsupported,
+                    "Status requires verified MK.2 firmware 1.0.15 or newer in the 1.x family",
+                ));
+            }
+            bytes.len().min(openwave_core::hardware_status::LENGTH)
+        } else if matches!(
             self.unit.profile,
             ProfileId::WaveXlrMk2 | ProfileId::XlrDockMk2
         ) {
