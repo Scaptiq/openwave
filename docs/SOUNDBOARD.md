@@ -475,3 +475,13 @@ library snapshots rebuild them. Application-accelerator conflict checks remain
 in the registration path. This removes repeated parsing/allocation, without a
 claimed benchmark or latency guarantee; existing real-key regression cases
 remain the installed acceptance gate for the refactor.
+
+Installed run `47445160175` passed progress revision `7ea8ba0` end to end:
+33 GTK cases, controller playback with a positive frame position for the selected
+sound, empty progress after targeted stop, cached Shuffle PCM at 0.001 per channel,
+and routing restoration after restart. The saved Shuffle snapshot has one voice
+at frame 4800 of 2880000 with no Soundboard errors. The progress screenshot was
+inspected: `0.5 / 1.0 seconds · 2 voices` fits in the sound row, with all playback
+controls visible at the 620-by-520 window size. That overlap view is a GTK fixture;
+real overlapping PCM remains covered separately by deterministic renderer tests,
+not by this single-sound installed recording.
