@@ -435,6 +435,8 @@ mod tests {
         use std::sync::Arc;
         adw::init().unwrap();
         let window = adw::Window::builder()
+            .title("OpenWave waveform drag test")
+            .decorated(false)
             .default_width(620)
             .default_height(800)
             .build();
@@ -566,6 +568,71 @@ mod tests {
         let end = spin("soundboard-edit-end");
         let width = f64::from(drawing.width());
         assert!(width > 0.0);
+        let bounds = drawing.compute_bounds(&window).expect("mapped waveform");
+        let found = std::process::Command::new("timeout")
+            .args([
+                "5",
+                "xdotool",
+                "search",
+                "--onlyvisible",
+                "--name",
+                "^OpenWave waveform drag test$",
+            ])
+            .output()
+            .expect("private X11 tooling");
+        assert!(found.status.success());
+        let ids = String::from_utf8(found.stdout).unwrap();
+        let ids: Vec<_> = ids.lines().collect();
+        assert_eq!(ids.len(), 1, "unique waveform test window");
+        let x = (f64::from(bounds.x()) + width * 0.125).round() as i32;
+        let y = (bounds.y() + bounds.height() / 2.0).round() as i32;
+        let distance = (width * 0.125).round() as i32;
+        let mut input = std::process::Command::new("timeout");
+        input.args([
+            "5",
+            "xdotool",
+            "mousemove",
+            "--window",
+            ids[0],
+            &x.to_string(),
+            &y.to_string(),
+            "mousedown",
+            "1",
+            "sleep",
+            "0.1",
+        ]);
+        for step in 1..=8 {
+            input.args([
+                "mousemove",
+                "--window",
+                ids[0],
+                &(x + distance * step / 8).to_string(),
+                &y.to_string(),
+                "sleep",
+                "0.05",
+            ]);
+        }
+        input.args(["mouseup", "1"]);
+        let mut mouse = input.spawn().expect("pointer injection");
+        loop {
+            pump();
+            if let Some(status) = mouse.try_wait().unwrap() {
+                assert!(status.success(), "bounded pointer injection");
+                break;
+            }
+        }
+        pump();
+        assert!(
+            (start.value() - (0.25 + 2.0 * f64::from(distance) / width)).abs() < 1.0 / 48000.0,
+            "real pointer must move the selected start edge: {}",
+            start.value()
+        );
+        assert_eq!(end.value(), 1.5);
+        assert!(
+            commands.borrow().is_empty(),
+            "pointer editing must not submit or play"
+        );
+        start.set_value(0.25);
         let gesture = |x: f64, dx: f64| {
             drag.emit_by_name::<()>("drag-begin", &[&x, &60.0f64]);
             drag.emit_by_name::<()>("drag-update", &[&dx, &0.0f64]);

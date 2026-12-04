@@ -537,6 +537,9 @@ only the local Start or End field, clamps to the source, and preserves at least
 one frame. Edited fields use five decimal places so saving a one-frame selection
 at 48 kHz cannot round it to zero. Numeric controls remain the keyboard alternative.
 The GTK regression additionally exercises gesture signals, interior-hit rejection,
-crossing both boundaries, and precision after SpinButton update; physical pointer
-delivery and installed execution of this addition remain pending. Preview revision
+crossing both boundaries, and precision after SpinButton update. It now also
+injects a bounded sequence of real X11 pointer events into the mapped editor,
+checks the resulting Start position against the delivered pixel displacement,
+and confirms that End and submitted commands stay unchanged. Installed execution
+of this addition remains pending. Preview revision
 `2d25af6` passed Nix source build `47448776246`; its installed test is still running.
