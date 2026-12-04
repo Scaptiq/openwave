@@ -450,6 +450,43 @@ pub struct Lease {
     _file: File,
     pub path: PathBuf,
 }
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // A concurrent fork can retain this open-file description until exec,
+        // even with CLOEXEC. Closing only our descriptor would leave its flock
+        // briefly held after the logical owner released the lease.
+        if let Err(error) = rustix::fs::flock(&self._file, FlockOperation::Unlock) {
+            log::error!("Cannot release lease {}: {error}", self.path.display());
+        }
+    }
+}
+
+#[cfg(test)]
+mod lease_release_tests {
+    use super::*;
+
+    #[test]
+    fn dropping_owner_unlocks_even_when_open_description_is_retained() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("lease");
+        let file = File::create(&path).unwrap();
+        rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive).unwrap();
+        // dup and fork both retain the same kernel open-file description.
+        let inherited = file.try_clone().unwrap();
+        let lease = Lease {
+            _file: file,
+            path: path.clone(),
+        };
+        let contender = File::open(&path).unwrap();
+        assert!(rustix::fs::flock(&contender, FlockOperation::NonBlockingLockExclusive).is_err());
+        drop(lease);
+        rustix::fs::flock(&contender, FlockOperation::NonBlockingLockExclusive).unwrap();
+        // Closing the old description must not release the new owner's lock.
+        drop(inherited);
+        let third = File::open(&path).unwrap();
+        assert!(rustix::fs::flock(&third, FlockOperation::NonBlockingLockExclusive).is_err());
+    }
+}
 impl Lease {
     pub fn installation_shared(identity: &Path) -> Result<Self> {
         Self::installation(identity, false)

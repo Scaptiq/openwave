@@ -7,6 +7,23 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Run 47401779729 at `84c5cae` failed the original-user installation-lease retry
+at privilege/tests.rs:75 with Busy immediately after dropping the previous
+lease. A concurrently forked process can retain the same open-file description
+until exec despite CLOEXEC. Lease drop now explicitly unlocks; a deterministic
+duplicated-description regression checks release and preservation of the next
+owner's lock. This mechanism explains a possible race, not a traced proof of
+which child retained the descriptor in the failed run. Nix source run
+47401779664 at that revision passed; it does not erase the native failure.
+
+Installed run 47400960099 at `903bdb0` passed 20 GTK cases but failed strict PCM
+continuity on app-EQ bypass: the 10 ms window near 3.34 seconds has RMS
+0.0009606 instead of 0.0014142. Retained PCM also has deficient windows near
+4.07 and 4.08 seconds. Multiple nodes have nonzero profiler ERR counts,
+including the fixture source, virtual source, capture and recorder; these
+counts do not establish which node caused the gap. No audio tolerance has been
+relaxed and no audio fix is claimed for this failure.
+
 Full installed run 47399985514 at `afeefea` passed 20 GTK cases and 21 PCM
 reports, all checking 96,000 frames with 480-frame RMS windows. This accepts the
 capture-tap probe and transaction revision, not later queue/worker changes.
