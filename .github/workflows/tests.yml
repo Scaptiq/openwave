@@ -89,7 +89,9 @@ jobs:
           bash packaging/smoke-install.sh --stage "$RUNNER_TEMP/openwave-stage" \
             --output-dir "$RUNNER_TEMP/smoke-evidence" \
             --driver "$GITHUB_WORKSPACE/target/release/examples/smoke-control" \
-            --gtk-tests "$gtk_tests"
+            --gtk-tests "$gtk_tests" \
+            --plugin-worker "$GITHUB_WORKSPACE/target/release/openwave-plugin-live" \
+            --plugin-fixture "$RUNNER_TEMP/vst3-gain/debug/examples/libgain.so"
       - name: Validate installed desktop and AppStream metadata
         run: |
           desktop-file-validate "$RUNNER_TEMP/openwave-stage/usr/share/applications/openwave.desktop"

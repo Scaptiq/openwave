@@ -107,3 +107,10 @@ the selected host library's processing path is not a hard-real-time guarantee.
 Live audio reliability, graph disconnects, state capture at runtime, supervision
 from the mixer and performance under load all still require implementation or
 verification. Windows tests cover the shared engine, not this Linux transport.
+
+Linux CI now supplies the live executable and the locked gain fixture to the
+private installed-app smoke session. Before launching the app, it links the
+fixture monitor into the plugin and records both processed output channels,
+requiring a 0.0625 peak from the 0.25 source and 0.25 gain. The check is wired in
+but has not passed yet. It validates transport only; mixer integration and
+plugin-chain behavior need their own checks.

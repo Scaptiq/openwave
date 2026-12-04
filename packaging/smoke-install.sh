@@ -8,6 +8,7 @@ usage() {
     cat <<'USAGE'
 Usage: smoke-install.sh --stage DIR [--output-dir DIR] [--driver FILE]
                         [--gtk-tests FILE] [--source-archive FILE --sha256 HEX]
+                        [--plugin-worker FILE --plugin-fixture FILE]
 
 DIR is either an installed prefix or a DESTDIR containing usr/bin/openwave.
 Build the external driver beforehand (not during a concurrent source edit):
@@ -29,12 +30,12 @@ USAGE
 }
 
 if [[ ${1-} != --inside && ${1-} != --session ]]; then
-    stage= output= driver= gtk_tests= archive= digest=
+    stage= output= driver= gtk_tests= archive= digest= plugin_worker= plugin_fixture=
     while (($#)); do
         case $1 in
-            --stage|--output-dir|--driver|--gtk-tests|--source-archive|--sha256)
+            --stage|--output-dir|--driver|--gtk-tests|--source-archive|--sha256|--plugin-worker|--plugin-fixture)
                 (($# >= 2)) || { usage >&2; exit 2; }
-                case $1 in --stage) stage=$2;; --output-dir) output=$2;; --driver) driver=$2;; --gtk-tests) gtk_tests=$2;; --source-archive) archive=$2;; --sha256) digest=$2;; esac
+                case $1 in --stage) stage=$2;; --output-dir) output=$2;; --driver) driver=$2;; --gtk-tests) gtk_tests=$2;; --source-archive) archive=$2;; --sha256) digest=$2;; --plugin-worker) plugin_worker=$2;; --plugin-fixture) plugin_fixture=$2;; esac
                 shift 2;;
             --help|-h) usage; exit 0;;
             *) echo "Unknown smoke argument: $1" >&2; usage >&2; exit 2;;
@@ -54,6 +55,11 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
     fi
     [[ -n $driver && -x $driver ]] || { echo 'Missing built smoke-control example; use --driver FILE (see --help).' >&2; exit 1; }
     driver=$(realpath "$driver")
+    if [[ -n $plugin_worker || -n $plugin_fixture ]]; then
+        [[ -x $plugin_worker && -f $plugin_fixture ]] || { echo 'Live plugin smoke requires both worker and native gain fixture.' >&2; exit 2; }
+        plugin_worker=$(realpath "$plugin_worker")
+        plugin_fixture=$(realpath "$plugin_fixture")
+    fi
     if [[ -n $gtk_tests ]]; then
         [[ -f $gtk_tests && -x $gtk_tests ]] || { echo 'Missing compiled desktop GTK tests.' >&2; exit 1; }
         gtk_tests=$(realpath "$gtk_tests")
@@ -117,6 +123,10 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
     if [[ -n $gtk_tests ]]; then
         bwrap_args+=(--ro-bind "$gtk_tests" /gtk-tests
             --setenv OPENWAVE_TEST_DATA_DIR /installed/share/openwave)
+    fi
+    if [[ -n $plugin_worker ]]; then
+        bwrap_args+=(--ro-bind "$plugin_worker" /plugin-worker
+            --ro-bind "$plugin_fixture" /plugin-gain.so)
     fi
     # The selected Nix AT-SPI launcher has this compile-time daemon path.
     # Expose only the resolved executable, not the host system profile.
@@ -364,6 +374,24 @@ start_watcher() {
     wait_command test -s /work/watcher-ready
 }
 start_audio
+if [[ -x /plugin-worker ]]; then
+    # Independent live-transport test before the application starts. Only
+    # fixture ports are linked; the normal mixer is not repaired by this test.
+    cat > /work/evidence/plugin-live-request.json <<'PLUGIN'
+{"module":"/plugin-gain.so","class_id":"6E33225254224A00AA69301AF318797D","sample_rate":48000,"channels":2,"block_size":4096,"parameters":{"0":0.25}}
+PLUGIN
+    start_tone
+    /smoke-control wait-node fixture_music
+    start plugin_pid plugin-live.log /plugin-worker --request /work/evidence/plugin-live-request.json --node openwave_plugin_fixture --owner smoke-plugin
+    /smoke-control wait-node openwave_plugin_fixture
+    /smoke-control link-fixture fixture_output openwave_plugin_fixture
+    /smoke-control record openwave_plugin_fixture /work/evidence/plugin-live-quarter-gain.f32 0.0625
+    pw-dump > /work/evidence/plugin-live-graph.json
+    jq -e 'any(.[]; .type == "PipeWire:Interface:Node" and .info.props["node.name"] == "openwave_plugin_fixture" and .info.props["openwave.owner"] == "smoke-plugin")' /work/evidence/plugin-live-graph.json >/dev/null
+    stop plugin_pid
+    stop tone_pid
+    printf '%s\n' OPENWAVE_SMOKE_LIVE_VST3_PASSED
+fi
 start xvfb_pid xvfb.log Xvfb :99 -screen 0 1440x1000x24 -nolisten tcp -noreset
 export DISPLAY=:99
 wait_command xdotool getdisplaygeometry
