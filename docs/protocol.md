@@ -217,6 +217,25 @@ sample-rate reporting, settings-storage transitions and disconnect recovery
 before claiming hardware acceptance. This block does not identify the write
 mapping for the separate inline-booster compatibility setting.
 
+### MK.2 LED block: implementation evidence
+
+Pinned [external observations](https://github.com/emaspa/openxlr/blob/7f2f512b312851a044bd08b6da607b4c218a64bf/src/OpenXLR.Core/Devices/WaveFxLed.cs)
+describe a 61-byte block at selector `0x0016`, bank `0x0203`, on MK.2 firmware
+1.0.15. Brightness occupies byte 0 (static ring) and byte 2 (moving meter).
+Four-byte color slots start at 11 (gain mode), 19 (headphone mode) and 27
+(monitor-mix mode), ordered blue, green, red, white. The factory uses the
+white channel alone. Brightness below byte value 8 was not measured; byte 1
+and all other offsets remain unknown. These observations do not establish
+mute-light control or an off setting.
+
+Implementation must preserve the complete raw block, including mixed RGBW
+values when unrelated fields change. This needs a separate exact-length
+read/modify/write path through the existing device owner: the 38-byte input
+configuration path cannot carry this block. Validate every edit before any
+write, gate model/firmware, verify readback and retain unrelated bytes.
+No LED transfers or writes are currently enabled. Actual color, brightness,
+mode changes and reconnection behavior still require physical acceptance.
+
 ### MK.2 hardware equalizer codec
 
 The separate `hardware_eq` core codec implements the four five-byte EQ bands at
