@@ -8,6 +8,7 @@ license.workspace = true
 default-run = "openwave-plugin-host"
 
 [dependencies]
+openwave-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true

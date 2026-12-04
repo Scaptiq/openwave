@@ -1,4 +1,5 @@
 use crate::Result;
+use openwave_core::plugins::PluginState;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -6,7 +7,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
-use vst3_host::{Plugin, Vst3Host, plugin::PluginPreset};
+use vst3_host::{Plugin, Vst3Host};
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,7 +19,7 @@ pub struct EffectRequest {
     pub block_size: usize,
     #[serde(default)]
     pub parameters: BTreeMap<u32, f64>,
-    pub state: Option<PluginPreset>,
+    pub state: Option<PluginState>,
 }
 
 impl EffectRequest {

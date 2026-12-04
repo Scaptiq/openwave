@@ -865,6 +865,26 @@ fn ui(operation: &str, name: &str, value: Option<&str>) -> Result {
     match operation {
         "dump" => {}
         "click" => {
+            // GTK can expose CheckButton through Action with zero actions.
+            // Focus the actual control and use its standard keyboard gesture.
+            if matches!(role, Some("check box" | "checkbox")) {
+                let focused = call(
+                    &bus,
+                    &destination,
+                    &path,
+                    "org.a11y.atspi.Component",
+                    "GrabFocus",
+                    None,
+                )?
+                .get::<(bool,)>()
+                .ok_or("Invalid accessible focus result")?
+                .0;
+                if !focused {
+                    return Err(format!("Checkbox {name:?} refused keyboard focus").into());
+                }
+                command("xdotool", &["key", "--clearmodifiers", "space"])?;
+                return Ok(());
+            }
             // Popover surfaces need not expose global screen coordinates.
             // Use the real Action or Selection interface of the owning widget.
             let (mut destination, mut path) = (destination, path);

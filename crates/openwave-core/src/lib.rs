@@ -5,6 +5,7 @@ pub mod hardware_eq;
 pub mod health;
 pub mod model;
 pub mod outputs;
+pub mod plugins;
 pub mod profiles;
 pub mod protocol;
 pub mod routing;

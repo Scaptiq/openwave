@@ -47,8 +47,10 @@ changes and verify interruption duration separately before claiming parity.
 The mixer now retains existing send processes for an explicit effect bypass,
 waits until the old filter identity disappears, then links dry audio into those
 same sends. Native and PCM regressions require send identity and gain/mute to
-survive this handover. This change still awaits Linux acceptance and does not
-establish gapless switching or seamless parameter edits.
+survive this handover. Those native and PCM checks passed in
+[run 47352070559](https://github.com/Scaptiq/openwave/actions/runs/47352070559),
+which later failed at the output checkbox locator. This does not establish
+gapless switching or seamless parameter edits.
 
 1. Hardware EQ native/GTK acceptance passed at `bf1f7d4`. App-input effects
    and persisted output fan-out passed the full Linux workflow at `df4647f`
@@ -69,6 +71,10 @@ This establishes one plugin's live PipeWire transport, not mixer/UI integration,
 arbitrary plugin compatibility or full parity. That run later failed because
 GTK exposed the output checkbox role as `checkbox` while the test required
 `check box`; the locator now recognizes both exact role spellings.
+[Run 47353127981](https://github.com/Scaptiq/openwave/actions/runs/47353127981)
+then reached the control but GTK reported no action at index zero. The smoke
+driver now focuses that checkbox and presses Space; Linux validation of this
+keyboard path and the subsequent two-output PCM checks remains pending.
 
 The existing [PipeWire filter chain](https://pipewire.pages.freedesktop.org/pipewire/page_module_filter_chain.html)
 hosts LADSPA, LV2 and built-in filters, not VST3. Adding an LV2 picker alone
@@ -85,8 +91,15 @@ bus negotiation, plugin state restoration, latency reporting and helper failure
 recovery against actual test plugins. The first worker test verifies native
 VST3 gain processing on Windows; the same test is wired into Linux CI. It does
 not yet prove live audio. A new stateful fixture additionally proves opaque
-state recall in a fresh worker without parameter overrides on Windows; Linux
-acceptance and scene integration remain pending. A successful scan is not audio-hosting
+state recall in a fresh worker without parameter overrides on Windows. The
+native VST3 worker step of
+[run 47354013382](https://github.com/Scaptiq/openwave/actions/runs/47354013382)
+also passed on Linux, covering state recall, ordered repeated instances and
+per-instance bypass. The full workflow and scene integration remain pending.
+The host now consumes shared plugin configuration types from `openwave-core`,
+without exposing the VST3 ABI to that crate. This is preparation for persistence;
+input settings, scene recall and the mixer UI do not yet apply plugin chains.
+A successful scan is not audio-hosting
 acceptance. Keep plugin loading outside the GTK/controller process and publish
 the processed source to the existing shared input path so all mix sends receive
 the same chain result. Missing or crashed active plugins must produce a visible

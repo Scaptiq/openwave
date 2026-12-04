@@ -1,6 +1,7 @@
 //! Standalone VST3 worker. Never load third-party code in the controller/GTK process.
 //! This first transport is offline PCM; live PipeWire integration is separate.
 use clap::Parser;
+use openwave_core::plugins::PluginState;
 use openwave_plugin_host::chain::ChainRequest;
 use serde::Serialize;
 use std::{
@@ -8,10 +9,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
 };
-use vst3_host::{
-    AudioBuffers,
-    plugin::{PluginInfo, PluginPreset},
-};
+use vst3_host::{AudioBuffers, plugin::PluginInfo};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -40,7 +38,7 @@ struct Report<'a> {
     frames: u64,
     latency_samples: u32,
     tail_samples: u32,
-    state: PluginPreset,
+    state: PluginState,
 }
 
 // Reuse fixed-size storage. No padding is emitted for a final short block.

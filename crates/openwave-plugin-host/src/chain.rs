@@ -1,29 +1,10 @@
 //! Ordered VST3 instances shared by the offline and PipeWire workers.
 use crate::{Result, effect::EffectRequest};
+pub use openwave_core::plugins::PluginEntry as Entry;
+use openwave_core::plugins::{PluginState, validate_chain};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, HashSet},
-    fs::File,
-    io::Read,
-    path::{Path, PathBuf},
-};
-use vst3_host::{
-    AudioBuffers, Plugin, Vst3Host,
-    plugin::{PluginInfo, PluginPreset},
-};
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Entry {
-    pub id: String,
-    pub module: PathBuf,
-    pub class_id: String,
-    #[serde(default)]
-    pub bypassed: bool,
-    #[serde(default)]
-    pub parameters: BTreeMap<u32, f64>,
-    pub state: Option<PluginPreset>,
-}
+use std::{fs::File, io::Read, path::Path};
+use vst3_host::{AudioBuffers, Plugin, Vst3Host, plugin::PluginInfo};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -84,15 +65,8 @@ impl ChainRequest {
         if self.effects.is_empty() || self.effects.len() > 32 {
             return Err("a plugin chain must contain 1..=32 entries".into());
         }
-        let mut ids = HashSet::new();
+        validate_chain(&self.effects)?;
         for entry in &self.effects {
-            if entry.id.is_empty()
-                || entry.id.len() > 128
-                || entry.id.contains('\0')
-                || !ids.insert(&entry.id)
-            {
-                return Err("plugin instance IDs must be nonempty and unique".into());
-            }
             self.effect(entry).validate()?;
         }
         Ok(())
@@ -212,7 +186,7 @@ impl Chain {
         for (entry, instance) in &self.entries {
             let mut entry = entry.clone();
             if let Some(instance) = instance {
-                entry.state = Some(PluginPreset {
+                entry.state = Some(PluginState {
                     uid: instance.plugin.info().uid.clone(),
                     plugin_name: instance.plugin.info().name.clone(),
                     state: instance.plugin.save_state()?,
