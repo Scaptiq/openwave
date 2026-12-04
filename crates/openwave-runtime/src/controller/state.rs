@@ -137,6 +137,11 @@ pub(super) fn start(
     root: PathBuf,
     factory: impl FnOnce() -> Result<Box<dyn Backend>> + Send + 'static,
 ) -> Result<(RuntimeHandle, RuntimeEvents)> {
+    let configuration_lease = crate::backup::restore::ConfigurationLease::acquire(&root)?;
+    // Complete a durable restore before ConfigStore seeds missing files or any
+    // backend is allowed to start audio/device workers. Failure leaves the
+    // journal intact and returns without loading a mixed configuration.
+    crate::backup::restore::recover_restore(&root)?;
     let (commands, receive) = mpsc::channel();
     let (snapshot_send, snapshots) = async_channel::bounded(1);
     let (completion_send, completions) = async_channel::unbounded();
@@ -154,6 +159,7 @@ pub(super) fn start(
     let worker = std::thread::Builder::new()
         .name("openwave-controller".into())
         .spawn(move || {
+            let _configuration_lease = configuration_lease;
             let events = EventPublisher {
                 snapshots: snapshot_send,
                 completions: completion_send,

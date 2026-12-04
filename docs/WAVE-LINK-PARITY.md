@@ -7,6 +7,17 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Controller startup now acquires a private, no-follow configuration lock and
+retains it until its worker exits. The lock is never unlinked; explicit unlock
+handles descriptors inherited briefly by forked helpers. A second controller
+for the same directory is rejected before store loading or backend startup.
+Under that lock, startup completes any durable restore journal before loading
+or seeding stores. Invalid journals fail closed without starting the backend.
+Linux regressions cover restart recovery, second-owner rejection, corrupt
+journal preservation and lock release with a duplicated descriptor. Execution
+is pending. The user-facing restore action and consumer shutdown still need
+integration; the preview remains read-only.
+
 The mixer now preserves output branches by physical identity within the same
 mix when selection indices change. Previously reducing `[primary, secondary]`
 to `[secondary]` retired both indexed branches and recreated the retained

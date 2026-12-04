@@ -1445,3 +1445,58 @@ fn backup_inspection_returns_matching_preview_without_routing_or_writes() {
         Err(mpsc::TryRecvError::Empty)
     ));
 }
+
+#[test]
+fn controller_recovers_restore_before_loading_stores_and_excludes_second_owner() {
+    use openwave_core::backup::{CONFIG_FILES, ConfigurationBackup};
+    let mut target = ConfigurationBackup {
+        schema: 1,
+        application_version: "test".into(),
+        created_unix_seconds: 42,
+        files: CONFIG_FILES
+            .into_iter()
+            .map(|name| (name.into(), None))
+            .collect(),
+    };
+    target.files.insert(
+        "sources.json".into(),
+        Some(json!({"restored":{"kind":"app","name":"Restored"}})),
+    );
+    let journal = String::from_utf8(target.encode().unwrap()).unwrap();
+    let f = Fixture::new(
+        json!({"name":"Old scene"}),
+        Some((".openwave-restore-pending.json", &journal)),
+    );
+    assert!(f.handle.snapshot().desired.sources.contains_key("restored"));
+    assert!(!f.handle.snapshot().desired.sources.contains_key("a"));
+    assert!(f.handle.snapshot().desired.scenes.is_empty());
+    assert!(
+        !f.root
+            .path()
+            .join(".openwave-restore-pending.json")
+            .exists()
+    );
+    assert_eq!(
+        f.read("sources.json"),
+        target.files["sources.json"].clone().unwrap()
+    );
+    let second = RuntimeHandle::start_with(f.root.path().into(), || {
+        panic!("second backend must not start")
+    });
+    assert!(second.is_err());
+}
+
+#[test]
+fn corrupt_restore_journal_blocks_startup_without_seeding_or_starting_backend() {
+    let root = tempfile::tempdir().unwrap();
+    let journal = root.path().join(".openwave-restore-pending.json");
+    std::fs::write(&journal, b"{broken").unwrap();
+    let result = RuntimeHandle::start_with(root.path().into(), || {
+        panic!("backend must not start before recovery")
+    });
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&journal).unwrap(), b"{broken");
+    for name in openwave_core::backup::CONFIG_FILES {
+        assert!(!root.path().join(name).exists());
+    }
+}

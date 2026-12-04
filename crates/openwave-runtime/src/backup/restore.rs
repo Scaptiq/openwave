@@ -14,6 +14,61 @@ use std::{
 
 const JOURNAL: &str = ".openwave-restore-pending.json";
 
+/// Held for the entire controller lifetime, including startup recovery. Never
+/// unlink the lock file: another owner could otherwise lock a different inode.
+pub(crate) struct ConfigurationLease(File);
+
+impl ConfigurationLease {
+    pub(crate) fn acquire(root: &Path) -> Result<Self> {
+        use rustix::fs::{FileType, FlockOperation, Mode, OFlags, flock, fstat, openat};
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(root)?;
+        let directory = directory(root)?;
+        let fd = openat(
+            &directory,
+            ".openwave-config.lock",
+            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(super::io_error)?;
+        let stat = fstat(&fd).map_err(super::io_error)?;
+        if stat.st_uid != rustix::process::geteuid().as_raw()
+            || stat.st_mode & 0o7777 != 0o600
+            || stat.st_nlink != 1
+            || FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+        {
+            return Err(OperationError::invalid(
+                "Configuration lock must be a private, owned regular file with one link",
+            ));
+        }
+        let file = File::from(fd);
+        flock(&file, FlockOperation::NonBlockingLockExclusive).map_err(|error| {
+            if error == rustix::io::Errno::WOULDBLOCK {
+                OperationError::new(
+                    openwave_core::model::ErrorCode::Busy,
+                    "Another OpenWave controller owns this configuration",
+                )
+            } else {
+                super::io_error(error)
+            }
+        })?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for ConfigurationLease {
+    fn drop(&mut self) {
+        // Explicit unlock also handles a descriptor temporarily inherited by a
+        // forked helper before its CLOEXEC takes effect.
+        if let Err(error) = rustix::fs::flock(&self.0, rustix::fs::FlockOperation::Unlock) {
+            log::error!("Cannot release configuration lock: {error}");
+        }
+    }
+}
+
 fn directory(root: &Path) -> Result<File> {
     use rustix::fs::{Mode, OFlags, open};
     Ok(File::from(
@@ -135,6 +190,21 @@ pub fn recover_restore(root: &Path) -> Result<bool> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn configuration_lease_excludes_owners_and_releases_inherited_description() {
+        let root = tempfile::tempdir().unwrap();
+        let owner = ConfigurationLease::acquire(root.path()).unwrap();
+        let inherited = owner.0.try_clone().unwrap();
+        assert!(ConfigurationLease::acquire(root.path()).is_err());
+        drop(owner);
+        let next = ConfigurationLease::acquire(root.path()).unwrap();
+        drop(inherited);
+        assert!(ConfigurationLease::acquire(root.path()).is_err());
+        drop(next);
+        assert!(ConfigurationLease::acquire(root.path()).is_ok());
+        assert!(root.path().join(".openwave-config.lock").exists());
+    }
 
     fn fixture(root: &Path) -> RestoreInspection {
         fs::write(root.join("sources.json"), br#"{}"#).unwrap();
