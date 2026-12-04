@@ -34,6 +34,97 @@ fn budget(bytes: u64) -> DecodeBudget {
 }
 
 #[test]
+fn imported_library_survives_restart_and_failed_import_does_not_change_metadata() {
+    use openwave_runtime::soundboard::LibraryStore;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("selected.wav");
+    let cache = root.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    let mut store = LibraryStore::open(root.path()).unwrap();
+    let active = AtomicBool::new(false);
+    fs::write(&source, b"not audio").unwrap();
+    assert!(
+        store
+            .import(
+                &source,
+                "Invalid".into(),
+                None,
+                &cache,
+                budget(100000),
+                &active
+            )
+            .is_err()
+    );
+    assert!(store.current().sounds.is_empty());
+    assert!(!root.path().join("soundboard.json").exists());
+    wav(&source);
+    let clip = store
+        .import(
+            &source,
+            "My sound".into(),
+            None,
+            &cache,
+            budget(100000),
+            &active,
+        )
+        .unwrap();
+    let id = clip.id().to_owned();
+    assert_eq!(clip.frame_count(), 4800);
+    drop(clip);
+    fs::remove_file(&source).unwrap();
+    let mut metadata = store.current().clone();
+    metadata.sounds[0].playback.start = 24;
+    metadata.sounds[0].playback.end = 96;
+    metadata.sounds[0].name = "Renamed".into();
+    store.save_metadata(metadata.clone()).unwrap();
+    let mut forged = metadata.clone();
+    forged.sounds[0].frames += 1;
+    assert!(store.save_metadata(forged).is_err());
+    drop(store);
+    let mut reopened = LibraryStore::open(root.path()).unwrap();
+    assert_eq!(reopened.current(), &metadata);
+    let clip = reopened
+        .load_clip(&id, &cache, budget(100000), &active)
+        .unwrap();
+    let mut player = openwave_core::soundboard::Player::default();
+    player.trigger(clip, metadata.sounds[0].playback).unwrap();
+    let mut frames = [[0.0; 2]; 73];
+    player.render(&mut frames).unwrap();
+    assert_eq!(frames[0], [-0.25, 0.5]);
+    assert_eq!(frames[72], [0.0; 2]);
+    let before = fs::read(root.path().join("soundboard.json")).unwrap();
+    assert!(
+        reopened
+            .import(
+                &source,
+                "Cancelled".into(),
+                None,
+                &cache,
+                budget(100000),
+                &AtomicBool::new(true)
+            )
+            .is_err()
+    );
+    fs::write(
+        root.path()
+            .join("soundboard-assets")
+            .join(&metadata.sounds[0].asset),
+        b"corrupt",
+    )
+    .unwrap();
+    assert!(
+        reopened
+            .load_clip(&id, &cache, budget(100000), &active)
+            .is_err()
+    );
+    assert_eq!(
+        fs::read(root.path().join("soundboard.json")).unwrap(),
+        before
+    );
+    assert_eq!(fs::read_dir(cache).unwrap().count(), 0);
+}
+
+#[test]
 fn seven_import_formats_decode_from_managed_blobs_without_audio_devices() {
     let root = tempfile::tempdir().unwrap();
     let original = root.path().join("original.wav");

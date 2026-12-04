@@ -8,6 +8,21 @@ metadata. Media staging accepts the seven documented extensions and a 50 MB
 input limit, stores content-addressed originals, and never modifies a selected
 file. Staging alone does not establish that the bytes contain playable audio.
 
+`LibraryStore` saves validated metadata in `soundboard.json`, with originals in
+`soundboard-assets`. The caller must own the configuration lease and serialize
+edits. Import validates names/categories, stages and decodes the sound, then
+atomically publishes its measured frame count and metadata. Failed imports do
+not publish a library entry; unreferenced staged blobs can remain until future
+garbage collection. Restart loading rechecks the original hash and decoded
+length. Metadata edits cannot forge a media identity or frame count.
+
+Missing metadata is not seeded on read. Corrupt, oversized and nonregular files
+are rejected, and an external byte change detected before saving prevents
+replacement. That check is not an atomic compare-and-swap against processes
+ignoring the configuration lease. Publication syncs the file and directory;
+an uncertain write failure freezes further saves until reopen. The library is
+not yet connected to the application controller or included in backup archives.
+
 The runtime decoder verifies the staged hash and uses a supervised FFmpeg
 process to produce a temporary 48 kHz stereo float PCM cache. It admits only
 MP3, WAV, OGG, MOV/M4A, AAC, FLAC and ASF/WMA demuxers and local-file input.
@@ -62,16 +77,17 @@ teardown. This case is registered but has not yet passed Linux CI. It verifies
 the transport components, not user-facing import or application mix routing.
 
 The decoder-only revision `5a12c33` passed the Nix source build and both real
-FFmpeg integration tests in run `47426030339`. Cache-player integration and
-the worker need their own subsequent Linux acceptance. Revision `6fc148f` has
-since passed Nix source run `47426543321`, including the seven-format cache-player
-test and positional-source/failure tests. The worker's exact
+FFmpeg integration tests in run `47426030339`. Revision `6fc148f` passed Nix
+source run `47426543321`, including the seven-format cache-player test and
+positional-source/failure tests. Revision `39e9e35` passed Nix source run
+`47427558880`, including the worker tests and all three output helper-process
+tests. The new persistent-library tests still await Linux CI. The worker's exact
 source and two integration tests also pass in an isolated Windows Rust harness:
 ordered controls/dropped acknowledgements, off-thread disk reads, bounded queue
 admission and recovery after a source failure. This does not test PipeWire.
 
-Still required: decoder/cache lifecycle integration with persistent library
-transactions; connecting worker/output to channel routing and controls;
+Still required: connecting the library, worker and output to the controller,
+channel routing and controls; abandoned-cache and unreferenced-asset cleanup;
 isolated PipeWire playback/continuity tests; images and shortcuts;
 Stream Deck integration; library/media backup; Flatpak decoder packaging; and
 end-to-end playback acceptance. Native/Nix dependency declarations include

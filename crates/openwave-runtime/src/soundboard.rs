@@ -1,9 +1,11 @@
 //! Managed media staging. A staged blob is not a playable library entry until
 //! a decoder has verified its content and measured its decoded frame count.
 mod decode;
+mod library;
 mod output;
 mod worker;
 pub use decode::{DecodeBudget, DecodedMedia, decode_media};
+pub use library::LibraryStore;
 use openwave_core::model::{OperationError, Result};
 pub use output::PlaybackOutput;
 use rustix::fs::{Mode, OFlags, open};

@@ -1,0 +1,255 @@
+//! Persisted library transactions. Caller holds the configuration lease and
+//! serializes changes. Failed decoding never publishes a playable entry.
+use super::{DecodeBudget, StagedAsset, decode_media, regular, stage_media};
+use openwave_core::{
+    model::{ErrorCode, OperationError, Result},
+    soundboard::{
+        Clip, Playback, PlaybackMode,
+        library::{Library, MAX_LIBRARY_BYTES, Sound},
+    },
+};
+use rustix::fs::{Mode, OFlags, open};
+use std::{
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+pub struct LibraryStore {
+    root: PathBuf,
+    directory: File,
+    original: Option<Vec<u8>>,
+    library: Library,
+    uncertain: bool,
+}
+fn read(path: &Path) -> Result<Option<Vec<u8>>> {
+    let fd = match open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(error) => return Err(std::io::Error::from(error).into()),
+    };
+    let file = File::from(fd);
+    if !file.metadata()?.is_file() || file.metadata()?.len() > MAX_LIBRARY_BYTES as u64 {
+        return Err(OperationError::invalid("Invalid soundboard library file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_LIBRARY_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_LIBRARY_BYTES {
+        return Err(OperationError::invalid(
+            "Soundboard library exceeds size limit",
+        ));
+    }
+    Ok(Some(bytes))
+}
+impl LibraryStore {
+    /// Root must already exist and belong to the controller's configuration
+    /// lease. Missing metadata stays absent; malformed metadata is never reset.
+    pub fn open(root: &Path) -> Result<Self> {
+        let directory = File::from(
+            open(
+                root,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(std::io::Error::from)?,
+        );
+        let original = read(&root.join("soundboard.json"))?;
+        let library = original
+            .as_deref()
+            .map(Library::decode)
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Self {
+            root: root.into(),
+            directory,
+            original,
+            library,
+            uncertain: false,
+        })
+    }
+    pub fn current(&self) -> &Library {
+        &self.library
+    }
+
+    fn publish(&mut self, candidate: Library) -> Result<()> {
+        let bytes = candidate.encode()?;
+        if self.uncertain {
+            return Err(OperationError::unavailable(
+                "Reopen the soundboard library after its previous save failure",
+            ));
+        }
+        if read(&self.root.join("soundboard.json"))? != self.original {
+            return Err(OperationError::new(
+                ErrorCode::Busy,
+                "Soundboard library changed externally; reload before saving",
+            ));
+        }
+        // Once writing begins, an IO failure may leave a committed rename.
+        // Freeze edits until reopen instead of claiming the old in-memory view.
+        self.uncertain = true;
+        crate::store::atomic_write(&self.root.join("soundboard.json"), &bytes)?;
+        self.directory.sync_all()?;
+        self.original = Some(bytes);
+        self.library = candidate;
+        self.uncertain = false;
+        Ok(())
+    }
+
+    /// Edit settings, categories, sound order, trims or remove entries. New
+    /// media identities/lengths must come through validated import, not metadata.
+    pub fn save_metadata(&mut self, candidate: Library) -> Result<()> {
+        for sound in &candidate.sounds {
+            if !self.library.sounds.iter().any(|old| {
+                old.id == sound.id
+                    && old.asset == sound.asset
+                    && old.frames == sound.frames
+                    && old.image == sound.image
+            }) {
+                return Err(OperationError::invalid(
+                    "Sound media must be imported before saving metadata",
+                ));
+            }
+        }
+        self.publish(candidate)
+    }
+
+    pub fn import(
+        &mut self,
+        source: &Path,
+        name: String,
+        category: Option<String>,
+        cache: &Path,
+        budget: DecodeBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Arc<Clip>> {
+        let mut candidate = self.library.clone();
+        let id = uuid::Uuid::new_v4().to_string();
+        // Validate user metadata before copying or decoding any media.
+        candidate.sounds.push(Sound {
+            id: id.clone(),
+            name,
+            category,
+            asset: "0".repeat(64),
+            image: None,
+            frames: 1,
+            playback: Playback {
+                mode: PlaybackMode::PlayStop,
+                start: 0,
+                end: 1,
+                fade_in: 0,
+                fade_out: 0,
+                gain: 1.0,
+            },
+            shortcut: None,
+        });
+        candidate.validate()?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(OperationError::new(
+                ErrorCode::Cancelled,
+                "Sound import cancelled",
+            ));
+        }
+        let assets = self.root.join("soundboard-assets");
+        let asset = stage_media(source, &assets)?;
+        let decoded = decode_media(&assets, &asset, cache, budget, cancel)?;
+        let frames = usize::try_from(decoded.frame_count())
+            .map_err(|_| OperationError::invalid("Sound exceeds supported frame count"))?;
+        let sound = candidate.sounds.last_mut().expect("import candidate");
+        sound.asset = asset.id;
+        sound.frames = frames;
+        sound.playback.end = frames;
+        let clip = Arc::new(decoded.into_clip(id)?);
+        if cancel.load(Ordering::Acquire) {
+            return Err(OperationError::new(
+                ErrorCode::Cancelled,
+                "Sound import cancelled",
+            ));
+        }
+        self.publish(candidate)?;
+        Ok(clip)
+    }
+
+    /// Rebuild a cache from the managed original after restart. Never trust a
+    /// persisted frame count or hash without rechecking the decoded media.
+    pub fn load_clip(
+        &self,
+        id: &str,
+        cache: &Path,
+        budget: DecodeBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Arc<Clip>> {
+        let sound = self
+            .library
+            .sounds
+            .iter()
+            .find(|sound| sound.id == id)
+            .ok_or_else(|| OperationError::invalid("Unknown sound"))?;
+        let assets = self.root.join("soundboard-assets");
+        let bytes = regular(&assets.join(&sound.asset))?.metadata()?.len();
+        let decoded = decode_media(
+            &assets,
+            &StagedAsset {
+                id: sound.asset.clone(),
+                bytes,
+            },
+            cache,
+            budget,
+            cancel,
+        )?;
+        if decoded.frame_count() != sound.frames as u64 {
+            return Err(OperationError::invalid(
+                "Decoded sound length differs from its saved library entry",
+            ));
+        }
+        Ok(Arc::new(decoded.into_clip(sound.id.clone())?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn library_roundtrip_and_external_changes_preserve_existing_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("soundboard.json");
+        let mut store = LibraryStore::open(root.path()).unwrap();
+        assert!(!path.exists());
+        let mut candidate = store.current().clone();
+        candidate.gain = 0.4;
+        candidate.multiple = true;
+        store.save_metadata(candidate.clone()).unwrap();
+        assert_eq!(
+            LibraryStore::open(root.path()).unwrap().current(),
+            &candidate
+        );
+        let external = b"{}";
+        std::fs::write(&path, external).unwrap();
+        assert!(store.save_metadata(candidate).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), external);
+        assert!(LibraryStore::open(root.path()).is_err());
+    }
+    #[test]
+    fn nonregular_library_and_symlinks_are_never_loaded_or_replaced() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("soundboard.json");
+        let mut store = LibraryStore::open(root.path()).unwrap();
+        let other = root.path().join("other.json");
+        std::fs::write(&other, Library::default().encode().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        assert!(LibraryStore::open(root.path()).is_err());
+        assert!(store.save_metadata(Library::default()).is_err());
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_symlink());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(LibraryStore::open(root.path()).is_err());
+    }
+}
