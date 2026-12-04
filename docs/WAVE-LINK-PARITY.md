@@ -7,6 +7,19 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Installed Tests run 47410585715 at `f5c8ee7` passed. Its artifact contains 24
+successful PCM reports, each checking 96,000 frames with 480-frame RMS windows,
+including the concurrent fanout mix/primary/secondary captures. The inspected EQ
+review screenshot shows all four bands and all three actions readable in one
+dialog. This accepts the EQ review presentation and one full audio run with the
+added diagnostic captures; it does not establish a cause or permanent fix for
+the previously intermittent fanout gap, or physical MK.2 behavior.
+
+A mapped GTK output-menu regression now captures Smart Switch expanded with
+connected and disconnected preferences in a 960-by-640 window. It asserts that
+opening the menu submits no routing commands and retains an image for visual
+acceptance. Execution and inspection of that new image remain pending.
+
 Installed Tests run 47409267458 at `ffb8e76` passed. Its retained dynamics
 review screenshot was inspected: a single readable dialog is visible, without
 the previously stacked reviews. This accepts the mapped-frame generation fix;

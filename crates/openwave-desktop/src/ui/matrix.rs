@@ -1285,3 +1285,92 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod smart_switch_visual_tests {
+    use super::*;
+    use crate::ui::test_support::{Rig, icons};
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn smart_switch_output_menu_maps_with_connected_and_disconnected_preferences() {
+        adw::init().expect("private GTK display");
+        let rig = Rig::new(
+            serde_json::json!({
+                "outputs":{"personal":"headphones"},
+                "smart_switch":{"enabled":true,"listening_mix":"personal",
+                    "priority":["studio-speakers","headphones"]}
+            }),
+            vec![],
+        );
+        let commands = Rc::new(Cell::new(0));
+        let observed = commands.clone();
+        let view = MatrixView::new(icons(), Rc::new(move |_| observed.set(observed.get() + 1)));
+        let mut snapshot = (*rig.snapshot()).clone();
+        snapshot.outputs = Arc::new(
+            [
+                ("headphones", "Wave XLR MK.2 Headphones"),
+                ("display", "Display Audio"),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (id, name))| OutputSnapshot {
+                identity: NodeIdentity {
+                    server_cookie: 1,
+                    object_serial: id.into(),
+                },
+                node_id: index as u32 + 1,
+                node_name: id.into(),
+                name: name.into(),
+                priority: 1,
+                is_wave: false,
+                properties: Default::default(),
+            })
+            .collect(),
+        );
+        view.render(Arc::new(snapshot));
+        let window = gtk::Window::builder()
+            .title("OpenWave output selection")
+            .default_width(960)
+            .default_height(640)
+            .child(&view.widget)
+            .build();
+        window.present();
+        let mix = MixId::new("personal").unwrap();
+        let (menu, expander) = {
+            let headers = view.state.headers.borrow();
+            let header = &headers[&mix];
+            (header.menu.clone(), header.smart_switch.widget.clone())
+        };
+        expander.set_expanded(true);
+        menu.popup();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while std::time::Instant::now() < deadline {
+            while glib::MainContext::default().pending() {
+                glib::MainContext::default().iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(menu.popover().unwrap().is_mapped());
+        assert!(expander.is_mapped());
+        assert!(expander.width() > 0 && expander.height() > 0);
+        assert_eq!(commands.get(), 0, "opening the menu must not alter routing");
+        if std::env::var("OPENWAVE_SMOKE_SANDBOX").as_deref() == Ok("1") {
+            assert!(
+                std::process::Command::new("timeout")
+                    .args([
+                        "5",
+                        "import",
+                        "-window",
+                        "root",
+                        "/work/evidence/smart-switch-output-menu.png"
+                    ])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        menu.popdown();
+        window.close();
+    }
+}
