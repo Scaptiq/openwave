@@ -10,7 +10,7 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 use openwave_core::{
     model::*,
-    routing::{OutputDecision, claim_streams, eligible_output, resolve_output},
+    routing::{claim_streams, eligible_output, resolve_mix_outputs},
 };
 use openwave_runtime::controller::{AppCommand, EditTiming};
 use std::{
@@ -690,6 +690,14 @@ impl MatrixState {
     }
     fn render_data(&self, snapshot: &AppSnapshot, previous: &AppSnapshot) {
         let claims = claim_streams(&snapshot.desired.sources, &snapshot.streams);
+        let output_assignments = resolve_mix_outputs(
+            &snapshot.desired.mixes,
+            &snapshot.desired.matrix,
+            &snapshot.outputs,
+            snapshot.default_output.as_deref(),
+            None,
+        )
+        .unwrap_or_default();
         for (id, row) in self.rows.borrow().iter() {
             if let Some(source) = snapshot.desired.sources.get(id) {
                 row.title.set_label(&source.name);
@@ -821,11 +829,7 @@ impl MatrixState {
                 {
                     *header.output_selected.borrow_mut() = selected.clone();
                 }
-                let resolved = resolve_output(
-                    current,
-                    &snapshot.outputs,
-                    snapshot.default_output.as_deref(),
-                );
+                let resolved = output_assignments.get(&(id.clone(), 0));
                 let description = if selected.len() > 1 {
                     selected
                         .iter()
@@ -840,8 +844,8 @@ impl MatrixState {
                         .collect::<Vec<_>>()
                         .join(", ")
                 } else {
-                    match &resolved {
-                        Ok(OutputDecision::Monitor(output)) => output.name.clone(),
+                    match resolved {
+                        Some(output) => output.name.clone(),
                         _ if current == "none" => "Not monitored".into(),
                         _ => "No output".into(),
                     }
@@ -867,8 +871,8 @@ impl MatrixState {
                     "Every source is at zero or muted for this mix. Raise a slider in this column."
                 }));
                 let auto = if current == "auto" {
-                    match &resolved {
-                        Ok(OutputDecision::Monitor(output)) => {
+                    match resolved {
+                        Some(output) => {
                             format!("Automatic — {}", output.name)
                         }
                         _ => "Automatic".into(),
@@ -1142,7 +1146,7 @@ mod tests {
         };
         button("headphones").set_active(true);
         initial.outputs = Arc::new((*initial.outputs).clone());
-        view.render(Arc::new(initial));
+        view.render(Arc::new(initial.clone()));
         assert!(button("headphones").is_active());
         button("speakers").set_active(true);
         let commands = submitted.borrow();
@@ -1154,6 +1158,29 @@ mod tests {
             }
             other => panic!("unexpected output command: {other:?}"),
         }
+        drop(commands);
+
+        // An explicit destination on another mix wins over Automatic. The
+        // picker must not advertise that device as this mix's destination.
+        let desired = Arc::make_mut(&mut initial.desired);
+        desired
+            .matrix
+            .outputs
+            .insert(personal.clone(), "auto".into());
+        desired
+            .matrix
+            .outputs
+            .insert(MixId::new("chat").unwrap(), "headphones".into());
+        initial.default_output = Some("headphones".into());
+        view.render(Arc::new(initial.clone()));
+        assert_eq!(button("auto").label().as_deref(), Some("Automatic"));
+
+        Arc::make_mut(&mut initial.desired)
+            .matrix
+            .outputs
+            .insert(MixId::new("chat").unwrap(), "none".into());
+        view.render(Arc::new(initial));
+        assert!(button("auto").label().unwrap().ends_with("headphones"));
     }
 
     #[test]

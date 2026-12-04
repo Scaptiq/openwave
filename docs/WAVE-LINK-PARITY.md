@@ -37,12 +37,36 @@ still required before a completion claim.
 
 ## Immediate sequence
 
-1. Finish native and GTK acceptance for hardware EQ (introduced at `0a01d3a`).
+1. Hardware EQ native/GTK acceptance passed at `bf1f7d4`. App-input effects
+   and persisted output fan-out passed the full Linux workflow at `df4647f`
+   ([run 47345914184](https://github.com/Scaptiq/openwave/actions/runs/47345914184)).
+   The subsequent checkbox UI and two-output PCM/reconnect checks still require
+   their own completed run; this earlier pass does not cover them.
 2. Verify actual MK.2 settings and DSP behavior; retain originals before any
    authorized write and verify restoration. Keep register and acoustic results separate.
 3. Implement mix output fan-out and app-input effects, then plugin hosting and
    hardware insert routing. Hardware telemetry and LED controls remain in scope.
 4. Reconcile current official release notes and run the complete workflow matrix.
+
+## Plugin host investigation
+
+The existing [PipeWire filter chain](https://pipewire.pages.freedesktop.org/pipewire/page_module_filter_chain.html)
+hosts LADSPA, LV2 and built-in filters, not VST3. Adding an LV2 picker alone
+would therefore leave the VST3 requirement open. Linux-native VST3 modules are
+the initial target; Windows VST3 DLLs and macOS Audio Units require different
+platform support and must not be advertised as loadable on Linux.
+
+[`vst3-host` 0.11.2](https://docs.rs/vst3-host/0.11.2/vst3_host/)
+is a candidate, not an adopted dependency. Its documented default audio path
+is not yet real-time tuned, and its process-isolation helpers must be explicitly
+packaged and located by the consuming application. Before integration, verify
+Linux module discovery and editor support, callback allocation/blocking behavior,
+bus negotiation, plugin state restoration, latency reporting and helper failure
+recovery against an actual test plugin. A successful scan is not audio-hosting
+acceptance. Keep plugin loading outside the GTK/controller process and publish
+the processed source to the existing shared input path so all mix sends receive
+the same chain result. Missing or crashed active plugins must produce a visible
+error and silence, consistent with the existing effect failure policy.
 
 ## Local read-only hardware check
 
