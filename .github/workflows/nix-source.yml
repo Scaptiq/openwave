@@ -21,5 +21,30 @@ jobs:
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
+      - name: Allow the locked Nix Bubblewrap to create private test namespaces
+        run: |
+          # Use the same locked nixpkgs as the package's nativeCheckInputs.
+          bwrap_package=$(nix build --impure --no-link --print-out-paths --expr \
+            '(builtins.getFlake ("path:" + toString ./.)).inputs.nixpkgs.legacyPackages.x86_64-linux.bubblewrap')
+          bwrap_path=$(realpath -e "$bwrap_package/bin/bwrap")
+          case "$bwrap_path" in
+            /nix/store/*-bubblewrap-*/bin/bwrap) ;;
+            *) echo "Unexpected Bubblewrap executable: $bwrap_path" >&2; exit 1 ;;
+          esac
+          if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] &&
+             [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns) == 1 ]]; then
+            # Match one immutable executable, not every Nix store program.
+            sudo tee /etc/apparmor.d/openwave-nix-bwrap >/dev/null <<PROFILE
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile openwave-nix-bwrap $bwrap_path flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+            sudo apparmor_parser -r /etc/apparmor.d/openwave-nix-bwrap
+          fi
+          "$bwrap_path" --unshare-all --die-with-parent --cap-drop ALL \
+            --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /lib64 /lib64 \
+            --proc /proc --dev /dev /usr/bin/true
       - name: Build this revision and verify its installed Nix package
         run: nix build --no-link --no-write-lock-file --print-build-logs 'path:.#checks.x86_64-linux.installed'

@@ -37,7 +37,15 @@ was nevertheless empty. The private server did not load the profiler module;
 exits when no Profiler interface exists. The smoke configuration now loads
 `libpipewire-module-profiler`, requires a live logger with an actual mix-node
 row, and restarts the logger into a separate file after the intentional server
-restart. That diagnostic correction still requires Linux CI acceptance.
+restart. That correction passed in
+[run 47382315404](https://github.com/Scaptiq/openwave/actions/runs/47382315404)
+at `47be5fc`: all 21 strict PCM reports passed, and both profiler logs contain
+running-node samples (6,358 before restart, 885 after restart). Maximum observed
+nonzero ERR counters were 2 for `openwave_meter_mix:personal`, 1 for
+`openwave_loop_output_personal_cap`, and 1 for the restarted
+`openwave_capture_personal_cap`. These counters are not proof of an audible
+failure; this run's measured PCM passed. Correlation with a failing recording
+remains necessary before assigning the earlier intermittent dropout a cause.
 
 This is not a reliability or hardware-completion claim. Run 47376854537 at
 `ec44f32` failed app-EQ PCM with a brief dropout followed by a transient peak;
@@ -50,6 +58,13 @@ job tests an upstream prebuilt package, not the fork's implementation. A new
 flake and runs the installed-package check, including the private plugin
 executables and installation receipt. Its first execution is pending; adding
 the workflow does not itself establish a working Nix source package.
+The first completed source run, 47383338876, compiled the fork but failed the
+private process-ownership fixture during Bubblewrap loopback setup
+(`RTM_NEWADDR: Operation not permitted`). Unlike the native Ubuntu workflow,
+it had no AppArmor user-namespace exception for its Bubblewrap executable.
+The source workflow now resolves Bubblewrap from the same locked nixpkgs and
+permits that exact immutable executable, then checks namespace creation before
+building. Acceptance of that correction and the installed Nix package is pending.
 
 ## Reference and scope
 
