@@ -78,13 +78,7 @@ impl SmartSwitchControls {
         hint.add_css_class("caption");
         self.body.append(&hint);
         let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        let scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(180)
-            .child(&list)
-            .build();
-        self.body.append(&scroll);
+        self.body.append(&list);
         for (index, name) in policy.priority.iter().enumerate() {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             let title = available
@@ -96,7 +90,7 @@ impl SmartSwitchControls {
                 .label(format!("{}. {title}", index + 1))
                 .xalign(0.0)
                 .hexpand(true)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .wrap(true)
                 .max_width_chars(22)
                 .tooltip_text(&title)
                 .build();

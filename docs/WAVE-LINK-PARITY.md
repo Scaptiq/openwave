@@ -7,6 +7,16 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Installed run 47413382297 at `6c0b2cd` retained the expanded Smart Switch menu
+image before failing the known collapsed-expander fixture assertion. Inspection
+found clipped output and priority lists caused by nested scrolling allocations.
+The menu now uses one outer scroll area, a wider body and wrapped preferred
+device names; the manual-output explanation sits with its own controls. This
+is the first visual correction batch; confirmation of its rendered result is
+pending. Nix run 47414525538 at `7aa93fd` failed the corrupt-preference removal
+case, which the subsequent persisted-marker correction in `236436e` addresses;
+that correction still needs its own passing run.
+
 Installed run 47412800819 at `3b75140` failed the Smart Switch widget test:
 it traversed the expander's widget descendants while collapsed. The fixture now
 expands it before checking its rows. This is a pending test correction, not a

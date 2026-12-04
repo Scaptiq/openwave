@@ -596,7 +596,7 @@ impl MatrixState {
         let pop = gtk::Popover::new();
         let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
         padding(&body, 8, 8);
-        body.set_size_request(272, -1);
+        body.set_size_request(360, -1);
         let menu_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
@@ -607,26 +607,20 @@ impl MatrixState {
         pop.set_child(Some(&menu_scroll));
         menu.set_popover(Some(&pop));
         body.append(&label("Output", 20, "heading"));
-        let scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(260)
-            .build();
-        body.append(&scroll);
         let output_list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .build();
         output_list.add_css_class("boxed-list");
-        scroll.set_child(Some(&output_list));
+        body.append(&output_list);
         let smart_switch =
             super::smart_switch::SmartSwitchControls::new(mix.id.clone(), self.submit.clone());
-        body.append(&smart_switch.widget);
         let output_names: Rc<RefCell<Vec<String>>> = Rc::default();
         body.append(&label(
             "Select one or more devices. Each device plays one mix.",
             28,
             "caption",
         ));
+        body.append(&smart_switch.widget);
         let published = gtk::Label::builder()
             .label(format!(
                 "Published input: {}\nopenwave_capture_{}",
