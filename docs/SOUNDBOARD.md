@@ -52,6 +52,15 @@ retries. Helper-process tests cover byte ordering, target changes, a stalled
 reader, cancellation and non-finite blocks. These tests are not a real PipeWire
 routing/continuity acceptance.
 
+The installed smoke harness now has a separate soundboard transport case before
+the application starts. It resolves the private fixture sink, monitors its
+identity independently of PCM production, sends a 48-frame sine loop through
+the actual playback worker and output adapter, and records the sink monitor.
+It requires the existing 96,000-frame stereo peak and 10 ms RMS continuity
+checks at gain 0.5, then checks silence after an acknowledged stop and output
+teardown. This case is registered but has not yet passed Linux CI. It verifies
+the transport components, not user-facing import or application mix routing.
+
 The decoder-only revision `5a12c33` passed the Nix source build and both real
 FFmpeg integration tests in run `47426030339`. Cache-player integration and
 the worker need their own subsequent Linux acceptance. Revision `6fc148f` has

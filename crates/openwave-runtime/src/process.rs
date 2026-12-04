@@ -396,6 +396,14 @@ impl OwnedChild {
         let helper = crate::paths::maintenance_executable()?;
         Self::spawn_with_helper(&helper, program, args, Stdio::piped(), stdout)
     }
+    pub fn spawn_with_stdin_in(
+        paths: &crate::paths::RuntimePaths,
+        program: &str,
+        args: &[String],
+        stdout: Stdio,
+    ) -> Result<Self> {
+        Self::spawn_with_helper(&paths.maintenance, program, args, Stdio::piped(), stdout)
+    }
     /// Explicit same-layout paths support isolated staged installations. Never
     /// resolve an audio helper through PATH or a caller-controlled override.
     pub fn spawn_in(

@@ -254,6 +254,129 @@ fn tone() -> Result {
         }
     }
 }
+fn soundboard_output() -> Result {
+    use openwave_core::{
+        model::NodeIdentity,
+        soundboard::{Clip, Playback, PlaybackMode},
+    };
+    use openwave_runtime::soundboard::{
+        PlaybackCommand, PlaybackOutput, PlaybackReply, PlaybackWorker,
+    };
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+    let observe = || -> Result<NodeIdentity> {
+        let value = identity(&graph()?, "fixture_output")?;
+        Ok(NodeIdentity {
+            server_cookie: u32::try_from(value["cookie"].as_u64().ok_or("Invalid core cookie")?)?,
+            object_serial: value["serial"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| value["serial"].to_string()),
+        })
+    };
+    let target = observe()?;
+    let paths = openwave_runtime::paths::RuntimePaths::for_executable(Path::new(
+        "/installed/bin/openwave",
+    ))?;
+    let mut output = PlaybackOutput::spawn_in(&paths, target.clone())?;
+    let mut worker = PlaybackWorker::spawn()?;
+    let frames = (0..48)
+        .map(|i| {
+            let sample = (0.25 * (std::f64::consts::TAU * i as f64 / 48.0).sin()) as f32;
+            [sample; 2]
+        })
+        .collect();
+    let clip = Arc::new(Clip::new("fixture-soundboard".into(), frames)?);
+    worker
+        .submit(PlaybackCommand::Trigger {
+            clip,
+            playback: Playback {
+                mode: PlaybackMode::Loop,
+                start: 0,
+                end: 48,
+                fade_in: 0,
+                fade_out: 0,
+                gain: 0.5,
+            },
+        })?
+        .recv_timeout(Duration::from_secs(2))??;
+    // Observe independently so pw-dump startup cannot stall the PCM producer.
+    let current = Arc::new(Mutex::new((Instant::now(), Some(target))));
+    let monitoring = current.clone();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let stopping = cancel.clone();
+    let monitor = thread::spawn(move || {
+        while !stopping.load(Ordering::Acquire) {
+            let observed = observe().ok();
+            *monitoring.lock().unwrap() = (Instant::now(), observed);
+            thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let result = (|| -> Result {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut ready = false;
+        while !Path::new("/work/soundboard-stop").exists() {
+            if Instant::now() >= deadline {
+                return Err("Soundboard smoke stop deadline".into());
+            }
+            let reply = worker
+                .submit(PlaybackCommand::Render)?
+                .recv_timeout(Duration::from_secs(2))??;
+            let PlaybackReply::Audio {
+                frames,
+                active_voices: 1,
+            } = reply
+            else {
+                return Err("Looping soundboard voice disappeared".into());
+            };
+            let (at, observed) = current.lock().unwrap().clone();
+            output.write_block(
+                &frames,
+                if at.elapsed() < Duration::from_secs(2) {
+                    observed.as_ref()
+                } else {
+                    None
+                },
+                &cancel,
+                Duration::from_secs(2),
+            )?;
+            if !ready {
+                fs::write("/work/soundboard-ready", b"ready")?;
+                ready = true;
+            }
+        }
+        worker
+            .submit(PlaybackCommand::StopAll)?
+            .recv_timeout(Duration::from_secs(2))??;
+        let reply = worker
+            .submit(PlaybackCommand::Render)?
+            .recv_timeout(Duration::from_secs(2))??;
+        let PlaybackReply::Audio {
+            frames,
+            active_voices: 0,
+        } = reply
+        else {
+            return Err("Soundboard stop retained an active voice".into());
+        };
+        if frames.iter().flatten().any(|sample| *sample != 0.0) {
+            return Err("Soundboard stop retained PCM".into());
+        }
+        Ok(())
+    })();
+    cancel.store(true, Ordering::Release);
+    let stopped = output.stop();
+    let joined = worker.shutdown();
+    monitor
+        .join()
+        .map_err(|_| "Soundboard graph monitor panicked")?;
+    result?;
+    stopped?;
+    joined?;
+    fs::write("/work/soundboard-stopped", b"stopped")?;
+    Ok(())
+}
 fn ports(graph: &[Value], id: &Value, direction: &str) -> Vec<(String, u64)> {
     let mut result: Vec<_> = graph
         .iter()
@@ -1121,6 +1244,7 @@ fn run() -> Result {
             Ok(())
         },
         "tone" => tone(),
+        "soundboard-output" => soundboard_output(),
         "state" => { println!("{}",state(arg(1)?)?); Ok(()) },
         "action" => activate(APP_PATH,arg(1)?,args.get(2).map(String::as_str)),
         "window-action" => activate(&format!("{APP_PATH}/window/{}",arg(1)?),arg(2)?,args.get(3).map(String::as_str)),

@@ -19,6 +19,9 @@ impl PlaybackOutput {
     /// Caller resolves the selected soundboard channel to a current target.
     /// This does not discover a device or choose the system default output.
     pub fn spawn(target: NodeIdentity) -> Result<Self> {
+        Self::spawn_in(&crate::paths::RuntimePaths::discover()?, target)
+    }
+    pub fn spawn_in(paths: &crate::paths::RuntimePaths, target: NodeIdentity) -> Result<Self> {
         let serial = target
             .object_serial
             .parse::<u64>()
@@ -51,7 +54,7 @@ impl PlaybackOutput {
             "-".into(),
         ];
         Self::from_child(
-            OwnedChild::spawn_with_stdin("pw-cat", &args, Stdio::null())?,
+            OwnedChild::spawn_with_stdin_in(paths, "pw-cat", &args, Stdio::null())?,
             target,
         )
     }

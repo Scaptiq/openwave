@@ -390,6 +390,16 @@ start_watcher() {
     wait_command test -s /work/watcher-ready
 }
 start_audio
+# Exercise the actual soundboard player/worker/output against the private sink.
+# No application routes or physical devices are involved in this transport test.
+start soundboard_pid soundboard-output.log /smoke-control soundboard-output
+wait_command test -s /work/soundboard-ready
+/smoke-control record fixture_output /work/evidence/soundboard-loop.f32 0.125
+: > /work/soundboard-stop
+wait_command test -s /work/soundboard-stopped
+finish soundboard_pid
+/smoke-control record fixture_output /work/evidence/soundboard-stopped.f32 0
+printf '%s\n' OPENWAVE_SMOKE_SOUNDBOARD_OUTPUT_PASSED
 export OPENWAVE_PLUGIN_DIAGNOSTICS=1
 if [[ -x /plugin-worker ]]; then
     /smoke-control inspect-plugin /plugin-gain.so > /work/evidence/installed-plugin-inspection.txt
