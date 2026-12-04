@@ -308,3 +308,12 @@ Missing destinations and changed categories reject the entire move. Four core
 library tests pass locally, including ordering, unchanged other categories,
 stale-target rejection and serialization. GTK action dispatch and the new menu's
 layout still await the Linux runner.
+
+Installed runs `47438477300` (`7d7d747`) and `47438839055` (`dea57a6`) passed.
+The latter confirms all 31 GTK cases, controller playback/live gain and silence
+after the targeted `stop-sound` action, followed by the remaining mixer checks
+through restart. This includes the semantic category commands but predates their
+creation/management UI. Older grouping revision `43348ed` failed installed run
+`47439531591` because its assertion read the helper's reverse sibling traversal
+as presentation order. Revision `28df769` already corrects that test; its running
+installed result must be checked before declaring grouping accepted.
