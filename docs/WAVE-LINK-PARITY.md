@@ -7,6 +7,16 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Commit `52389b5` adds `openwave-probe capture-tap`, a read-only MK.2 diagnostic
+for the USB capture point before/after hardware DSP. Its core decoder passed
+locally for every selector-byte value and rejects incomplete or oversized
+blocks. The probe regression covers all four selections, unsupported firmware
+and models, incomplete reads, no serial output and no writes. Linux run
+47399218553 and Nix source run 47399218821 are pending. This does not implement
+Auto Gain tap switching: the calibration worker still needs integration with
+the serialized device owner and restoration on completion/cancellation before
+raw MK.2 measurements can be claimed. Physical capture validation is outstanding.
+
 Run 47394237804 at `49d1eec` failed during explicit VST3 bypass after its
 19 GTK cases passed. The retained PCM has the previous 0.0005 peak, then
 silence, with dry 0.002 audio first appearing at 3.4667 seconds; adding the
