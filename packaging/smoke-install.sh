@@ -301,6 +301,9 @@ context.spa-libs = {
 }
 context.modules = [
     { name = libpipewire-module-protocol-native }
+    # pw-top requires the Profiler interface, even in batch mode. Without it
+    # the client can exit successfully without producing a single sample.
+    { name = libpipewire-module-profiler }
     { name = libpipewire-module-access args = { access.force = unrestricted } }
     { name = libpipewire-module-metadata }
     { name = libpipewire-module-spa-node-factory }
@@ -458,7 +461,22 @@ assert_state '.sources[] | select(.id == "music") | .level == 0.5'
 /smoke-control assert-routes
 # Simultaneous taps distinguish source starvation, mix-send loss and the final
 # virtual-source bridge. Every tap retains the same strict continuity checks.
-start audio_stats_pid audio-stats.log stdbuf -oL pw-top --batch-mode --iterations=300
+audio_stats_ready() {
+    local line
+    [[ -s /work/logs/$audio_stats_log ]] || return 1
+    kill -0 "$audio_stats_pid" 2>/dev/null || return 1
+    while IFS= read -r line; do
+        [[ $line != *openwave_personal_mix* ]] || return 0
+    done < "/work/logs/$audio_stats_log"
+    return 1
+}
+start_audio_stats() {
+    audio_stats_log=$1
+    start audio_stats_pid "$audio_stats_log" stdbuf -oL pw-top --batch-mode --iterations=300
+    # A running PID or header alone does not establish useful diagnostics.
+    wait_command audio_stats_ready
+}
+start_audio_stats audio-stats.log
 start intake_probe_pid intake-probe.log /smoke-control record openwave_src_music /work/evidence/source-intake.f32 0.25
 start mix_probe_pid mix-probe.log /smoke-control record openwave_personal_mix /work/evidence/source-mix.f32 0.002
 baseline_status=0
@@ -581,12 +599,14 @@ screenshot host-return
 # the running app; recreated nodes must restore master attenuation before use.
 /smoke-control identity openwave_capture_personal > /work/evidence/before-restart.json
 stop tone_pid
+stop audio_stats_pid
 stop policy_pid
 stop pulse_pid
 stop pipewire_pid
 start_audio
 start_tone
 /smoke-control wait-node openwave_capture_personal
+start_audio_stats audio-stats-restart.log
 /smoke-control assert-routes
 /smoke-control identity openwave_capture_personal > /work/evidence/after-restart.json
 if cmp -s /work/evidence/before-restart.json /work/evidence/after-restart.json; then echo 'Private server restart did not change publication generation.' >&2; exit 1; fi

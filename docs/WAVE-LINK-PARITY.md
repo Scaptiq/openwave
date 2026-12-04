@@ -22,6 +22,16 @@ rejection and preservation through reorder/removal before Apply. The captured
 editor screenshot was inspected: both name fields and row controls are visible
 without overlap. Copy/paste across channels remains outstanding.
 
+[Run 47379812553](https://github.com/Scaptiq/openwave/actions/runs/47379812553)
+at `b1e118e` also completed successfully: 16 GTK cases and 21 PCM reports,
+each checking 96,000 frames with 480-frame RMS windows. Its `audio-stats.log`
+was nevertheless empty. The private server did not load the profiler module;
+[PipeWire 1.0.5's pw-top](https://github.com/PipeWire/pipewire/blob/1.0.5/src/tools/pw-top.c)
+exits when no Profiler interface exists. The smoke configuration now loads
+`libpipewire-module-profiler`, requires a live logger with an actual mix-node
+row, and restarts the logger into a separate file after the intentional server
+restart. That diagnostic correction still requires Linux CI acceptance.
+
 This is not a reliability or hardware-completion claim. Run 47376854537 at
 `ec44f32` failed app-EQ PCM with a brief dropout followed by a transient peak;
 its diagnostic logger could not find `stdbuf` in the private PATH. Commit
