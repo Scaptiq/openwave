@@ -25,6 +25,35 @@ impl Controller {
     }
     fn execute(&mut self, id: CommandId, command: AppCommand) -> Result<()> {
         match command {
+            AppCommand::RemoveSound { expected } => {
+                self.store.preferences.require_writable()?;
+                let library = self
+                    .soundboard
+                    .as_ref()
+                    .ok_or_else(|| {
+                        OperationError::unavailable("Soundboard library is unavailable")
+                    })?
+                    .current();
+                let current = library
+                    .sounds
+                    .iter()
+                    .find(|sound| sound.id == expected.id)
+                    .ok_or_else(|| OperationError::unavailable("Sound was already removed"))?;
+                if current != &expected {
+                    return Err(OperationError::new(
+                        ErrorCode::Busy,
+                        "Sound changed; review it before removing",
+                    ));
+                }
+                // Stop admission can reject before metadata changes. If saving
+                // subsequently fails, the entry remains available for retry but
+                // its playback may already have stopped. Never delete its asset.
+                self.stop_one_sound(id, &expected.id)?;
+                self.edit_soundboard_library(|library| {
+                    library.sounds.retain(|sound| sound.id != expected.id);
+                    Ok(())
+                })?;
+            }
             AppCommand::ShuffleSoundCategory { category } => {
                 self.shuffle_sound_category(id, category)?
             }

@@ -315,6 +315,33 @@ mod tests {
             matches!(commands.borrow_mut().remove(0), AppCommand::RemoveSoundCategory { expected } if expected.id == "music" && expected.name == "Music")
         );
         view.window.destroy();
+        let collected = commands.clone();
+        let removal = SoundboardWindow::new(
+            &parent,
+            Rc::new(move |command| collected.borrow_mut().push(command)),
+            view.latest.borrow().clone(),
+        );
+        removal.window.present();
+        let menu = descendants::<gtk::MenuButton>(&removal.window)
+            .into_iter()
+            .find(|button| button.widget_name() == "soundboard-arrange-applause")
+            .unwrap();
+        gtk::prelude::WidgetExt::activate_action(&menu, "sound.remove", None).unwrap();
+        let dialog = removal
+            .window
+            .visible_dialog()
+            .unwrap()
+            .downcast::<adw::AlertDialog>()
+            .unwrap();
+        assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
+        assert!(commands.borrow().is_empty());
+        dialog.emit_by_name::<()>("response", &[&"cancel"]);
+        assert!(commands.borrow().is_empty());
+        dialog.emit_by_name::<()>("response", &[&"remove"]);
+        assert!(
+            matches!(commands.borrow_mut().remove(0), AppCommand::RemoveSound { expected } if expected.id == "applause" && expected.name == "Applause")
+        );
+        removal.window.destroy();
     }
 }
 impl SoundboardWindow {
@@ -901,11 +928,31 @@ impl SoundboardWindow {
                     .icon_name("view-more-symbolic")
                     .menu_model(&menu)
                     .valign(gtk::Align::Center)
-                    .tooltip_text(format!("Arrange {}", sound.name))
+                    .tooltip_text(format!("More actions for {}", sound.name))
                     .build();
                 more.set_widget_name(&format!("soundboard-arrange-{}", sound.id));
+                let remove = gio::SimpleAction::new("remove", None);
+                let (submit, expected, parent) =
+                    (self.submit.clone(), sound.clone(), self.window.downgrade());
+                remove.connect_activate(move |_, _| {
+                    let Some(parent) = parent.upgrade() else { return; };
+                    let dialog = adw::AlertDialog::builder().heading(format!("Remove {}?", expected.name))
+                        .body("This removes the sound from your library and stops its playback. You can import the original file again.").build();
+                    dialog.add_response("cancel", "Cancel");
+                    dialog.add_response("remove", "Remove sound");
+                    dialog.set_default_response(Some("cancel"));
+                    dialog.set_close_response("cancel");
+                    dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+                    let (submit, expected) = (submit.clone(), expected.clone());
+                    dialog.connect_response(None, move |_, response| {
+                        if response == "remove" { submit(AppCommand::RemoveSound { expected: expected.clone() }); }
+                    });
+                    dialog.present(Some(&parent));
+                });
+                actions.add_action(&remove);
+                menu.append(Some("Remove sound…"), Some("sound.remove"));
                 more.update_property(&[gtk::accessible::Property::Label(&format!(
-                    "Arrange {}",
+                    "More actions for {}",
                     sound.name
                 ))]);
                 more.insert_action_group("sound", Some(&actions));

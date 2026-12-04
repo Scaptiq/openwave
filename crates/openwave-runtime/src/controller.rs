@@ -27,6 +27,9 @@ pub enum EditTiming {
 }
 #[derive(Debug, Clone)]
 pub enum AppCommand {
+    RemoveSound {
+        expected: openwave_core::soundboard::library::Sound,
+    },
     ShuffleSoundCategory {
         category: Option<String>,
     },

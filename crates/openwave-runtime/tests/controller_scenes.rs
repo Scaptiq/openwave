@@ -1624,6 +1624,35 @@ fn sound_edit_preserves_library_settings_and_rejects_stale_or_forged_media() {
         std::fs::read(f.root.path().join("soundboard.json")).unwrap(),
         saved
     );
+    let current = f.handle.snapshot().soundboard.known().unwrap().sounds[0].clone();
+    let mut stale = current.clone();
+    stale.name = "Old name".into();
+    let remove = f.submit(AppCommand::RemoveSound { expected: stale });
+    assert!(matches!(f.outcome(remove), CommandOutcome::Rejected(_)));
+    assert_eq!(
+        std::fs::read(f.root.path().join("soundboard.json")).unwrap(),
+        saved
+    );
+    let assets = f.root.path().join("soundboard-assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    let asset = assets.join(&current.asset);
+    std::fs::write(&asset, b"retained managed asset").unwrap();
+    let remove = f.submit(AppCommand::RemoveSound {
+        expected: current.clone(),
+    });
+    assert!(matches!(f.outcome(remove), CommandOutcome::Applied { .. }));
+    let snapshot = f.handle.snapshot();
+    assert!(snapshot.soundboard.known().unwrap().sounds.is_empty());
+    assert_eq!(snapshot.soundboard.known().unwrap().gain, 0.4);
+    assert_eq!(std::fs::read(asset).unwrap(), b"retained managed asset");
+    let persisted =
+        Library::decode(&std::fs::read(f.root.path().join("soundboard.json")).unwrap()).unwrap();
+    assert!(persisted.sounds.is_empty());
+    let removed_again = f.submit(AppCommand::RemoveSound { expected: current });
+    assert!(matches!(
+        f.outcome(removed_again),
+        CommandOutcome::Rejected(_)
+    ));
 }
 
 #[test]

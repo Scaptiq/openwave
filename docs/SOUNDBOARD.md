@@ -348,3 +348,13 @@ the retained 0.5 master gain. It keeps a one-member Uncategorized fixture for a
 deterministic audio assertion; multi-member cycle and cancellation behavior are
 covered separately by core/reservation tests. The new recording uses the same
 peak and continuity checks and awaits Linux CI.
+
+Each sound's More actions menu now offers confirmed removal. The controller
+compares the complete observed entry before admitting a targeted stop, cancelling
+any matching cold load and saving the current library without that entry.
+Unrelated settings and sounds are retained; managed media is not unlinked (asset
+garbage collection remains pending). A save failure can leave playback stopped
+while the entry remains, and is reported as a failed operation. Controller tests
+cover stale removal, retained assets/settings, persistence and repeated removal;
+GTK checks cover the cancellation/default response and exact entry dispatch.
+These new checks await Linux CI.
