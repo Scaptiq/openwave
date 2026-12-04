@@ -232,6 +232,47 @@ mod device {
     }
 
     #[test]
+    fn mk2_dsp_updates_preserve_other_controls_and_skip_unchanged_writes() {
+        for (mask, setting) in [
+            (0x10, DeviceSetting::LowCut as fn(bool) -> DeviceSetting),
+            (0x20, DeviceSetting::Expander),
+            (0x40, DeviceSetting::VoiceTune),
+            (0x80, DeviceSetting::Compressor),
+        ] {
+            let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+            let original = fixture_lock(&memory).blocks.clone();
+            let enabled = original[&4][1] & mask != 0;
+            backend.apply(&[setting(enabled)]).unwrap();
+            assert!(fixture_lock(&memory).writes.is_empty());
+
+            let state = backend.apply(&[setting(!enabled)]).unwrap();
+            let observed = match mask {
+                0x10 => state.low_cut,
+                0x20 => state.expander,
+                0x40 => state.voice_tune,
+                _ => state.compressor,
+            };
+            assert_eq!(observed, Some(!enabled));
+            let mut expected = original.clone();
+            expected.get_mut(&4).unwrap()[1] ^= mask;
+            {
+                let m = fixture_lock(&memory);
+                assert_eq!(m.writes, [4]);
+                assert_eq!(m.blocks, expected);
+            }
+            // A physical gain adjustment between commands must survive restoration
+            // of the DSP bit; the owner must read fresh settings for each edit.
+            fixture_lock(&memory).blocks.get_mut(&4).unwrap()[0] = 45;
+            backend.apply(&[setting(enabled)]).unwrap();
+            let mut restored = original;
+            restored.get_mut(&4).unwrap()[0] = 45;
+            let m = fixture_lock(&memory);
+            assert_eq!(m.writes, [4, 4]);
+            assert_eq!(m.blocks, restored);
+        }
+    }
+
+    #[test]
     fn incomplete_or_invalid_config_cannot_write_and_failed_write_is_not_replayed() {
         for selector in [4, 5, 1] {
             let (mut backend, memory) = fixture();
