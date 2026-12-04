@@ -371,9 +371,11 @@ impl MatrixState {
                 state.extra.insert(key, value);
             }
         }
+        state.smart_switch()?;
         Ok(state)
     }
     pub fn to_value(&self) -> Result<Value> {
+        self.smart_switch()?;
         for selection in self.outputs.values() {
             selection.validate()?;
         }

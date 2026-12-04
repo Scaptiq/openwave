@@ -7,6 +7,20 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Installed Tests run 47409267458 at `ffb8e76` passed. Its retained dynamics
+review screenshot was inspected: a single readable dialog is visible, without
+the previously stacked reviews. This accepts the mapped-frame generation fix;
+it is not evidence for the later EQ dialog or physical device operation.
+
+Smart Switch now has a tested core policy and validated matrix persistence:
+ordered explicit device names, retained disconnected preferences, transfer of
+only the selected output between mixes, manual override, and distinction
+between unknown graph state and a successful empty observation. Legacy matrices
+default to disabled. All local core tests pass. Runtime hotplug reconciliation,
+listening-mix selection and user controls are still unimplemented, so this is
+not yet a usable automatic-output feature. The behavior baseline is
+[Elgato's Wave Link 3.5 description](https://www.elgato.com/us/en/explorer/products/wave/whats-new-in-wave-link-3-5/).
+
 Nix source run 47409882452 at `f2ff701` passed exact-EQ validation/admission
 and all three EQ device transaction/queue regressions: preserved settings and
 verified readback, mixed-batch rejection, and stale/unknown/invalid-input refusal.

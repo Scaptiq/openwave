@@ -1,0 +1,138 @@
+//! Ordered main-output selection; disconnected preferences are retained.
+use crate::{
+    model::{MatrixState, MixId, OperationError, OutputSnapshot, Result},
+    outputs::OutputSelection,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Wire")]
+pub struct SmartSwitch {
+    pub enabled: bool,
+    pub listening_mix: MixId,
+    pub priority: Vec<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Wire {
+    enabled: bool,
+    listening_mix: MixId,
+    priority: Vec<String>,
+}
+impl TryFrom<Wire> for SmartSwitch {
+    type Error = OperationError;
+    fn try_from(wire: Wire) -> Result<Self> {
+        let value = Self {
+            enabled: wire.enabled,
+            listening_mix: wire.listening_mix,
+            priority: wire.priority,
+        };
+        value.validate()?;
+        Ok(value)
+    }
+}
+impl SmartSwitch {
+    /// Missing graph observations preserve the last route. A successful empty
+    /// snapshot, in contrast, means every preferred device is disconnected.
+    pub fn reconcile_observation(
+        &self,
+        matrix: &mut MatrixState,
+        available: Option<&[OutputSnapshot]>,
+    ) -> Result<bool> {
+        self.validate()?;
+        match available {
+            Some(outputs) => self.reconcile(matrix, outputs),
+            None => Ok(false),
+        }
+    }
+    pub fn disabled(listening_mix: MixId) -> Self {
+        Self {
+            enabled: false,
+            listening_mix,
+            priority: Vec::new(),
+        }
+    }
+    pub fn validate(&self) -> Result<()> {
+        if self.enabled && self.priority.is_empty() {
+            return Err(OperationError::invalid(
+                "Choose at least one preferred output before enabling Smart Switch",
+            ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for name in &self.priority {
+            crate::routing::validate_output_choice(name)?;
+            if matches!(name.as_str(), "auto" | "none") || !seen.insert(name) {
+                return Err(OperationError::invalid(
+                    "Smart Switch requires unique explicit output devices",
+                ));
+            }
+        }
+        Ok(())
+    }
+    /// Call only with a successful, current output observation. Unknown graph
+    /// state must not be interpreted as every device being disconnected.
+    pub fn selected<'a>(&'a self, available: &[OutputSnapshot]) -> Result<Option<&'a str>> {
+        self.validate()?;
+        if !self.enabled {
+            return Ok(None);
+        }
+        Ok(self
+            .priority
+            .iter()
+            .find(|name| {
+                available
+                    .iter()
+                    .filter(|output| output.node_name == **name)
+                    .count()
+                    == 1
+            })
+            .map(String::as_str))
+    }
+    /// Only the active device is transferred from another mix; unused fallback
+    /// devices remain available to other mixes until they are actually selected.
+    pub fn reconcile(
+        &self,
+        matrix: &mut MatrixState,
+        available: &[OutputSnapshot],
+    ) -> Result<bool> {
+        let selected = self.selected(available)?;
+        if !self.enabled {
+            return Ok(false);
+        }
+        let mut next = matrix.clone();
+        next.assign_outputs(
+            self.listening_mix.clone(),
+            selected.unwrap_or("none").into(),
+        )?;
+        let changed = next != *matrix;
+        *matrix = next;
+        Ok(changed)
+    }
+    /// A valid manual selection of the listening mix exits automatic mode.
+    pub fn select_manual(
+        &mut self,
+        matrix: &mut MatrixState,
+        selection: OutputSelection,
+    ) -> Result<()> {
+        matrix.assign_outputs(self.listening_mix.clone(), selection)?;
+        self.enabled = false;
+        Ok(())
+    }
+}
+
+impl MatrixState {
+    /// Legacy configurations have automatic switching disabled.
+    pub fn smart_switch(&self) -> Result<SmartSwitch> {
+        match self.extra.get("smart_switch") {
+            Some(value) => Ok(serde_json::from_value(value.clone())?),
+            None => Ok(SmartSwitch::disabled(MixId::new("personal")?)),
+        }
+    }
+
+    pub fn set_smart_switch(&mut self, policy: &SmartSwitch) -> Result<()> {
+        policy.validate()?;
+        let value = serde_json::to_value(policy)?;
+        self.extra.insert("smart_switch".into(), value);
+        Ok(())
+    }
+}
