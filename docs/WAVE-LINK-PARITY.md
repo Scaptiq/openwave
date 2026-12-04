@@ -26,7 +26,7 @@ still required before a completion claim.
 | Independent mixes and routing matrix | Dynamic mixes, source trims, send gain/mute and capture publication exist. | Five concurrent mixes with distinct PCM signals/levels, persisted routing, device removal/reconnect and capture consumers verified. |
 | Multiple playback devices for one mix | Output lists, scenes, independent routes and checkbox selection implemented. Explicit assignments transfer outputs between mixes; routing claims each physical identity once and retires old assignments first. | Pass current Linux/GTK tests and new PCM checks on both outputs, unplug and replug; validate with physical outputs. |
 | Effects on every input | Built-in PipeWire DSP now accepts capture and app sources. Apps are processed from their owned stereo intake bus before mix sends; scenes include both source kinds. | Run current routing/controller/GTK checks and installed PCM test proving a 6 dB app EQ cut and bypass restoration; validate grouped app streams, stereo separation and failure recovery. |
-| Third-party effects | **Missing:** no VST3/AU-compatible plugin host, scanner or plugin-state lifecycle. Built-in LADSPA effects do not satisfy this requirement. | Linux-compatible plugin scan/isolation, ordered chains, editor/parameters, bypass, state persistence and audio validation; explicitly document cross-platform plugin format limits. |
+| Third-party effects | Offline native VST3 worker implemented with class-bound state and parameter overrides; a real gain-plugin test passes locally on Windows. **Missing:** live mixer integration, scanner, UI and scene lifecycle. Built-in LADSPA effects do not satisfy this requirement. | Linux-compatible plugin scan/isolation, ordered chains, editor/parameters, bypass, state persistence and audio validation; explicitly document cross-platform plugin format limits. |
 | MK.2 base controls | VID/PID and vendor interface supported. Settings-block transport and four DSP switch bits were read back/restored on firmware 1.0.15 under Windows. | Linux reads/writes, gain/mute/phantom/headphones/crossfade, physical controls and reconnect verified on the actual device. Verify headphone-mode semantics against Wave Link. |
 | MK.2 onboard DSP and Clipguard | Low cut, expander, Voice Tune strength, compressor parameters, four-band EQ and Clipguard controls implemented with firmware/layout guards. | Current Linux/GTK tests pass; controlled hardware readback and acoustic comparisons for each effect, bypass, band type and parameter range. |
 | Auto Gain | Host PCM calibration can propose gain and source DSP with explicit acceptance. | Verify MK.2 raw measurement tap, gain mapping and the resulting hardware DSP proposal against the intended Auto Gain workflow. Current software proposal is not full Wave FX initialization. |
@@ -57,12 +57,14 @@ the initial target; Windows VST3 DLLs and macOS Audio Units require different
 platform support and must not be advertised as loadable on Linux.
 
 [`vst3-host` 0.11.2](https://docs.rs/vst3-host/0.11.2/vst3_host/)
-is a candidate, not an adopted dependency. Its documented default audio path
+is now pinned in the separate `openwave-plugin-host` offline worker. Its documented default audio path
 is not yet real-time tuned, and its process-isolation helpers must be explicitly
 packaged and located by the consuming application. Before integration, verify
 Linux module discovery and editor support, callback allocation/blocking behavior,
 bus negotiation, plugin state restoration, latency reporting and helper failure
-recovery against an actual test plugin. A successful scan is not audio-hosting
+recovery against actual test plugins. The first worker test verifies native
+VST3 gain processing on Windows; the same test is wired into Linux CI. It does
+not yet prove live audio or opaque state recall. A successful scan is not audio-hosting
 acceptance. Keep plugin loading outside the GTK/controller process and publish
 the processed source to the existing shared input path so all mix sends receive
 the same chain result. Missing or crashed active plugins must produce a visible

@@ -41,7 +41,7 @@ jobs:
       - name: Install native build and isolated smoke tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libadwaita-1-dev libusb-1.0-0-dev \
+          sudo apt-get install -y build-essential pkg-config libgtk-4-dev libadwaita-1-dev libusb-1.0-0-dev libxcb1-dev \
             adwaita-icon-theme pipewire pipewire-bin pipewire-pulse wireplumber alsa-utils pulseaudio-utils \
             swh-plugins bubblewrap apparmor at-spi2-core xvfb xauth dbus-x11 xdotool imagemagick jq rpm desktop-file-utils appstream
       - name: Allow Bubblewrap to create the private test namespaces
@@ -67,6 +67,14 @@ jobs:
         run: rustup toolchain install 1.98.1 --profile minimal --component rustfmt --component clippy
       - name: Exercise native behavior
         run: cargo test --locked --workspace
+      - name: Exercise real native VST3 effect worker
+        run: |
+          # Build the gain example from the checksum-verified, locked vst3 crate.
+          # No arbitrary installed plugin and no audio hardware are involved.
+          vst3_manifest=$(cargo metadata --locked --format-version 1 | jq -er '.packages[] | select(.name == "vst3" and .version == "0.3.0") | .manifest_path')
+          cargo build --offline --manifest-path "$vst3_manifest" --example gain --target-dir "$RUNNER_TEMP/vst3-gain"
+          OPENWAVE_TEST_VST3="$RUNNER_TEMP/vst3-gain/debug/examples/libgain.so" \
+            cargo test --locked -p openwave-plugin-host --test worker -- --ignored
       - name: Verify missing-file RPM ownership against a private database
         run: cargo test --locked -p openwave-runtime --lib installation::package_query_tests::real_rpm_database_preserves_missing_file_ownership -- --ignored --exact
       - name: Build actual installed application and smoke drivers
