@@ -66,7 +66,7 @@ Keep a voice application's return audio out of the mix selected as its microphon
 On a supported mutable distribution, review the installer before running it. Run as your login user, with `curl`, `git`, and `make` available:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/rikkichy/openwave/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Scaptiq/openwave/main/install.sh | sh
 ```
 
 The installer supports **Arch, Debian/Ubuntu, Fedora, openSUSE, or Void** when the required library versions are available. It installs native dependencies and Rust **1.98.1**, then builds and stages the application as your login user. Only dependency installation and system-file copying request administrator authorization through sudo, doas or pkexec. The default prefix is `/usr/local`; final privileged copying uses a validated root-owned bootstrap, never an elevated Cargo build. **Do not run the installer or GUI as root, or use `sudo make install`.**
@@ -74,7 +74,7 @@ The installer supports **Arch, Debian/Ubuntu, Fedora, openSUSE, or Void** when t
 ### Install from a checkout
 
 ```bash
-git clone https://github.com/rikkichy/openwave.git
+git clone https://github.com/Scaptiq/openwave.git
 cd openwave
 ./install.sh
 ```
@@ -118,12 +118,12 @@ cargo build --locked --workspace --bins
 ### Nix
 
 ```bash
-nix run github:rikkichy/openwave
+nix run github:Scaptiq/openwave
 ```
 
 The flake exports `packages.x86_64-linux.openwave` and its default package. On NixOS, add the package to `services.udev.packages` for declarative USB permissions, as well as installing it for your user. Launchers carry runtime tool paths and the LADSPA search path. Building a package does not establish physical acceptance for every enabled device profile.
 
-To use the pinned prebuilt release instead of compiling Rust:
+The pinned prebuilt release below is the upstream binary and does **not** contain this fork's MK.2 changes. Use the source package above for this fork. To run the upstream release:
 
 ```bash
 nix run github:rikkichy/openwave#openwave-bin

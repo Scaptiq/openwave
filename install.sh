@@ -3,7 +3,7 @@
 # Run as the login user. PREFIX defaults to /usr/local; ~/.local is supported.
 set -eu
 
-REPO=https://github.com/rikkichy/openwave.git
+REPO=https://github.com/Scaptiq/openwave.git
 PREFIX=${PREFIX:-/usr/local}
 RUST_VERSION=1.98.1
 msg() { printf ':: %s\n' "$*"; }
