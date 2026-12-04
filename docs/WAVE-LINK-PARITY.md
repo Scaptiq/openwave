@@ -286,6 +286,16 @@ that report. The corrected ownership path still awaits live acceptance.
 
 ## Local read-only hardware check
 
+Run 47374316943 at `008f0f5` passed simultaneous intake/mix/publication RMS
+checks, app EQ and bypass, integrated VST3 and bypass, and master attenuation.
+All 16 GTK tests also passed. It then failed the visible output checkbox step:
+the fallback used AT-SPI SCREEN coordinates, which GTK 4.14 implements as
+zero regardless of the widget's position. The smoke driver now navigates with
+Tab until the target reports FOCUSED, then presses Space and requires CHECKED
+to change before returning. This fix still needs a Linux run. The previously
+observed intermittent PCM loss is not disproven by one passing recording.
+`pw-top` output is now line-buffered so early diagnostic shutdown retains data.
+
 Linux run 47371915823 at `596df0c` passed both standalone VST3 recordings,
 including the strict 10 ms RMS continuity checks, after removing the locked
 single-buffer negotiation alternative. All 16 isolated GTK tests passed,

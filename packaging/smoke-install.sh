@@ -458,7 +458,7 @@ assert_state '.sources[] | select(.id == "music") | .level == 0.5'
 /smoke-control assert-routes
 # Simultaneous taps distinguish source starvation, mix-send loss and the final
 # virtual-source bridge. Every tap retains the same strict continuity checks.
-start audio_stats_pid audio-stats.log timeout 15 pw-top --batch-mode --iterations=12
+start audio_stats_pid audio-stats.log timeout 15 stdbuf -oL pw-top --batch-mode --iterations=12
 start intake_probe_pid intake-probe.log /smoke-control record openwave_src_music /work/evidence/source-intake.f32 0.25
 start mix_probe_pid mix-probe.log /smoke-control record openwave_personal_mix /work/evidence/source-mix.f32 0.002
 baseline_status=0

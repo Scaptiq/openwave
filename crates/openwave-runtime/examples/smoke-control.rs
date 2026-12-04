@@ -911,42 +911,47 @@ fn ui(operation: &str, name: &str, value: Option<&str>) -> Result {
             // GTK can expose CheckButton through Action with zero actions.
             // Focus the actual control and use its standard keyboard gesture.
             if matches!(role, Some("check box" | "checkbox")) {
-                let focused = call(
-                    &bus,
-                    &destination,
-                    &path,
-                    "org.a11y.atspi.Component",
-                    "GrabFocus",
-                    None,
-                )
-                .ok()
-                .and_then(|reply| reply.get::<(bool,)>())
-                .is_some_and(|(focused,)| focused);
-                if focused {
-                    command("xdotool", &["key", "--clearmodifiers", "space"])?;
-                } else {
-                    // GTK 4.14 may implement neither Action nor GrabFocus for
-                    // CheckButton. This test runs on Xvfb: use the matched
-                    // accessible's screen bounds, never hard-coded coordinates.
+                let state = || -> Result<u32> {
                     let reply = call(
                         &bus,
                         &destination,
                         &path,
-                        "org.a11y.atspi.Component",
-                        "GetExtents",
-                        Some(&(0_u32,).to_variant()),
+                        "org.a11y.atspi.Accessible",
+                        "GetState",
+                        None,
                     )?;
-                    let (x, y, width, height) = reply
-                        .child_value(0)
-                        .get::<(i32, i32, i32, i32)>()
-                        .ok_or("Invalid checkbox screen extents")?;
-                    if x < 0 || y < 0 || width <= 0 || height <= 0 {
-                        return Err(format!("Checkbox {name:?} has no usable screen bounds").into());
+                    let (words,) = reply
+                        .get::<(Vec<u32>,)>()
+                        .ok_or("Invalid accessible state set")?;
+                    words
+                        .first()
+                        .copied()
+                        .ok_or_else(|| "Empty accessible state set".into())
+                };
+                const CHECKED: u32 = 1 << 4;
+                const FOCUSED: u32 = 1 << 12;
+                let before = state()? & CHECKED;
+                // GTK 4.14 has no GrabFocus implementation and returns (0, 0)
+                // for SCREEN coordinates. Navigate the real popover with Tab,
+                // checking the target's focus rather than guessing coordinates.
+                for _ in 0..64 {
+                    if state()? & FOCUSED != 0 {
+                        break;
                     }
-                    let x = (i64::from(x) + i64::from(width) / 2).to_string();
-                    let y = (i64::from(y) + i64::from(height) / 2).to_string();
-                    command("xdotool", &["mousemove", "--sync", &x, &y, "click", "1"])?;
+                    command("xdotool", &["key", "--clearmodifiers", "Tab"])?;
+                    thread::sleep(Duration::from_millis(50));
                 }
+                if state()? & FOCUSED == 0 {
+                    return Err(format!("Checkbox {name:?} did not receive keyboard focus").into());
+                }
+                command("xdotool", &["key", "--clearmodifiers", "space"])?;
+                wait_for("checkbox state change", || {
+                    if state()? & CHECKED != before {
+                        Ok(())
+                    } else {
+                        Err(format!("Checkbox {name:?} did not toggle").into())
+                    }
+                })?;
                 return Ok(());
             }
             // Popover surfaces need not expose global screen coordinates.
