@@ -274,7 +274,9 @@ impl Controller {
                 if self.graph_revision == Some(self.routing_revision) {
                     policy.reconcile_observation(&mut matrix, Some(&self.view.outputs))?;
                 }
-                self.commit_matrix(matrix)?;
+                if &matrix != self.store.matrix.value() {
+                    self.commit_matrix(matrix)?;
+                }
             }
             AppCommand::EditSmartSwitch { edit } => {
                 let mut policy = self.store.matrix.value().smart_switch()?;

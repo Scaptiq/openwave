@@ -7,6 +7,12 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Smart Switch now commits only if the resulting policy or routing matrix changes.
+Duplicate adds and stale drops onto a removed preference therefore do not issue
+a new routing revision. The controller regression checks unchanged persisted
+bytes and no backend Routing command after those actions; Linux execution of
+this added assertion is pending.
+
 Nix source run 47414810313 at `236436e` passed the connected-removal/reconnect,
 shared-owner marker, unknown-graph removal and corrupt-preference refusal
 regressions. Run 47414992470 at `8aeb0c9` also passed the extended removal case

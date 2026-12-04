@@ -1322,6 +1322,29 @@ fn smart_switch_hotplug_uses_current_graph_and_manual_scene_recall_stops_it() {
         f.read("mixes.json")["smart_switch"]["priority"],
         json!(["headset", "speakers", "dac", "spdif"])
     );
+    // Duplicate UI actions and stale drags must not resubmit audio routing.
+    let before = std::fs::read(f.root.path().join("mixes.json")).unwrap();
+    for _ in f.outgoing.try_iter() {}
+    for edit in [
+        openwave_core::smart_switch::SmartSwitchEdit::Add("dac".into()),
+        openwave_core::smart_switch::SmartSwitchEdit::Place {
+            device: "headset".into(),
+            target: "already-removed".into(),
+            after: true,
+        },
+    ] {
+        let command = f.submit(AppCommand::EditSmartSwitch { edit });
+        assert!(matches!(f.outcome(command), CommandOutcome::Applied { .. }));
+    }
+    assert!(
+        !f.outgoing
+            .try_iter()
+            .any(|command| matches!(command, BackendCommand::Routing { .. }))
+    );
+    assert_eq!(
+        std::fs::read(f.root.path().join("mixes.json")).unwrap(),
+        before
+    );
     let command = f.submit(AppCommand::RemoveMix { mix: personal });
     assert!(matches!(f.outcome(command), CommandOutcome::Applied { .. }));
     assert_ne!(
