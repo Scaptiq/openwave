@@ -477,6 +477,77 @@ impl VendorDevice {
         Ok(observed.state())
     }
 
+    /// Apply an explicitly reviewed onboard dynamics proposal under this owner.
+    /// Reject changes to measured input or reviewed dynamics; preserve all other
+    /// fresh device settings. Uncertain writes are neither retried nor reversed.
+    pub fn apply_calibration_dynamics(
+        &mut self,
+        reference: &DeviceState,
+        parameters: &openwave_core::hardware_dsp::Dynamics,
+    ) -> Result<DeviceState> {
+        use openwave_core::hardware_dsp::DspParameter;
+        if reference.muted
+            || reference.gain_raw > 80
+            || reference.hardware_dynamics.is_none()
+            || reference.expander.is_none()
+            || reference.compressor.is_none()
+            || parameters.len() != DspParameter::ALL.len()
+        {
+            return Err(OperationError::invalid(
+                "Calibration requires a complete MK.2 dynamics proposal and input reference",
+            ));
+        }
+        for parameter in DspParameter::ALL {
+            let value = parameters.get(&parameter).ok_or_else(|| {
+                OperationError::invalid("Incomplete calibration dynamics proposal")
+            })?;
+            if parameter.normalize(*value)? != *value {
+                return Err(OperationError::invalid(
+                    "Calibration dynamics must use exact supported values",
+                ));
+            }
+        }
+        if self.unit.profile != ProfileId::WaveXlrMk2
+            || !openwave_core::hardware_status::supported(
+                self.unit.profile,
+                &self.read_info()?.firmware,
+            )
+        {
+            return Err(OperationError::new(
+                ErrorCode::Unsupported,
+                "Calibration dynamics requires supported Wave XLR MK.2 firmware",
+            ));
+        }
+        let before = self.read_config()?;
+        let state = before.state();
+        if InputReference::from_state(&state) != InputReference::from_state(reference)
+            || state.hardware_dynamics != reference.hardware_dynamics
+            || state.expander != reference.expander
+            || state.compressor != reference.compressor
+        {
+            return Err(OperationError::invalid(
+                "Microphone input or dynamics changed since review; repeat calibration",
+            ));
+        }
+        let mut desired = before.clone();
+        for (&parameter, &value) in parameters {
+            desired.apply(DeviceSetting::HardwareDsp(parameter, value))?;
+        }
+        desired.apply(DeviceSetting::Expander(true))?;
+        desired.apply(DeviceSetting::Compressor(true))?;
+        if desired.as_bytes() == before.as_bytes() {
+            return Ok(state);
+        }
+        self.write_changes(&before, &desired)?;
+        let observed = self.read_config()?;
+        if observed.as_bytes() != desired.as_bytes() {
+            return Err(OperationError::unavailable(
+                "Calibration dynamics readback differs from the accepted settings",
+            ));
+        }
+        Ok(observed.state())
+    }
+
     /// Exact-length LED observation, restricted to the measured model/firmware.
     pub fn read_led(&mut self) -> Result<openwave_core::hardware_led::LedBlock> {
         use openwave_core::{hardware_led, hardware_status};

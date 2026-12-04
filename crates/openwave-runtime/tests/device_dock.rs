@@ -11,6 +11,135 @@ mod device {
         }
     }
 
+    fn dynamics_fixture() -> (SyncedDevice, Arc<Mutex<DockMemory>>, DeviceState) {
+        use openwave_core::hardware_dsp::DspParameter;
+        let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+        backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+        let mut bytes = [0xa5; 38];
+        bytes[0] = 30;
+        bytes[1] = 2; // Unmuted, phantom on, dynamics disabled.
+        for parameter in DspParameter::ALL {
+            parameter.write(&mut bytes, parameter.bounds().0).unwrap();
+        }
+        fixture_lock(&memory).blocks.insert(4, bytes.to_vec());
+        let reference = backend.vendor.read_config().unwrap().state();
+        fixture_lock(&memory).reads.clear();
+        (backend, memory, reference)
+    }
+
+    #[test]
+    fn calibration_dynamics_preserves_fresh_unrelated_controls_and_verifies_write() {
+        let proposal =
+            openwave_core::calibration::propose_mk2_dynamics(&[-65.0; 180], &[-20.0; 300]).unwrap();
+        for failure in 0..4 {
+            let (mut backend, memory, reference) = dynamics_fixture();
+            {
+                let mut m = fixture_lock(&memory);
+                m.blocks.get_mut(&4).unwrap()[2] ^= 0x40;
+                m.blocks.get_mut(&5).unwrap()[0] = 70;
+                m.blocks.get_mut(&1).unwrap()[0] = 123;
+                m.fail_write = (failure == 1).then_some(4);
+                m.short_write = failure == 2;
+                m.ignore_write = failure == 3;
+            }
+            let original = fixture_lock(&memory).blocks.clone();
+            let result = backend
+                .vendor
+                .apply_calibration_dynamics(&reference, &proposal.parameters);
+            assert_eq!(result.is_ok(), failure == 0);
+            {
+                let m = fixture_lock(&memory);
+                assert_eq!(m.writes, [4], "no retry or rollback after uncertain writes");
+                for (&block, bytes) in &original {
+                    if block == 4 {
+                        for index in [0, 2, 10, 18, 19, 20, 37] {
+                            assert_eq!(m.blocks[&4][index], bytes[index]);
+                        }
+                        assert_eq!(m.blocks[&4][1] & !0xa0, bytes[1] & !0xa0);
+                    } else {
+                        assert_eq!(&m.blocks[&block], bytes);
+                    }
+                }
+            }
+            if let Ok(state) = result {
+                assert_eq!(state.hardware_dynamics.as_ref(), Some(&proposal.parameters));
+                assert_eq!(state.expander, Some(true));
+                assert_eq!(state.compressor, Some(true));
+                backend
+                    .vendor
+                    .apply_calibration_dynamics(&state, &proposal.parameters)
+                    .unwrap();
+                assert_eq!(
+                    fixture_lock(&memory).writes,
+                    [4],
+                    "unchanged proposal must not write"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn calibration_dynamics_refuses_stale_input_dynamics_and_incomplete_candidates() {
+        use openwave_core::hardware_dsp::DspParameter;
+        let proposal =
+            openwave_core::calibration::propose_mk2_dynamics(&[-65.0; 180], &[-20.0; 300]).unwrap();
+        for failure in 0..12 {
+            let (mut backend, memory, reference) = dynamics_fixture();
+            let mut parameters = proposal.parameters.clone();
+            {
+                let mut m = fixture_lock(&memory);
+                let bytes = m.blocks.get_mut(&4).unwrap();
+                match failure {
+                    0 => bytes[0] += 1,
+                    1 => bytes[1] ^= 1,
+                    2 => bytes[1] ^= 2,
+                    3 => bytes[1] ^= 0x20,
+                    4 => bytes[1] ^= 0x80,
+                    5 => bytes[3] = (-50_i8) as u8,
+                    6 => {
+                        parameters.remove(&DspParameter::CompressorMakeup);
+                    }
+                    7 => {
+                        parameters.insert(DspParameter::ExpanderRatio, 1.01);
+                    }
+                    8 => {
+                        parameters.insert(DspParameter::CompressorAttack, f64::NAN);
+                    }
+                    9 => {
+                        parameters.insert(DspParameter::CompressorMakeup, 21.0);
+                    }
+                    10 => {
+                        m.short = Some(4);
+                    }
+                    _ => {
+                        backend.vendor.usb_info.as_mut().unwrap().firmware = "2.0.0".into();
+                    }
+                }
+            }
+            assert!(
+                backend
+                    .vendor
+                    .apply_calibration_dynamics(&reference, &parameters)
+                    .is_err()
+            );
+            let m = fixture_lock(&memory);
+            assert!(m.writes.is_empty());
+            if (6..=9).contains(&failure) || failure == 11 {
+                assert!(m.reads.is_empty());
+            }
+        }
+        let (mut backend, memory, reference) = dynamics_fixture();
+        backend.vendor.unit.profile = ProfileId::XlrDockMk2;
+        assert!(
+            backend
+                .vendor
+                .apply_calibration_dynamics(&reference, &proposal.parameters)
+                .is_err()
+        );
+        assert!(fixture_lock(&memory).reads.is_empty());
+        assert!(fixture_lock(&memory).writes.is_empty());
+    }
+
     #[test]
     fn calibration_gain_backend_refuses_mixed_batches_and_uses_verified_path() {
         let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);

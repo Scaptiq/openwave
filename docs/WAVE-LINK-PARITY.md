@@ -7,6 +7,17 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+The device owner now has a guarded onboard-dynamics application primitive.
+It requires all ten exactly representable parameters, supported MK.2 firmware,
+and unchanged measured input plus reviewed dynamics/enable flags. It enables
+expander and compressor in one settings-block write, preserving fresh unrelated
+controls, and requires complete readback equality. No-op application skips the
+write; uncertain acknowledgements/readback are not retried or rolled back.
+Fault tests cover stale input/dynamics, invalid candidates, unsupported firmware,
+short reads, failed/short/ignored writes and preservation of other settings.
+Linux acceptance is pending. This primitive is not yet connected to the command
+queue or confirmation UI and has not been exercised on physical hardware.
+
 The core now derives an onboard MK.2 dynamics candidate from raw measurements
 at unchanged input gain. Expander threshold is noise +8 dB, capped six dB below
 quiet speech and rounded downward; measurements outside the hardware's lower
