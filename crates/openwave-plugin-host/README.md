@@ -1,8 +1,10 @@
 # VST3 worker
 
 This separate executable loads native VST3 modules with `vst3-host` 0.11.2.
-It currently processes **offline** interleaved little-endian float32 PCM. It is
-not connected to the mixer or installed as a user-facing effect host yet.
+The verified transport processes **offline** interleaved little-endian float32 PCM.
+A first Linux `openwave-plugin-live` PipeWire worker is implemented but awaits
+Linux build and real live-PCM acceptance. Neither is connected to the mixer or
+installed as a user-facing effect host yet.
 Third-party code executes only in the worker process. The future supervisor
 must enforce deadlines and reap crashed/hung workers; this binary alone is
 neither a sandbox nor a timeout mechanism.
@@ -78,3 +80,30 @@ Windows test.
 Remaining integration: discovery with deadlines, ordered per-source chains,
 live PipeWire transport, bypass and crash recovery, parameter/editor UI,
 scene persistence, latency handling, installation and end-to-end live audio.
+
+## Live worker under development
+
+On Linux, build dependencies now include `libpipewire-0.3-dev`. The C shim uses
+the PipeWire filter API and maps mono DSP ports to a preallocated Rust buffer.
+The plugin is loaded and configured with the same `EffectRequest` as offline
+rendering. The worker publishes explicitly linked `input_FL`/`input_FR` and
+`output_FL`/`output_FR` ports (or `MONO`), with the requested node name and owner.
+
+```sh
+target/debug/openwave-plugin-live --request request.json \
+  --node openwave_plugin_example --owner example-session
+```
+
+Set `block_size` to the maximum supported PipeWire quantum, at most 4096.
+Callbacks use the actual frame count. A different graph sample rate or a
+quantum exceeding capacity fails closed; no implicit resampling occurs. The
+initial plugin latency is advertised through `ProcessLatency`. Dynamic plugin
+latency/bus changes are not handled yet. SIGINT/SIGTERM stop the loop; processing
+errors and nonfinite samples silence the current output and terminate with an
+error. Rust panics do not unwind into C. Plugin aborts still terminate the worker.
+
+Callbacks currently run on the worker main loop, not with `RT_PROCESS`, because
+the selected host library's processing path is not a hard-real-time guarantee.
+Live audio reliability, graph disconnects, state capture at runtime, supervision
+from the mixer and performance under load all still require implementation or
+verification. Windows tests cover the shared engine, not this Linux transport.

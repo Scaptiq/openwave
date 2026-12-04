@@ -1116,7 +1116,9 @@ dependencies = [
 name = "openwave-plugin-host"
 version = "1.2.0"
 dependencies = [
+ "cc",
  "clap",
+ "pkg-config",
  "serde",
  "serde_json",
  "tempfile",

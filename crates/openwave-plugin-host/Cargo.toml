@@ -13,3 +13,7 @@ serde_json.workspace = true
 clap.workspace = true
 tempfile.workspace = true
 vst3-host = { version = "=0.11.2", default-features = false }
+
+[build-dependencies]
+cc = "=1.4.5"
+pkg-config = "=0.3.34"

@@ -1,20 +1,19 @@
 //! Standalone VST3 worker. Never load third-party code in the controller/GTK process.
 //! This first transport is offline PCM; live PipeWire integration is separate.
 use clap::Parser;
-use serde::{Deserialize, Serialize};
+use openwave_plugin_host::effect::EffectRequest;
+use serde::Serialize;
 use std::{
-    collections::BTreeMap,
     fs::File,
     io::{Read, Write},
     path::{Path, PathBuf},
 };
 use vst3_host::{
-    AudioBuffers, Vst3Host,
+    AudioBuffers,
     plugin::{PluginInfo, PluginPreset},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-const MAX_REQUEST: u64 = 32 * 1024 * 1024;
 
 #[derive(Parser)]
 #[command(about = "Render a native VST3 effect in a separate worker process")]
@@ -31,49 +30,6 @@ struct Args {
     /// New JSON result containing plugin identity, latency, frame count and state.
     #[arg(long)]
     report: PathBuf,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Request {
-    module: PathBuf,
-    class_id: String,
-    sample_rate: u32,
-    channels: usize,
-    block_size: usize,
-    #[serde(default)]
-    parameters: BTreeMap<u32, f64>,
-    state: Option<PluginPreset>,
-}
-
-impl Request {
-    fn validate(&self) -> Result<()> {
-        if !self.module.is_absolute() {
-            return Err("plugin module path must be absolute".into());
-        }
-        if self.class_id.len() != 32 || !self.class_id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("class_id must contain 32 hexadecimal characters".into());
-        }
-        if !(8000..=192000).contains(&self.sample_rate)
-            || !(1..=2).contains(&self.channels)
-            || !(16..=4096).contains(&self.block_size)
-        {
-            return Err("unsupported audio format or block size".into());
-        }
-        if self
-            .parameters
-            .values()
-            .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
-        {
-            return Err("plugin parameters must be finite normalized values in 0..=1".into());
-        }
-        if let Some(state) = &self.state
-            && !state.uid.eq_ignore_ascii_case(&self.class_id)
-        {
-            return Err("saved state belongs to another plugin class".into());
-        }
-        Ok(())
-    }
 }
 
 #[derive(Serialize)]
@@ -158,50 +114,14 @@ fn sibling_temp(path: &Path) -> Result<tempfile::NamedTempFile> {
 }
 
 fn run(args: Args) -> Result<()> {
-    let mut request_bytes = Vec::new();
-    File::open(&args.request)?
-        .take(MAX_REQUEST + 1)
-        .read_to_end(&mut request_bytes)?;
-    if request_bytes.len() as u64 > MAX_REQUEST {
-        return Err("plugin request too large".into());
-    }
-    let request: Request = serde_json::from_slice(&request_bytes)?;
-    request.validate()?;
+    let request = EffectRequest::read(&args.request)?;
     if args.output == args.report || args.output.exists() || args.report.exists() {
         return Err("output and report must be distinct new files".into());
     }
     let mut input = File::open(&args.input)?;
     let mut output = sibling_temp(&args.output)?;
     let mut report_file = sibling_temp(&args.report)?;
-    let mut host = Vst3Host::builder()
-        .sample_rate(request.sample_rate as f64)
-        .block_size(request.block_size)
-        .input_channels(request.channels)
-        .output_channels(request.channels)
-        .build()?;
-    let mut plugin = host.load_plugin_class(&request.module, &request.class_id)?;
-    if let Some(state) = &request.state {
-        plugin.load_state(&state.state)?;
-    }
-    let layout = plugin.audio_bus_layout()?;
-    if layout.inputs.len() != 1
-        || layout.outputs.len() != 1
-        || layout.inputs[0].channel_count != request.channels
-        || layout.outputs[0].channel_count != request.channels
-        || !layout.inputs[0].active
-        || !layout.outputs[0].active
-    {
-        return Err(
-            "worker requires one active input/output bus matching the requested channels".into(),
-        );
-    }
-    let parameters = plugin.get_parameters()?;
-    for (id, value) in &request.parameters {
-        if !parameters.iter().any(|parameter| parameter.id == *id) {
-            return Err(format!("unknown plugin parameter {id}").into());
-        }
-        plugin.set_parameter(*id, *value)?;
-    }
+    let (_host, mut plugin) = request.load()?;
     let mut buffers = AudioBuffers::new(
         request.channels,
         request.channels,

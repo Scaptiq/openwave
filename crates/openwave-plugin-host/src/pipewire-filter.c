@@ -1,0 +1,116 @@
+/* Minimal PipeWire ABI boundary. All plugin processing stays in Rust.
+ * No RT_PROCESS flag: callbacks and plugin lifetime share the worker main loop.
+ * This is a separate process, not a hard-real-time performance guarantee. */
+#include <pipewire/pipewire.h>
+#include <pipewire/filter.h>
+#include <spa/param/latency-utils.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef int (*process_fn)(void *, unsigned, const float *const *, float *const *);
+struct worker {
+    struct pw_main_loop *loop;
+    struct pw_filter *filter;
+    void *inputs[2], *outputs[2], *userdata;
+    unsigned channels, rate, capacity;
+    int status;
+    process_fn process;
+};
+
+static void quit(void *opaque, int signal_number) {
+    (void)signal_number;
+    struct worker *worker = opaque;
+    pw_main_loop_quit(worker->loop);
+}
+
+static void state_changed(void *opaque, enum pw_filter_state old,
+        enum pw_filter_state state, const char *error) {
+    (void)old; (void)error;
+    struct worker *worker = opaque;
+    if (state == PW_FILTER_STATE_ERROR) {
+        worker->status = 4;
+        pw_main_loop_quit(worker->loop);
+    }
+}
+
+static void process(void *opaque, struct spa_io_position *position) {
+    struct worker *worker = opaque;
+    if (!position) return;
+    unsigned frames = position->clock.duration;
+    const float *input[2] = {NULL, NULL};
+    float *output[2] = {NULL, NULL};
+    for (unsigned channel = 0; channel < worker->channels; channel++) {
+        input[channel] = pw_filter_get_dsp_buffer(worker->inputs[channel], frames);
+        output[channel] = pw_filter_get_dsp_buffer(worker->outputs[channel], frames);
+        if (output[channel]) memset(output[channel], 0, frames * sizeof(float));
+    }
+    if (frames > worker->capacity || position->clock.rate.num != 1 ||
+            position->clock.rate.denom != worker->rate) {
+        worker->status = 3;
+        pw_main_loop_quit(worker->loop);
+        return;
+    }
+    if (!frames) return;
+    for (unsigned channel = 0; channel < worker->channels; channel++)
+        if (!output[channel]) return;
+    if (worker->process(worker->userdata, frames, input, output) != 0) {
+        for (unsigned channel = 0; channel < worker->channels; channel++)
+            memset(output[channel], 0, frames * sizeof(float));
+        worker->status = 2;
+        pw_main_loop_quit(worker->loop);
+    }
+}
+
+static const struct pw_filter_events events = {
+    PW_VERSION_FILTER_EVENTS, .state_changed = state_changed, .process = process
+};
+
+int openwave_plugin_filter(const char *name, const char *owner, unsigned channels,
+        unsigned rate, unsigned capacity, unsigned latency,
+        process_fn callback, void *userdata) {
+    if (!name || !owner || !callback || channels < 1 || channels > 2 || !capacity) return 1;
+    struct worker worker = {.channels = channels, .rate = rate, .capacity = capacity,
+        .process = callback, .userdata = userdata, .status = 1};
+    pw_init(NULL, NULL);
+    worker.loop = pw_main_loop_new(NULL);
+    if (!worker.loop) { pw_deinit(); return 1; }
+    char node_rate[32];
+    snprintf(node_rate, sizeof(node_rate), "1/%u", rate);
+    worker.filter = pw_filter_new_simple(pw_main_loop_get_loop(worker.loop), name,
+        pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Filter",
+            PW_KEY_MEDIA_ROLE, "DSP", PW_KEY_NODE_NAME, name,
+            "node.description", "OpenWave VST3", "node.autoconnect", "false",
+            "node.virtual", "true", "node.rate", node_rate,
+            "openwave.owner", owner, NULL), &events, &worker);
+    if (!worker.filter) goto done;
+    const char *positions[2] = {channels == 1 ? "MONO" : "FL", "FR"};
+    for (unsigned channel = 0; channel < channels; channel++) {
+        char input[32], output[32];
+        snprintf(input, sizeof(input), "input_%s", positions[channel]);
+        snprintf(output, sizeof(output), "output_%s", positions[channel]);
+        worker.inputs[channel] = pw_filter_add_port(worker.filter, PW_DIRECTION_INPUT,
+            PW_FILTER_PORT_FLAG_MAP_BUFFERS, sizeof(unsigned),
+            pw_properties_new(PW_KEY_FORMAT_DSP, "32 bit float mono audio",
+                PW_KEY_PORT_NAME, input, "audio.channel", positions[channel], NULL), NULL, 0);
+        worker.outputs[channel] = pw_filter_add_port(worker.filter, PW_DIRECTION_OUTPUT,
+            PW_FILTER_PORT_FLAG_MAP_BUFFERS, sizeof(unsigned),
+            pw_properties_new(PW_KEY_FORMAT_DSP, "32 bit float mono audio",
+                PW_KEY_PORT_NAME, output, "audio.channel", positions[channel], NULL), NULL, 0);
+        if (!worker.inputs[channel] || !worker.outputs[channel]) goto done;
+    }
+    if (!pw_loop_add_signal(pw_main_loop_get_loop(worker.loop), SIGINT, quit, &worker) ||
+        !pw_loop_add_signal(pw_main_loop_get_loop(worker.loop), SIGTERM, quit, &worker)) goto done;
+    uint8_t bytes[1024];
+    struct spa_pod_builder builder = SPA_POD_BUILDER_INIT(bytes, sizeof(bytes));
+    const struct spa_pod *params[1] = {spa_process_latency_build(&builder,
+        SPA_PARAM_ProcessLatency, &SPA_PROCESS_LATENCY_INFO_INIT(.rate = latency))};
+    if (pw_filter_connect(worker.filter, 0, params, 1) < 0) goto done;
+    worker.status = 0;
+    pw_main_loop_run(worker.loop);
+done:
+    if (worker.filter) pw_filter_destroy(worker.filter);
+    pw_main_loop_destroy(worker.loop);
+    pw_deinit();
+    return worker.status;
+}
