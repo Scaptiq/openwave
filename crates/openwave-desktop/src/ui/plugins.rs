@@ -184,13 +184,36 @@ impl Editor {
                             .into_owned()
                     })
             };
-            let title = gtk::Label::builder()
-                .label(&name)
-                .xalign(0.0)
+            let title = gtk::Entry::builder()
+                .text(&entry.name)
+                .placeholder_text(&name)
                 .hexpand(true)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
                 .build();
+            title.update_property(&[gtk::accessible::Property::Label("Effect name")]);
             title.set_tooltip_text(Some(&entry.module.to_string_lossy()));
+            let (weak, id) = (Rc::downgrade(self), entry.id.clone());
+            title.connect_changed(move |widget| {
+                if let Some(state) = weak.upgrade() {
+                    if let Some(entry) = state
+                        .draft
+                        .borrow_mut()
+                        .iter_mut()
+                        .find(|entry| entry.id == id)
+                    {
+                        entry.name = widget.text().to_string();
+                    }
+                    if widget.text().len() > 1024 {
+                        state
+                            .status
+                            .set_text("Effect name is too long. Shorten it before applying.");
+                    } else {
+                        state
+                            .status
+                            .set_text("Name changes are in the draft. Apply to keep them.");
+                    }
+                    state.update_actions();
+                }
+            });
             row.append(&title);
             let enabled = gtk::Switch::builder()
                 .active(!entry.bypassed)
@@ -270,8 +293,11 @@ impl Editor {
     }
     fn update_actions(&self) {
         let busy = self.cancel.borrow().is_some();
-        self.apply
-            .set_sensitive(!busy && *self.draft.borrow() != self.expected);
+        self.apply.set_sensitive(
+            !busy
+                && *self.draft.borrow() != self.expected
+                && openwave_core::plugins::validate_chain(&self.draft.borrow()).is_ok(),
+        );
         self.browse
             .set_sensitive(!busy && self.draft.borrow().len() < 32);
     }
@@ -425,7 +451,7 @@ mod tests {
         // The helper traverses descendants in reverse sibling order. Identify
         // the intended row explicitly rather than treating traversal as order.
         let row_named = |name: &str| {
-            descendants::<gtk::Label>(&dialog)
+            descendants::<gtk::Entry>(&dialog)
                 .into_iter()
                 .find(|label| label.text() == name)
                 .unwrap()
@@ -433,6 +459,12 @@ mod tests {
                 .unwrap()
         };
         let first = row_named("First gain");
+        let name = descendants::<gtk::Entry>(&first)[0].clone();
+        name.set_text(&"x".repeat(1025));
+        assert!(!apply.is_sensitive(), "invalid names must not be submitted");
+        name.set_text("Voice polish");
+        assert!(apply.is_sensitive());
+        assert!(commands.borrow().is_empty(), "renaming must remain a draft");
         descendants::<gtk::Switch>(&first)[0].set_active(false);
         assert!(apply.is_sensitive());
         let down = descendants::<gtk::Button>(&first)
@@ -441,7 +473,7 @@ mod tests {
             .unwrap();
         assert!(down.is_sensitive());
         down.emit_clicked();
-        assert!(!descendants::<gtk::Switch>(&row_named("First gain"))[0].is_active());
+        assert!(!descendants::<gtk::Switch>(&row_named("Voice polish"))[0].is_active());
         descendants::<gtk::Button>(&row_named("Second gain"))
             .into_iter()
             .find(|button| button.tooltip_text().as_deref() == Some("Remove plugin"))
@@ -465,6 +497,7 @@ mod tests {
         assert_eq!(base, &expected);
         assert_eq!(plugins.len(), 1);
         assert_eq!(plugins[0].id, "first");
+        assert_eq!(plugins[0].name, "Voice polish");
         assert!(plugins[0].bypassed);
         window.close();
     }
