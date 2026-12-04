@@ -7,6 +7,17 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Installed run 47407985882 at `0cf7285` passed all 22 GTK cases, including
+pending dynamics projection, then failed primary-output fanout PCM. The first
+reported 10 ms RMS window measured 0.00013693 instead of 0.00017678 (tolerance
+0.00001). Retained PCM has deficient windows at 2.33, 2.34 and 2.35 seconds; the
+failure graph shows the source, mix, publication and both output-loop nodes
+running. Profiler ERR counts on the personal mix/capture do not locate the
+cause. No audio fix is claimed. The harness now records the shared personal mix
+and both fanout outputs concurrently, retaining all three on failure; this adds
+diagnostic load without changing tolerances. The old dynamics screenshot is
+readable but still has stacked dialogs, preceding the later generation fix.
+
 EQ calibration is now connected to controller review and explicit acceptance.
 The device-effects review offers EQ review (or the main review does when no
 dynamics candidate is available). EQ review lists all four bands, says that it

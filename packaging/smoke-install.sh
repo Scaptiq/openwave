@@ -541,8 +541,16 @@ assert_state '.outputs.personal == "fixture_output"'
 /smoke-control ui click 'Fixture Secondary Output' 'check box'
 xdotool key Escape
 assert_state '.outputs.personal == ["fixture_output", "fixture_output_secondary"]'
-/smoke-control record fixture_output /work/evidence/fanout-primary.f32 0.00025
-/smoke-control record fixture_output_secondary /work/evidence/fanout-secondary.f32 0.00025
+# Observe the shared mix and both physical-output fixtures over the same stage.
+# Retain every recorder on failure to distinguish common starvation from a
+# single fanout branch; this adds diagnostic load, not a continuity workaround.
+start fanout_mix_pid fanout-mix.log /smoke-control record openwave_personal_mix /work/evidence/fanout-mix.f32 0.00025
+start fanout_secondary_pid fanout-secondary.log /smoke-control record fixture_output_secondary /work/evidence/fanout-secondary.f32 0.00025
+fanout_status=0
+/smoke-control record fixture_output /work/evidence/fanout-primary.f32 0.00025 || fanout_status=$?
+finish fanout_mix_pid || fanout_status=1
+finish fanout_secondary_pid || fanout_status=1
+((fanout_status == 0)) || exit "$fanout_status"
 pactl unload-module "$(cat /work/evidence/fixture-output-secondary-module.txt)"
 /smoke-control record fixture_output /work/evidence/fanout-after-unplug.f32 0.00025
 /smoke-control fixture-output secondary > /work/evidence/fixture-output-secondary-module.txt
