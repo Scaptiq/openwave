@@ -460,3 +460,18 @@ trim/overlap/restart/loop progress regression, block-position worker test, sessi
 teardown test and controller import/admission regression. This verifies Linux
 compilation and non-display tests of the progress pipeline; the installed GTK
 capture and real PipeWire progress assertions remain a separate pending gate.
+
+Installed run `47444426346` passed the error-feedback revision `e65c364`: 33 GTK
+cases (including real shortcut key events and admission-error status), cached
+Shuffle PCM at 0.001 per channel and routing restoration after restart. The
+previous intermittent Shuffle failure did not reproduce in this run; its cause
+is still unproven.
+
+Shortcut normalization and detailed-action construction are now cached against
+the immutable library identity. Meter and playback-position updates therefore
+reuse the prepared bindings instead of reparsing every library shortcut. Output
+loss, loading, shutdown and unknown libraries still clear the bindings; changed
+library snapshots rebuild them. Application-accelerator conflict checks remain
+in the registration path. This removes repeated parsing/allocation, without a
+claimed benchmark or latency guarantee; existing real-key regression cases
+remain the installed acceptance gate for the refactor.

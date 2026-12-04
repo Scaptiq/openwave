@@ -1,7 +1,8 @@
 use adw::prelude::*;
 use glib::variant::ToVariant;
 use openwave_core::model::{AppSnapshot, Lifecycle, OperationError, Result};
-use std::{cell::RefCell, collections::BTreeMap};
+use openwave_core::soundboard::library::Library;
+use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 
 pub(crate) fn normalize(text: &str) -> Result<Option<String>> {
     let text = text.trim();
@@ -32,52 +33,67 @@ pub(crate) fn normalize(text: &str) -> Result<Option<String>> {
     Ok(Some(normalized))
 }
 
+type Bindings = BTreeMap<String, String>;
+
+fn prepare(library: &Library) -> Bindings {
+    let mut candidates = BTreeMap::<String, Vec<String>>::new();
+    for sound in &library.sounds {
+        if let Some(shortcut) = &sound.shortcut {
+            if let Ok(Some(shortcut)) = normalize(shortcut) {
+                candidates
+                    .entry(shortcut)
+                    .or_default()
+                    .push(sound.id.clone());
+            }
+        }
+    }
+    // Aliases in externally edited libraries must never dispatch two sounds.
+    candidates
+        .into_iter()
+        .filter(|(_, sounds)| sounds.len() == 1)
+        .map(|(shortcut, sounds)| {
+            (
+                gio::Action::print_detailed_name("app.play-sound", Some(&sounds[0].to_variant()))
+                    .to_string(),
+                shortcut,
+            )
+        })
+        .collect()
+}
+
 pub(crate) struct SoundShortcuts {
     app: adw::Application,
-    installed: RefCell<BTreeMap<String, String>>,
+    installed: RefCell<Bindings>,
+    prepared: RefCell<Option<(Arc<Library>, Bindings)>>,
 }
 impl SoundShortcuts {
     pub fn new(app: &adw::Application) -> Self {
         Self {
             app: app.clone(),
             installed: RefCell::new(BTreeMap::new()),
+            prepared: RefCell::new(None),
         }
     }
     pub fn refresh(&self, snapshot: &AppSnapshot) {
-        let mut candidates = BTreeMap::<String, Vec<String>>::new();
-        if matches!(snapshot.lifecycle, Lifecycle::Running)
+        let enabled = matches!(snapshot.lifecycle, Lifecycle::Running)
             && snapshot.soundboard_output.is_some()
-            && snapshot.soundboard_loading.is_none()
-        {
-            if let Some(library) = snapshot.soundboard.known() {
-                for sound in &library.sounds {
-                    if let Some(shortcut) = &sound.shortcut {
-                        if let Ok(Some(shortcut)) = normalize(shortcut) {
-                            candidates
-                                .entry(shortcut)
-                                .or_default()
-                                .push(sound.id.clone());
-                        }
-                    }
-                }
+            && snapshot.soundboard_loading.is_none();
+        let mut prepared = self.prepared.borrow_mut();
+        if let Some(library) = snapshot.soundboard.known().filter(|_| enabled) {
+            // Meter and playhead snapshots share the immutable library. Avoid
+            // parsing/allocating every accelerator again at their update rate.
+            if prepared
+                .as_ref()
+                .is_none_or(|(previous, _)| !Arc::ptr_eq(previous, library))
+            {
+                *prepared = Some((library.clone(), prepare(library)));
             }
+        } else {
+            *prepared = None;
         }
-        // Aliases in externally edited libraries must never dispatch two sounds.
-        let next: BTreeMap<_, _> = candidates
-            .into_iter()
-            .filter(|(_, sounds)| sounds.len() == 1)
-            .map(|(shortcut, sounds)| {
-                (
-                    gio::Action::print_detailed_name(
-                        "app.play-sound",
-                        Some(&sounds[0].to_variant()),
-                    )
-                    .to_string(),
-                    shortcut,
-                )
-            })
-            .collect();
-        if *self.installed.borrow() == next {
+        let empty = Bindings::new();
+        let next = prepared.as_ref().map_or(&empty, |(_, bindings)| bindings);
+        if *self.installed.borrow() == *next {
             return;
         }
         for action in self.installed.borrow().keys() {
@@ -85,9 +101,9 @@ impl SoundShortcuts {
         }
         let mut installed = BTreeMap::new();
         for (action, shortcut) in next {
-            if self.app.actions_for_accel(&shortcut).is_empty() {
-                self.app.set_accels_for_action(&action, &[&shortcut]);
-                installed.insert(action, shortcut);
+            if self.app.actions_for_accel(shortcut).is_empty() {
+                self.app.set_accels_for_action(action, &[shortcut]);
+                installed.insert(action.clone(), shortcut.clone());
             } else {
                 log::warn!("Soundboard shortcut {shortcut} conflicts with an application action");
             }
