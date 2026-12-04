@@ -1,0 +1,14 @@
+[package]
+name = "openwave-plugin-fixture"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+publish = false
+license = "MIT"
+description = "Test-only VST3 gain effect with processor and controller state"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+vst3 = "=0.3.0"

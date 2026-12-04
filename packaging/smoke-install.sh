@@ -378,7 +378,7 @@ if [[ -x /plugin-worker ]]; then
     # Independent live-transport test before the application starts. Only
     # fixture ports are linked; the normal mixer is not repaired by this test.
     cat > /work/evidence/plugin-live-request.json <<'PLUGIN'
-{"module":"/plugin-gain.so","class_id":"6E33225254224A00AA69301AF318797D","sample_rate":48000,"channels":2,"block_size":4096,"parameters":{"0":0.25}}
+{"module":"/plugin-gain.so","class_id":"4F50454E574156454741494E00000001","sample_rate":48000,"channels":2,"block_size":4096,"parameters":{"0":0.25}}
 PLUGIN
     start_tone
     /smoke-control wait-node fixture_music

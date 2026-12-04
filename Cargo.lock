@@ -1113,6 +1113,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "openwave-plugin-fixture"
+version = "1.2.0"
+dependencies = [
+ "vst3",
+]
+
+[[package]]
 name = "openwave-plugin-host"
 version = "1.2.0"
 dependencies = [

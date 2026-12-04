@@ -70,14 +70,16 @@ Plugins can abort/hang or print arbitrary text, so stdout is not the protocol.
 
 `cargo test -p openwave-plugin-host` checks block framing, stereo order,
 invalid-audio handling and failed/hung probe subprocesses. The ignored `worker` integration test takes
-`OPENWAVE_TEST_VST3`, the path to the gain example built from the locked `vst3`
-0.3.0 crate. It verifies isolated class/bus inspection, actual VST3 processing, state-envelope restoration,
-class mismatch rejection and no-overwrite behavior. That fixture does not
-persist gain in opaque state; full opaque state recall still needs a stateful
-effect fixture. Linux CI builds/runs this test independently of the local
-Windows test.
+`OPENWAVE_TEST_VST3`, the path to the test-only `openwave-plugin-fixture` native
+library. It verifies isolated class/bus inspection, actual VST3 processing,
+opaque state restoration without parameter overrides, corrupt-state and class
+mismatch rejection, and no-overwrite behavior. The fixture derives from the
+locked `vst3` 0.3.0 gain example, retaining its MIT license, with independent
+class IDs and processor/controller gain persistence. Linux CI builds/runs this
+test independently of the passing local Windows test. This verifies the worker's
+state transport, not scene integration or arbitrary third-party compatibility.
 
-Remaining integration: discovery with deadlines, ordered per-source chains,
+Remaining integration: mixer discovery UI/cache, ordered per-source chains,
 live PipeWire transport, bypass and crash recovery, parameter/editor UI,
 scene persistence, latency handling, installation and end-to-end live audio.
 

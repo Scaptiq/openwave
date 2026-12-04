@@ -69,11 +69,9 @@ jobs:
         run: cargo test --locked --workspace
       - name: Exercise real native VST3 effect worker
         run: |
-          # Build the gain example from the checksum-verified, locked vst3 crate.
-          # No arbitrary installed plugin and no audio hardware are involved.
-          vst3_manifest=$(cargo metadata --locked --format-version 1 | jq -er '.packages[] | select(.name == "vst3" and .version == "0.3.0") | .manifest_path')
-          cargo build --offline --manifest-path "$vst3_manifest" --example gain --target-dir "$RUNNER_TEMP/vst3-gain"
-          OPENWAVE_TEST_VST3="$RUNNER_TEMP/vst3-gain/debug/examples/libgain.so" \
+          # A deterministic test-only native plugin, never an installed user plugin.
+          cargo build --locked -p openwave-plugin-fixture
+          OPENWAVE_TEST_VST3="$GITHUB_WORKSPACE/target/debug/libopenwave_plugin_fixture.so" \
             cargo test --locked -p openwave-plugin-host --test worker -- --ignored
       - name: Verify missing-file RPM ownership against a private database
         run: cargo test --locked -p openwave-runtime --lib installation::package_query_tests::real_rpm_database_preserves_missing_file_ownership -- --ignored --exact
@@ -91,7 +89,7 @@ jobs:
             --driver "$GITHUB_WORKSPACE/target/release/examples/smoke-control" \
             --gtk-tests "$gtk_tests" \
             --plugin-worker "$GITHUB_WORKSPACE/target/release/openwave-plugin-live" \
-            --plugin-fixture "$RUNNER_TEMP/vst3-gain/debug/examples/libgain.so"
+            --plugin-fixture "$GITHUB_WORKSPACE/target/debug/libopenwave_plugin_fixture.so"
       - name: Validate installed desktop and AppStream metadata
         run: |
           desktop-file-validate "$RUNNER_TEMP/openwave-stage/usr/share/applications/openwave.desktop"

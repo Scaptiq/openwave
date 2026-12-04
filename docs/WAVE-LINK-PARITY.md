@@ -77,7 +77,9 @@ Linux module discovery and editor support, callback allocation/blocking behavior
 bus negotiation, plugin state restoration, latency reporting and helper failure
 recovery against actual test plugins. The first worker test verifies native
 VST3 gain processing on Windows; the same test is wired into Linux CI. It does
-not yet prove live audio or opaque state recall. A successful scan is not audio-hosting
+not yet prove live audio. A new stateful fixture additionally proves opaque
+state recall in a fresh worker without parameter overrides on Windows; Linux
+acceptance and scene integration remain pending. A successful scan is not audio-hosting
 acceptance. Keep plugin loading outside the GTK/controller process and publish
 the processed source to the existing shared input path so all mix sends receive
 the same chain result. Missing or crashed active plugins must produce a visible

@@ -22,7 +22,7 @@ fn worker(root: &Path, request: &Value, suffix: &str) -> Output {
 }
 
 #[test]
-#[ignore = "requires OPENWAVE_TEST_VST3 pointing to the vst3 0.3.0 gain example"]
+#[ignore = "requires OPENWAVE_TEST_VST3 pointing to openwave-plugin-fixture"]
 fn real_vst3_gain_processes_stereo_and_rejects_mismatched_state() {
     let module =
         fs::canonicalize(std::env::var_os("OPENWAVE_TEST_VST3").expect("gain fixture path"))
@@ -39,7 +39,7 @@ fn real_vst3_gain_processes_stereo_and_rejects_mismatched_state() {
             .details
             .classes
             .iter()
-            .any(|class| class.class_id == "6E33225254224A00AA69301AF318797D")
+            .any(|class| class.class_id == "4F50454E574156454741494E00000001")
     );
     assert_eq!(inspected.details.buses.audio_inputs[0].channel_count, 2);
     assert_eq!(inspected.details.buses.audio_outputs[0].channel_count, 2);
@@ -84,7 +84,7 @@ fn real_vst3_gain_processes_stereo_and_rejects_mismatched_state() {
     .unwrap();
     let mut request = json!({
         "module": module,
-        "class_id": "6E33225254224A00AA69301AF318797D",
+        "class_id": "4F50454E574156454741494E00000001",
         "sample_rate": 48000, "channels": 2, "block_size": 256,
         "parameters": {"0": 0.25}
     });
@@ -109,8 +109,9 @@ fn real_vst3_gain_processes_stereo_and_rejects_mismatched_state() {
     assert_eq!(report["frames"], 4099);
     assert_eq!(report["state"]["uid"], request["class_id"]);
     request["state"] = report["state"].clone();
-    // The upstream gain example has no persistent parameter bytes. Restore the
-    // explicit parameter override too; this is not proof of opaque DSP recall.
+    // No parameter override: only opaque processor/controller state can restore
+    // the quarter gain in a new worker/plugin instance.
+    request["parameters"] = json!({});
     let restored = worker(root.path(), &request, "restored");
     assert!(
         restored.status.success(),
@@ -121,6 +122,14 @@ fn real_vst3_gain_processes_stereo_and_rejects_mismatched_state() {
         fs::read(root.path().join("output-restored.f32")).unwrap(),
         pcm
     );
+    request["state"]["state"] = json!([1, 2, 3]);
+    assert!(
+        !worker(root.path(), &request, "corrupt-state")
+            .status
+            .success()
+    );
+    assert!(!root.path().join("output-corrupt-state.f32").exists());
+    request["state"] = report["state"].clone();
     request["state"]["uid"] = json!("00000000000000000000000000000000");
     let rejected = worker(root.path(), &request, "wrong-class");
     assert!(!rejected.status.success());
