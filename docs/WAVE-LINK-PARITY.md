@@ -59,15 +59,20 @@ MK.2 acceptance and the wider feature gaps below remain open. The `nix-binary`
 job tests an upstream prebuilt package, not the fork's implementation. A new
 `Nix source package` workflow builds the current checkout through the locked
 flake and runs the installed-package check, including the private plugin
-executables and installation receipt. Its first execution is pending; adding
-the workflow does not itself establish a working Nix source package.
+executables and installation receipt.
 The first completed source run, 47383338876, compiled the fork but failed the
 private process-ownership fixture during Bubblewrap loopback setup
 (`RTM_NEWADDR: Operation not permitted`). Unlike the native Ubuntu workflow,
 it had no AppArmor user-namespace exception for its Bubblewrap executable.
 The source workflow now resolves Bubblewrap from the same locked nixpkgs and
 permits that exact immutable executable, then checks namespace creation before
-building. Acceptance of that correction and the installed Nix package is pending.
+building. The corrected source build and installed-package check passed in
+[run 47384808998](https://github.com/Scaptiq/openwave/actions/runs/47384808998)
+at `1e19adc`. The formerly failing process-ownership fixture passed without
+being skipped. The new MK.2 status probe regression also passed, verifying
+firmware/model gating, exact read lengths, no writes and omitted serial output.
+This establishes the Nix source build and informational/receipt checks, not a
+Nix-installed live audio/GTK session or physical MK.2 status behavior.
 
 ## Reference and scope
 

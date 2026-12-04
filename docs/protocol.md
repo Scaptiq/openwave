@@ -101,7 +101,9 @@ the decoded fields without a serial or any writes. Incorrect transfer lengths
 fail without printing misleading connection flags. This uses the probe's
 existing exclusive vendor lease; close other vendor clients first. Automatic
 UI polling/display and physical acceptance are still outstanding. Core decoder
-tests pass locally; the read-only transport/CLI regression awaits Linux CI.
+tests pass locally; the read-only transport/CLI regression also passed in the
+Linux Nix source build [47384808998](https://github.com/Scaptiq/openwave/actions/runs/47384808998).
+That fixture verifies request sequencing and output, not physical hardware.
 
 | Bytes | Encoding | Reported meaning |
 |---|---|---|
