@@ -110,13 +110,17 @@ persist/recall ordered chains, and the mixer launches the same-install private
 worker after built-in effects and before all mix sends. Missing active workers
 hold those sends silent, with retries and operation errors. This initial path
 uses stereo at 48 kHz, duplicates mono input, and requires Linux acceptance.
-The picker/editor UI, live state capture and seamless chain edits remain open.
+The FX menu now opens a draft plugin-chain editor with native bundle selection,
+background inspection, per-instance enable switches, reordering and removal.
+Apply uses an expected-chain check so a newer scene/edit cannot be overwritten.
+GTK interaction and visual acceptance are pending; parameter/native plugin
+editors, live state capture and seamless chain edits remain open.
 Scene save currently preserves configured state and parameter overrides, not a
 fresh opaque-state snapshot from the running worker.
 The installed private probe now has a background-only runtime API with a
 10-second deadline, cancellation, bounded JSON reading and exact module/schema
 validation. It returns only unique audio classes for the picker; controller
-classes are excluded. This does not yet expose a plugin-picker UI. Local tests
+classes are excluded. Local tests
 cover malformed reports and decoding an actual native fixture's probe report;
 the installed Linux inspection path is exercised by the smoke suite.
 

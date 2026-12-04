@@ -278,7 +278,7 @@ fn mix_dialog(parent: &gtk::Window, mix: Option<Mix>, icons: Rc<Icons>, submit: 
 }
 
 pub fn save_scene(parent: &gtk::Window, submit: Submit) {
-    let dialog = adw::AlertDialog::builder().heading("Save Scene As").body("Save the current source, mix and device levels. Effects and phantom power are not included.").build();
+    let dialog = adw::AlertDialog::builder().heading("Save Scene As").body("Save input, mix and device settings, including effect chains. Phantom power is not included.").build();
     let name = adw::EntryRow::builder().title("Scene name").build();
     dialog.set_extra_child(Some(&name));
     dialog.add_response("cancel", "Cancel");

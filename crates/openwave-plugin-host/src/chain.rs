@@ -37,6 +37,7 @@ impl ChainRequest {
                 legacy: true,
                 effects: vec![Entry {
                     id: "effect-0".into(),
+                    name: String::new(),
                     module: single.module,
                     class_id: single.class_id,
                     parameters: single.parameters,

@@ -106,6 +106,11 @@ pub enum AppCommand {
         source: SourceId,
         plugins: Vec<openwave_core::plugins::PluginEntry>,
     },
+    EditPlugins {
+        source: SourceId,
+        expected: Vec<openwave_core::plugins::PluginEntry>,
+        plugins: Vec<openwave_core::plugins::PluginEntry>,
+    },
     JoinGroup {
         source: SourceId,
         target: SourceId,

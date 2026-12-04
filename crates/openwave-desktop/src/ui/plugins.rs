@@ -1,0 +1,391 @@
+use super::components::editor::{action, cancel, navigation_dialog, page};
+use crate::Submit;
+use adw::prelude::*;
+use openwave_core::{
+    model::{Source, SourceId},
+    plugins::PluginEntry,
+};
+use openwave_runtime::{controller::AppCommand, plugins::InspectedModule};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+struct Editor {
+    dialog: glib::WeakRef<adw::Dialog>,
+    source: SourceId,
+    expected: Vec<PluginEntry>,
+    draft: RefCell<Vec<PluginEntry>>,
+    rows: gtk::Box,
+    status: gtk::Label,
+    apply: gtk::Button,
+    browse: gtk::Button,
+    picker: gtk::Box,
+    choices: gtk::DropDown,
+    inspected: RefCell<Option<InspectedModule>>,
+    cancel: RefCell<Option<Arc<AtomicBool>>>,
+    closed: Cell<bool>,
+}
+
+pub(super) fn present(parent: &gtk::Window, source: Source, submit: Submit) {
+    let (dialog, navigation) = navigation_dialog(&format!("{} — Plugins", source.name), 600, 540);
+    let (page, header, body) = page("VST3 plugins");
+    cancel(&header, &dialog);
+    let apply = action(&header, "Apply");
+    let hint = gtk::Label::builder().label("Plugins run from top to bottom, after the built-in effects. Every mix receives the same processed input.")
+        .wrap(true).xalign(0.0).build();
+    body.append(&hint);
+    let rows = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    body.append(&rows);
+    let browse = gtk::Button::with_label("Add VST3 bundle…");
+    body.append(&browse);
+    let status = gtk::Label::builder().wrap(true).xalign(0.0).build();
+    status.add_css_class("dim-label");
+    body.append(&status);
+    let picker = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let choices = gtk::DropDown::from_strings(&[]);
+    choices.update_property(&[gtk::accessible::Property::Label(
+        "Plugin in selected bundle",
+    )]);
+    picker.append(&choices);
+    let add = gtk::Button::with_label("Add selected plugin");
+    picker.append(&add);
+    picker.set_visible(false);
+    body.append(&picker);
+    let state = Rc::new(Editor {
+        dialog: dialog.downgrade(),
+        source: source.id,
+        expected: source.plugins.clone(),
+        draft: RefCell::new(source.plugins),
+        rows,
+        status,
+        apply: apply.clone(),
+        browse: browse.clone(),
+        picker,
+        choices,
+        inspected: RefCell::new(None),
+        cancel: RefCell::new(None),
+        closed: Cell::new(false),
+    });
+    state.render();
+    let weak = Rc::downgrade(&state);
+    apply.connect_clicked(move |_| {
+        if let Some(state) = weak.upgrade() {
+            if !state.apply.is_sensitive() {
+                return;
+            }
+            submit(AppCommand::EditPlugins {
+                source: state.source.clone(),
+                expected: state.expected.clone(),
+                plugins: state.draft.borrow().clone(),
+            });
+            if let Some(dialog) = state.dialog.upgrade() {
+                dialog.close();
+            }
+        }
+    });
+    let (weak, weak_parent) = (Rc::downgrade(&state), parent.downgrade());
+    browse.connect_clicked(move |_| {
+        let (Some(state), Some(parent)) = (weak.upgrade(), weak_parent.upgrade()) else {
+            return;
+        };
+        let chooser = gtk::FileDialog::builder()
+            .title("Choose a Linux VST3 bundle (.vst3)")
+            .build();
+        let weak = Rc::downgrade(&state);
+        chooser.select_folder(Some(&parent), gio::Cancellable::NONE, move |result| {
+            let Some(state) = weak.upgrade().filter(|state| !state.closed.get()) else {
+                return;
+            };
+            if let Ok(file) = result {
+                match file.path() {
+                    Some(path) => state.inspect(path),
+                    None => state.status.set_text("Choose a local VST3 bundle."),
+                }
+            }
+        });
+    });
+    let weak = Rc::downgrade(&state);
+    add.connect_clicked(move |_| {
+        let Some(state) = weak.upgrade() else { return };
+        if state.draft.borrow().len() >= 32 {
+            return;
+        }
+        let inspected = state.inspected.borrow();
+        let Some(module) = inspected.as_ref() else {
+            return;
+        };
+        let Some(class) = module.classes.get(state.choices.selected() as usize) else {
+            return;
+        };
+        state.draft.borrow_mut().push(PluginEntry {
+            id: SourceId::generate().to_string(),
+            name: class.name.clone(),
+            module: module.module.clone(),
+            class_id: class.class_id.clone(),
+            bypassed: false,
+            parameters: Default::default(),
+            state: None,
+        });
+        drop(inspected);
+        state.picker.set_visible(false);
+        state
+            .status
+            .set_text("Added to the draft. Apply to use this chain.");
+        state.render();
+    });
+    // Keep the editor alive with its dialog; editor holds only a weak dialog.
+    dialog.connect_closed(move |_| {
+        state.closed.set(true);
+        if let Some(cancel) = state.cancel.borrow_mut().take() {
+            cancel.store(true, Ordering::Release);
+        }
+    });
+    navigation.push(&page);
+    dialog.present(Some(parent));
+}
+
+impl Editor {
+    fn render(self: &Rc<Self>) {
+        while let Some(child) = self.rows.first_child() {
+            self.rows.remove(&child);
+        }
+        let draft = self.draft.borrow();
+        if draft.is_empty() {
+            let empty = gtk::Label::builder()
+                .label("No plugins. This input uses only its built-in effects.")
+                .wrap(true)
+                .xalign(0.0)
+                .build();
+            empty.add_css_class("dim-label");
+            self.rows.append(&empty);
+        }
+        for (index, entry) in draft.iter().enumerate() {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let name = if !entry.name.is_empty() {
+                entry.name.clone()
+            } else {
+                entry
+                    .state
+                    .as_ref()
+                    .map(|state| state.plugin_name.clone())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| {
+                        entry
+                            .module
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+            };
+            let title = gtk::Label::builder()
+                .label(&name)
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .build();
+            title.set_tooltip_text(Some(&entry.module.to_string_lossy()));
+            row.append(&title);
+            let enabled = gtk::Switch::builder()
+                .active(!entry.bypassed)
+                .valign(gtk::Align::Center)
+                .build();
+            enabled.set_tooltip_text(Some("Enable plugin"));
+            enabled.update_property(&[gtk::accessible::Property::Label(&format!("Enable {name}"))]);
+            let (weak, id) = (Rc::downgrade(self), entry.id.clone());
+            enabled.connect_active_notify(move |widget| {
+                if let Some(state) = weak.upgrade() {
+                    if let Some(entry) = state
+                        .draft
+                        .borrow_mut()
+                        .iter_mut()
+                        .find(|entry| entry.id == id)
+                    {
+                        entry.bypassed = !widget.is_active();
+                    }
+                    state.update_actions();
+                }
+            });
+            row.append(&enabled);
+            for (icon, label, delta) in [
+                ("go-up-symbolic", "Move plugin up", -1isize),
+                ("go-down-symbolic", "Move plugin down", 1),
+                ("user-trash-symbolic", "Remove plugin", 0),
+            ] {
+                let button = gtk::Button::from_icon_name(icon);
+                button.add_css_class("flat");
+                button.set_tooltip_text(Some(label));
+                button.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "{label}: {name}"
+                ))]);
+                button.set_sensitive(
+                    delta == 0
+                        || (delta < 0 && index > 0)
+                        || (delta > 0 && index + 1 < draft.len()),
+                );
+                let (weak, id) = (Rc::downgrade(self), entry.id.clone());
+                button.connect_clicked(move |_| {
+                    let Some(state) = weak.upgrade() else { return };
+                    {
+                        let mut draft = state.draft.borrow_mut();
+                        let Some(index) = draft.iter().position(|entry| entry.id == id) else {
+                            return;
+                        };
+                        if delta == 0 {
+                            draft.remove(index);
+                        } else if let Some(target) = index
+                            .checked_add_signed(delta)
+                            .filter(|target| *target < draft.len())
+                        {
+                            draft.swap(index, target);
+                        }
+                    }
+                    state.render();
+                });
+                row.append(&button);
+            }
+            self.rows.append(&row);
+        }
+        drop(draft);
+        self.update_actions();
+    }
+    fn update_actions(&self) {
+        let busy = self.cancel.borrow().is_some();
+        self.apply
+            .set_sensitive(!busy && *self.draft.borrow() != self.expected);
+        self.browse
+            .set_sensitive(!busy && self.draft.borrow().len() < 32);
+    }
+    fn inspect(self: &Rc<Self>, path: std::path::PathBuf) {
+        if self.cancel.borrow().is_some() {
+            return;
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        *self.cancel.borrow_mut() = Some(cancelled.clone());
+        self.picker.set_visible(false);
+        self.status.set_text("Checking plugin…");
+        self.update_actions();
+        let (send, receive) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let result = openwave_runtime::paths::RuntimePaths::discover().and_then(|paths| {
+                openwave_runtime::plugins::inspect_module(&paths, &path, cancelled)
+            });
+            let _ = send.send_blocking(result);
+        });
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let result = receive.recv().await;
+            let Some(state) = weak.upgrade().filter(|state| !state.closed.get()) else { return };
+            state.cancel.borrow_mut().take();
+            match result {
+                Ok(Ok(module)) => {
+                    let names: Vec<_> = module.classes.iter().map(|class| class.name.as_str()).collect();
+                    state.choices.set_model(Some(&gtk::StringList::new(&names)));
+                    state.choices.set_selected(0);
+                    *state.inspected.borrow_mut() = Some(module);
+                    state.picker.set_visible(true);
+                    state.status.set_text("Choose the plugin to add. Audio compatibility is checked when the chain starts.");
+                }
+                Ok(Err(error)) => state.status.set_text(&format!("Could not inspect this bundle: {error}. Choose another Linux VST3 bundle.")),
+                Err(_) => state.status.set_text("Plugin inspection stopped. Try selecting the bundle again."),
+            }
+            state.update_actions();
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::test_support::descendants;
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn plugin_edits_are_drafts_and_keep_instance_identity() {
+        adw::init().expect("private GTK display");
+        let window = adw::Window::new();
+        window.present();
+        let mut source = Source::new("Music".into(), openwave_core::model::SourceKind::App);
+        source.plugins = serde_json::from_value(serde_json::json!([
+            {"id":"first","name":"First gain","module":"/first.vst3","class_id":"4F50454E574156454741494E00000001"},
+            {"id":"second","name":"Second gain","module":"/second.vst3","class_id":"4F50454E574156454741494E00000001"}
+        ])).unwrap();
+        let expected = source.plugins.clone();
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let received = commands.clone();
+        present(
+            window.upcast_ref(),
+            source,
+            Rc::new(move |command| received.borrow_mut().push(command)),
+        );
+        let dialog = window.visible_dialog().unwrap();
+        let apply = descendants::<gtk::Button>(&dialog)
+            .into_iter()
+            .find(|button| button.label().as_deref() == Some("Apply"))
+            .unwrap();
+        assert!(!apply.is_sensitive());
+        assert!(
+            commands.borrow().is_empty(),
+            "render must never write settings"
+        );
+        if std::env::var("OPENWAVE_SMOKE_SANDBOX").as_deref() == Ok("1") {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while std::time::Instant::now() < deadline {
+                while glib::MainContext::default().pending() {
+                    glib::MainContext::default().iteration(false);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(
+                std::process::Command::new("timeout")
+                    .args([
+                        "5",
+                        "import",
+                        "-window",
+                        "root",
+                        "/work/evidence/plugin-editor.png"
+                    ])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        descendants::<gtk::Switch>(&dialog)[0].set_active(false);
+        assert!(apply.is_sensitive());
+        descendants::<gtk::Button>(&dialog)
+            .into_iter()
+            .find(|button| button.tooltip_text().as_deref() == Some("Move plugin down"))
+            .unwrap()
+            .emit_clicked();
+        descendants::<gtk::Button>(&dialog)
+            .into_iter()
+            .find(|button| button.tooltip_text().as_deref() == Some("Remove plugin"))
+            .unwrap()
+            .emit_clicked();
+        assert!(
+            commands.borrow().is_empty(),
+            "draft edits must not change live audio"
+        );
+        apply.emit_clicked();
+        let commands = commands.borrow();
+        assert_eq!(commands.len(), 1);
+        let AppCommand::EditPlugins {
+            expected: base,
+            plugins,
+            ..
+        } = &commands[0]
+        else {
+            panic!("expected plugin edit")
+        };
+        assert_eq!(base, &expected);
+        assert_eq!(plugins.len(), 1);
+        assert_eq!(plugins[0].id, "first");
+        assert!(plugins[0].bypassed);
+        window.close();
+    }
+}

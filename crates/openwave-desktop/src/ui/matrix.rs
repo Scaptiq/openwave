@@ -446,6 +446,21 @@ impl MatrixState {
                 },
             );
             fx_button.set_popover(Some(&fx.popover));
+            let (sid, weak, popup) = (
+                source.id.clone(),
+                Rc::downgrade(self),
+                fx.popover.downgrade(),
+            );
+            fx.plugins.connect_clicked(move |button| {
+                if let (Some(state), Some(parent)) = (weak.upgrade(), parent(button)) {
+                    if let Some(popup) = popup.upgrade() {
+                        popup.popdown();
+                    }
+                    if let Some(source) = state.latest.borrow().desired.sources.get(&sid) {
+                        super::plugins::present(&parent, source.clone(), state.submit.clone());
+                    }
+                }
+            });
             Some(fx)
         };
         let edit = button(&self.icons, "document-edit-symbolic", "Edit source");

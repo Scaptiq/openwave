@@ -318,6 +318,22 @@ impl Controller {
                 sources.get_mut(&source).expect("validated source").plugins = plugins;
                 self.commit_sources(sources)?;
             }
+            AppCommand::EditPlugins {
+                source,
+                expected,
+                plugins,
+            } => {
+                self.require_fx_source(&source)?;
+                if self.store.sources.value()[&source].plugins != expected {
+                    return Err(OperationError::invalid(
+                        "Plugin chain changed while editing; reopen Plugins to use the current settings",
+                    ));
+                }
+                openwave_core::plugins::validate_chain(&plugins)?;
+                let mut sources = self.store.sources.value().clone();
+                sources.get_mut(&source).expect("validated source").plugins = plugins;
+                self.commit_sources(sources)?;
+            }
             AppCommand::JoinGroup { source, target } => {
                 if source == target {
                     return Err(OperationError::invalid("Cannot group a source with itself"));

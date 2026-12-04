@@ -7,6 +7,7 @@ use std::{
 
 pub(crate) struct FxControls {
     pub(crate) popover: gtk::Popover,
+    pub(crate) plugins: gtk::Button,
     value: Rc<RefCell<FxSettings>>,
     updating: Rc<Cell<bool>>,
     lowcut: gtk::DropDown,
@@ -50,6 +51,8 @@ impl FxControls {
             glib::idle_add_local_once(move || calibrate());
         });
         body.append(&calibration);
+        let plugins = gtk::Button::with_label("VST3 plugins…");
+        body.append(&plugins);
         let changed: Rc<dyn Fn(FxSettings)> = Rc::new(changed);
         let updating = Rc::new(Cell::new(false));
         let value = Rc::new(RefCell::new(FxSettings::default()));
@@ -184,6 +187,7 @@ impl FxControls {
         });
         Self {
             popover,
+            plugins,
             value,
             updating,
             lowcut,

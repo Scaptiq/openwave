@@ -79,6 +79,8 @@ pub struct PluginState {
 #[serde(deny_unknown_fields)]
 pub struct PluginEntry {
     pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     pub module: PathBuf,
     pub class_id: String,
     #[serde(default)]
@@ -90,6 +92,9 @@ pub struct PluginEntry {
 
 impl PluginEntry {
     pub fn validate(&self) -> Result<()> {
+        if self.name.len() > 1024 || self.name.contains('\0') {
+            return Err(OperationError::invalid("Invalid plugin name"));
+        }
         if self.id.is_empty() || self.id.len() > 128 || self.id.contains('\0') {
             return Err(OperationError::invalid("Invalid plugin instance ID"));
         }

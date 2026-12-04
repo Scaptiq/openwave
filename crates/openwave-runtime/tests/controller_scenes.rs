@@ -645,6 +645,13 @@ fn plugin_chain_saves_recalls_and_legacy_scene_preserves_it() {
     let legacy = f.apply();
     assert!(scene_result(f.outcome(legacy)).1.is_empty());
     assert_eq!(f.read("sources.json")["a"]["plugins"], stored);
+    let stale = f.submit(AppCommand::EditPlugins {
+        source: SourceId::new("a").unwrap(),
+        expected: vec![],
+        plugins: vec![],
+    });
+    assert!(matches!(f.outcome(stale), CommandOutcome::Rejected(_)));
+    assert_eq!(f.read("sources.json")["a"]["plugins"], stored);
     let save = f.submit(AppCommand::SaveScene {
         name: "Plugins".into(),
     });
