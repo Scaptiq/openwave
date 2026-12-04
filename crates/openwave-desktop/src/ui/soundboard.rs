@@ -205,6 +205,40 @@ mod tests {
         assert!(play().is_sensitive());
         assert!(view.status.text().contains("Active sounds: 2"));
         assert!(commands.borrow().is_empty());
+        let mut grouped = (*view.latest.borrow().clone()).clone();
+        let mut library = (**grouped.soundboard.known().unwrap()).clone();
+        library.sounds[0].category = Some("effects".into());
+        let mut second = library.sounds[0].clone();
+        second.id = "intro".into();
+        second.name = "Intro".into();
+        second.category = Some("music".into());
+        library.sounds.push(second);
+        grouped.soundboard = Observation::Known(Arc::new(library.clone()));
+        view.render(Arc::new(grouped.clone()));
+        let group_names = || {
+            descendants::<adw::PreferencesGroup>(&view.window)
+                .into_iter()
+                .filter(|group| group.widget_name().starts_with("soundboard-group-"))
+                .map(|group| group.title().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(group_names(), vec!["Effects", "Music"]);
+        library.categories.swap(0, 1);
+        grouped.soundboard = Observation::Known(Arc::new(library.clone()));
+        view.render(Arc::new(grouped.clone()));
+        assert_eq!(group_names(), vec!["Music", "Effects"]);
+        library.remove_category("effects");
+        grouped.soundboard = Observation::Known(Arc::new(library));
+        view.render(Arc::new(grouped));
+        assert_eq!(group_names(), vec!["Music", "Uncategorized"]);
+        assert!(
+            play().is_sensitive(),
+            "removing the category keeps its sound playable"
+        );
+        assert!(
+            commands.borrow().is_empty(),
+            "group rendering must not mutate metadata"
+        );
         view.window.destroy();
     }
 }
@@ -620,99 +654,125 @@ impl SoundboardWindow {
                 .build();
             self.body.append(&empty);
         }
-        let list = gtk::ListBox::new();
-        list.set_selection_mode(gtk::SelectionMode::None);
-        list.add_css_class("boxed-list");
+        let mut members = std::collections::BTreeMap::<_, Vec<_>>::new();
         for sound in &library.sounds {
-            let row = adw::ActionRow::builder()
-                .title(&sound.name)
-                .subtitle(format!("{:.1} seconds", sound.frames as f64 / 48000.0))
-                .build();
-            let modes = gtk::DropDown::from_strings(&["Play / stop", "Restart", "Overlap", "Loop"]);
-            modes.set_valign(gtk::Align::Center);
-            let options = [
-                PlaybackMode::PlayStop,
-                PlaybackMode::Restart,
-                PlaybackMode::Overlap,
-                PlaybackMode::Loop,
-            ];
-            modes.set_selected(
-                options
-                    .iter()
-                    .position(|mode| *mode == sound.playback.mode)
-                    .unwrap() as u32,
-            );
-            modes.set_tooltip_text(Some("Playback behavior"));
-            let (submit, expected, id) = (self.submit.clone(), library.clone(), sound.id.clone());
-            modes.connect_selected_notify(move |dropdown| {
-                let Some(mode) = options.get(dropdown.selected() as usize) else {
-                    return;
-                };
-                let mut next = (*expected).clone();
-                if let Some(sound) = next.sounds.iter_mut().find(|sound| sound.id == id) {
-                    sound.playback.mode = *mode;
-                }
-                submit(AppCommand::UpdateSoundboard {
-                    expected: expected.clone(),
-                    library: Arc::new(next),
-                });
-            });
-            row.add_suffix(&modes);
-            let edit = gtk::Button::builder()
-                .icon_name("document-edit-symbolic")
-                .valign(gtk::Align::Center)
-                .tooltip_text(format!("Edit {}", sound.name))
-                .build();
-            edit.update_property(&[gtk::accessible::Property::Label(&format!(
-                "Edit {}",
-                sound.name
-            ))]);
-            edit.set_widget_name(&format!("soundboard-edit-{}", sound.id));
-            let (submit, edit_sound, parent) =
-                (self.submit.clone(), sound.clone(), self.window.downgrade());
-            let categories = library.categories.clone();
-            edit.connect_clicked(move |_| {
-                if let Some(parent) = parent.upgrade() {
-                    super::soundboard_editor::edit(
-                        &parent,
-                        edit_sound.clone(),
-                        &categories,
-                        submit.clone(),
-                    );
-                }
-            });
-            row.add_suffix(&edit);
-            let play = gtk::Button::builder()
-                .icon_name("media-playback-start-symbolic")
-                .valign(gtk::Align::Center)
-                .sensitive(can_play)
-                .tooltip_text(format!("Play {}", sound.name))
-                .build();
-            play.set_widget_name(&format!("soundboard-play-{}", sound.id));
-            play.update_property(&[gtk::accessible::Property::Label(&format!(
-                "Play {}",
-                sound.name
-            ))]);
-            let (submit, id) = (self.submit.clone(), sound.id.clone());
-            play.connect_clicked(move |_| submit(AppCommand::PlaySound { sound: id.clone() }));
-            row.add_suffix(&play);
-            let stop = gtk::Button::builder()
-                .icon_name("media-playback-stop-symbolic")
-                .valign(gtk::Align::Center)
-                .tooltip_text(format!("Stop {}", sound.name))
-                .build();
-            stop.set_widget_name(&format!("soundboard-stop-{}", sound.id));
-            stop.update_property(&[gtk::accessible::Property::Label(&format!(
-                "Stop {}",
-                sound.name
-            ))]);
-            let (submit, id) = (self.submit.clone(), sound.id.clone());
-            stop.connect_clicked(move |_| submit(AppCommand::StopSound { sound: id.clone() }));
-            row.add_suffix(&stop);
-            list.append(&row);
+            members
+                .entry(sound.category.as_deref())
+                .or_default()
+                .push(sound);
         }
-        if !library.sounds.is_empty() {
-            self.body.append(&list);
+        for category in library
+            .categories
+            .iter()
+            .map(Some)
+            .chain(std::iter::once(None))
+        {
+            let id = category.map(|category| category.id.as_str());
+            let Some(sounds) = members.remove(&id) else {
+                continue;
+            };
+            let group = adw::PreferencesGroup::builder()
+                .title(category.map_or("Uncategorized", |category| category.name.as_str()))
+                .build();
+            group.set_widget_name(&format!(
+                "soundboard-group-{}",
+                id.unwrap_or("uncategorized")
+            ));
+            let list = gtk::ListBox::new();
+            list.set_selection_mode(gtk::SelectionMode::None);
+            list.add_css_class("boxed-list");
+            for sound in sounds {
+                let row = adw::ActionRow::builder()
+                    .title(&sound.name)
+                    .subtitle(format!("{:.1} seconds", sound.frames as f64 / 48000.0))
+                    .build();
+                let modes =
+                    gtk::DropDown::from_strings(&["Play / stop", "Restart", "Overlap", "Loop"]);
+                modes.set_valign(gtk::Align::Center);
+                let options = [
+                    PlaybackMode::PlayStop,
+                    PlaybackMode::Restart,
+                    PlaybackMode::Overlap,
+                    PlaybackMode::Loop,
+                ];
+                modes.set_selected(
+                    options
+                        .iter()
+                        .position(|mode| *mode == sound.playback.mode)
+                        .unwrap() as u32,
+                );
+                modes.set_tooltip_text(Some("Playback behavior"));
+                let (submit, expected, id) =
+                    (self.submit.clone(), library.clone(), sound.id.clone());
+                modes.connect_selected_notify(move |dropdown| {
+                    let Some(mode) = options.get(dropdown.selected() as usize) else {
+                        return;
+                    };
+                    let mut next = (*expected).clone();
+                    if let Some(sound) = next.sounds.iter_mut().find(|sound| sound.id == id) {
+                        sound.playback.mode = *mode;
+                    }
+                    submit(AppCommand::UpdateSoundboard {
+                        expected: expected.clone(),
+                        library: Arc::new(next),
+                    });
+                });
+                row.add_suffix(&modes);
+                let edit = gtk::Button::builder()
+                    .icon_name("document-edit-symbolic")
+                    .valign(gtk::Align::Center)
+                    .tooltip_text(format!("Edit {}", sound.name))
+                    .build();
+                edit.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "Edit {}",
+                    sound.name
+                ))]);
+                edit.set_widget_name(&format!("soundboard-edit-{}", sound.id));
+                let (submit, edit_sound, parent) =
+                    (self.submit.clone(), sound.clone(), self.window.downgrade());
+                let categories = library.categories.clone();
+                edit.connect_clicked(move |_| {
+                    if let Some(parent) = parent.upgrade() {
+                        super::soundboard_editor::edit(
+                            &parent,
+                            edit_sound.clone(),
+                            &categories,
+                            submit.clone(),
+                        );
+                    }
+                });
+                row.add_suffix(&edit);
+                let play = gtk::Button::builder()
+                    .icon_name("media-playback-start-symbolic")
+                    .valign(gtk::Align::Center)
+                    .sensitive(can_play)
+                    .tooltip_text(format!("Play {}", sound.name))
+                    .build();
+                play.set_widget_name(&format!("soundboard-play-{}", sound.id));
+                play.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "Play {}",
+                    sound.name
+                ))]);
+                let (submit, id) = (self.submit.clone(), sound.id.clone());
+                play.connect_clicked(move |_| submit(AppCommand::PlaySound { sound: id.clone() }));
+                row.add_suffix(&play);
+                let stop = gtk::Button::builder()
+                    .icon_name("media-playback-stop-symbolic")
+                    .valign(gtk::Align::Center)
+                    .tooltip_text(format!("Stop {}", sound.name))
+                    .build();
+                stop.set_widget_name(&format!("soundboard-stop-{}", sound.id));
+                stop.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "Stop {}",
+                    sound.name
+                ))]);
+                let (submit, id) = (self.submit.clone(), sound.id.clone());
+                stop.connect_clicked(move |_| submit(AppCommand::StopSound { sound: id.clone() }));
+                row.add_suffix(&stop);
+                list.append(&row);
+            }
+            group.add(&list);
+            self.body.append(&group);
         }
     }
 }

@@ -265,3 +265,12 @@ removal and up/down placement. Boundary moves are disabled. Rename keeps the
 observed category as its concurrency guard; removal explicitly describes retained
 sounds. GTK checks also cover rename dispatch and placement by category identity.
 These newer controls still await installed GTK and visual verification.
+
+Nix source run `47438839622` passed the semantic category regression, the
+output-replacement retirement-pass regression and targeted overlapping-voice
+stop test. Ignored GTK tests are not included in that acceptance.
+The sound list now groups entries in saved category order, preserving sound
+order within each group and placing Uncategorized last. Empty groups are omitted
+from playback but remain in category management. The GTK case checks reordered
+groups and that category removal keeps the sound playable in Uncategorized;
+this newest grouping check awaits the installed runner.
