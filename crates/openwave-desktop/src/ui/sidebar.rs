@@ -707,6 +707,13 @@ impl Sidebar {
                     DeviceSetting::LowCut(value) => low_cut = Some(value),
                     DeviceSetting::Expander(value) => expander = Some(value),
                     DeviceSetting::VoiceTune(value) => voice_tune = Some(value),
+                    DeviceSetting::CalibrationDynamics { settings, .. } => {
+                        if hardware_dynamics.is_some() {
+                            hardware_dynamics = Some(settings.dynamics());
+                            expander = expander.map(|_| true);
+                            compressor = compressor.map(|_| true);
+                        }
+                    }
                     DeviceSetting::HardwareDsp(parameter, value) => {
                         if let Some(dynamics) = hardware_dynamics.as_mut() {
                             dynamics.insert(parameter, value);
@@ -904,6 +911,68 @@ fn info_row(expander: &adw::ExpanderRow, title: &str) -> gtk::Label {
 mod tests {
     use super::*;
     use crate::ui::test_support::{Rig, descendants, icons, unit};
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn calibration_dynamics_intent_projects_and_clears_without_emitting_edits() {
+        use openwave_core::{
+            calibration::{Mk2DynamicsReference, Mk2DynamicsSettings, propose_mk2_dynamics},
+            model::Observation,
+            profiles::ProfileId,
+            protocol::ConfigBuffer,
+        };
+        adw::init().unwrap();
+        let mut mk2 = unit("MK2", 1, 0.0);
+        mk2.id.profile = ProfileId::WaveXlrMk2;
+        mk2.info.firmware = "1.0.15".into();
+        let mut state =
+            ConfigBuffer::decode_vendor(ProfileId::WaveXlrMk2, &[0; 38], &[0; 2], &[0; 6])
+                .unwrap()
+                .with_firmware("1.0.15")
+                .state();
+        let original = propose_mk2_dynamics(&[-70.0; 180], &[-25.0; 300]).unwrap();
+        state.hardware_dynamics = Some(original.parameters.clone());
+        state.expander = Some(false);
+        state.compressor = Some(false);
+        let reference = Mk2DynamicsReference::from_state(&state).unwrap();
+        mk2.state = Observation::Known(state);
+        let proposed = propose_mk2_dynamics(&[-60.0; 180], &[-15.0; 300]).unwrap();
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let received = commands.clone();
+        let sidebar = Sidebar::new(
+            icons(),
+            Rc::new(move |command| received.borrow_mut().push(command)),
+        );
+        let mut snapshot = AppSnapshot {
+            lifecycle: Lifecycle::Running,
+            selected_unit: Some(mk2.id),
+            units: vec![mk2.clone()].into(),
+            ..Default::default()
+        };
+        sidebar.render(Arc::new(snapshot.clone()));
+        Arc::make_mut(&mut snapshot.unit_intents).insert(
+            mk2.id,
+            vec![DeviceSetting::CalibrationDynamics {
+                reference,
+                settings: Mk2DynamicsSettings::from_dynamics(&proposed.parameters).unwrap(),
+            }],
+        );
+        sidebar.render(Arc::new(snapshot.clone()));
+        assert!(sidebar.expander.is_active() && sidebar.compressor.is_active());
+        for (parameter, slider) in &sidebar.hardware_dynamics {
+            assert_eq!(slider.widget().value(), proposed.parameters[parameter]);
+        }
+        Arc::make_mut(&mut snapshot.unit_intents).clear();
+        sidebar.render(Arc::new(snapshot));
+        assert!(!sidebar.expander.is_active() && !sidebar.compressor.is_active());
+        for (parameter, slider) in &sidebar.hardware_dynamics {
+            assert_eq!(slider.widget().value(), original.parameters[parameter]);
+        }
+        assert!(
+            commands.borrow().is_empty(),
+            "rendering must not issue device writes"
+        );
+    }
 
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]

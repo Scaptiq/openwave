@@ -7,6 +7,14 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Both workflows at `2bf579f` failed compilation because the sidebar's exhaustive
+pending-intent match omitted `CalibrationDynamics`. The sidebar now projects
+that proposal onto the expander/compressor switches and all dynamics sliders,
+then returns to observed values when the intent clears. A private GTK regression
+checks both transitions and that rendering emits no commands. Linux acceptance
+of this correction is pending; the later dialog revision contains the same
+missing-match defect until this correction is included.
+
 The calibration UI now offers a separate device-dynamics review when measured
 speech and observed MK.2 controls support a candidate. That review lists all ten
 parameters, explains that expander/compressor are enabled without changing gain
