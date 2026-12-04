@@ -91,8 +91,12 @@ impl EffectRequest {
         }
         let parameters = plugin.get_parameters()?;
         for (id, value) in &self.parameters {
-            if !parameters.iter().any(|parameter| parameter.id == *id) {
-                return Err(format!("unknown plugin parameter {id}").into());
+            let parameter = parameters
+                .iter()
+                .find(|parameter| parameter.id == *id)
+                .ok_or_else(|| format!("unknown plugin parameter {id}"))?;
+            if parameter.is_read_only {
+                return Err(format!("plugin parameter {id} is read-only").into());
             }
             plugin.set_parameter(*id, *value)?;
         }

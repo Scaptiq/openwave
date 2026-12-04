@@ -399,23 +399,31 @@ impl IEditControllerTrait for GainController {
     }
 
     unsafe fn getParameterCount(&self) -> i32 {
-        2
+        3
     }
 
     unsafe fn getParameterInfo(&self, param_index: i32, info: *mut ParameterInfo) -> tresult {
         match param_index {
-            0 | 1 => {
+            0 | 1 | 2 => {
                 let info = &mut *info;
 
                 info.id = param_index as u32;
-                let name = if param_index == 0 { "Gain" } else { "Bias" };
+                let name = match param_index {
+                    0 => "Gain",
+                    1 => "Bias",
+                    _ => "Status",
+                };
                 copy_wstring(name, &mut info.title);
                 copy_wstring(name, &mut info.shortTitle);
                 copy_wstring("", &mut info.units);
                 info.stepCount = 0;
                 info.defaultNormalizedValue = if param_index == 0 { 1.0 } else { 0.5 };
                 info.unitId = 0;
-                info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate as i32;
+                info.flags = if param_index == 2 {
+                    ParameterInfo_::ParameterFlags_::kIsReadOnly as i32
+                } else {
+                    ParameterInfo_::ParameterFlags_::kCanAutomate as i32
+                };
 
                 kResultOk
             }
@@ -435,6 +443,14 @@ impl IEditControllerTrait for GainController {
             0 => {
                 let display = value_normalized.to_string();
                 copy_wstring(&display, slice);
+                kResultOk
+            }
+            1 => {
+                copy_wstring(&(value_normalized - 0.5).to_string(), slice);
+                kResultOk
+            }
+            2 => {
+                copy_wstring("Ready", slice);
                 kResultOk
             }
             _ => kInvalidArgument,
@@ -482,6 +498,7 @@ impl IEditControllerTrait for GainController {
         match id {
             0 => self.gain.get(),
             1 => self.bias.get(),
+            2 => 0.5,
             _ => 0.0,
         }
     }

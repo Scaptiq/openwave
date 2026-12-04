@@ -123,12 +123,25 @@ validation. It returns only unique audio classes for the picker; controller
 classes are excluded. Local tests
 cover malformed reports and decoding an actual native fixture's probe report;
 the installed Linux inspection path is exercised by the smoke suite.
+Parameter inspection now loads the exact class with its saved state and draft
+overrides in the bounded worker. It returns validated normalized values,
+read-only flags, controller-formatted values and labels for small discrete
+ranges. The native fixture test verifies opaque-state restoration before
+inspection and a display value that differs from its normalized position.
+Read-only overrides are rejected by the audio loader. Parameter controls and
+native editor embedding are not yet wired into the GTK dialog.
 
 [Run 47356659889](https://github.com/Scaptiq/openwave/actions/runs/47356659889)
 compiled the mixer integration and passed the new controller scene round-trip
 test. It stopped at an older exact scene assertion that omitted `plugins: []`.
 The assertion now includes the explicit empty chain needed to clear plugins on
 recall; mixer routing and installed app PCM acceptance are still pending.
+
+[Run 47357447584](https://github.com/Scaptiq/openwave/actions/runs/47357447584)
+passed native behavior tests, including the plugin routing regression, but
+stopped at installation's executable-version check: Clap used the package name
+for the live worker. Live/probe CLI names are now explicit. Installed audio and
+GTK acceptance still require a subsequent completed run.
 A successful scan is not audio-hosting
 acceptance. Keep plugin loading outside the GTK/controller process and publish
 the processed source to the existing shared input path so all mix sends receive

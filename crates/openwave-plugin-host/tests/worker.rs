@@ -119,6 +119,65 @@ fn real_vst3_gain_processes_stereo_and_rejects_mismatched_state() {
     // No parameter override: only opaque processor/controller state can restore
     // the quarter gain in a new worker/plugin instance.
     request["parameters"] = json!({});
+    let parameter_request = root.path().join("parameter-request.json");
+    fs::write(&parameter_request, serde_json::to_vec(&request).unwrap()).unwrap();
+    let parameter_report = root.path().join("parameter-report.json");
+    let probe = Command::new(env!("CARGO_BIN_EXE_openwave-plugin-probe"))
+        .arg("--request")
+        .arg(&parameter_request)
+        .arg("--report")
+        .arg(&parameter_report)
+        .output()
+        .unwrap();
+    assert!(
+        probe.status.success(),
+        "{}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    let entry = serde_json::from_value(json!({"id":"gain", "module":module,
+        "class_id":request["class_id"], "state":request["state"]}))
+    .unwrap();
+    let parameters = openwave_core::plugins::ParameterReport::decode(
+        &fs::read(parameter_report).unwrap(),
+        &entry,
+    )
+    .unwrap();
+    let gain = parameters
+        .parameters
+        .iter()
+        .find(|parameter| parameter.id == 0)
+        .unwrap();
+    assert_eq!(
+        gain.value, 0.25,
+        "inspection must restore the opaque state before reading values"
+    );
+    assert_eq!(gain.display.as_deref(), Some("0.25"));
+    assert!(!gain.read_only);
+    let bias = parameters
+        .parameters
+        .iter()
+        .find(|parameter| parameter.id == 1)
+        .unwrap();
+    assert_eq!(bias.value, 0.5);
+    assert_eq!(
+        bias.display.as_deref(),
+        Some("0"),
+        "native formatting differs from the normalized value"
+    );
+    assert!(
+        parameters
+            .parameters
+            .iter()
+            .find(|parameter| parameter.id == 2)
+            .unwrap()
+            .read_only
+    );
+    let mut read_only = request.clone();
+    read_only["parameters"] = json!({"2": 0.75});
+    let rejected = worker(root.path(), &read_only, "read-only");
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("read-only"));
+    assert!(!root.path().join("output-read-only.f32").exists());
     let restored = worker(root.path(), &request, "restored");
     assert!(
         restored.status.success(),

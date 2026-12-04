@@ -10,6 +10,7 @@ mod linux {
 
     #[derive(Parser)]
     #[command(
+        name = "openwave-plugin-live",
         version,
         about = "Run a VST3 chain as an explicitly linked PipeWire DSP node"
     )]

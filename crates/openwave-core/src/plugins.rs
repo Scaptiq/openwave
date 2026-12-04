@@ -75,6 +75,84 @@ pub struct PluginState {
     pub state: Vec<u8>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginParameter {
+    pub id: u32,
+    pub name: String,
+    pub value: f64,
+    pub default: f64,
+    pub unit: String,
+    pub step_count: u32,
+    pub read_only: bool,
+    /// The plugin controller's own display string, if it supports formatting.
+    pub display: Option<String>,
+    /// Controller-formatted labels for small discrete ranges; otherwise empty.
+    pub choices: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParameterReport {
+    pub schema: u32,
+    pub module: PathBuf,
+    pub class_id: String,
+    pub parameters: Vec<PluginParameter>,
+}
+
+impl ParameterReport {
+    pub fn decode(bytes: &[u8], entry: &PluginEntry) -> Result<Self> {
+        if bytes.len() > 16 * 1024 * 1024 {
+            return Err(OperationError::invalid(
+                "Plugin parameter report is too large",
+            ));
+        }
+        let report: Self = serde_json::from_slice(bytes)?;
+        report.validate(entry)?;
+        Ok(report)
+    }
+    pub fn validate(&self, entry: &PluginEntry) -> Result<()> {
+        entry.validate()?;
+        if self.schema != 1
+            || self.module != entry.module
+            || !self.class_id.eq_ignore_ascii_case(&entry.class_id)
+        {
+            return Err(OperationError::invalid(
+                "Plugin parameter report identity mismatch",
+            ));
+        }
+        if self.parameters.len() > 4096 {
+            return Err(OperationError::invalid(
+                "Plugin exposes too many parameters",
+            ));
+        }
+        let text_valid = |value: &str| value.len() <= 4096 && !value.contains('\0');
+        let mut ids = HashSet::new();
+        for parameter in &self.parameters {
+            if !ids.insert(parameter.id)
+                || !parameter.value.is_finite()
+                || !(0.0..=1.0).contains(&parameter.value)
+                || !parameter.default.is_finite()
+                || !(0.0..=1.0).contains(&parameter.default)
+                || !text_valid(&parameter.name)
+                || !text_valid(&parameter.unit)
+                || parameter
+                    .display
+                    .as_ref()
+                    .is_some_and(|value| !text_valid(value))
+                || parameter.choices.iter().any(|value| !text_valid(value))
+                || (!parameter.choices.is_empty()
+                    && (parameter.step_count == 0
+                        || parameter.step_count > 128
+                        || parameter.choices.len() != parameter.step_count as usize + 1))
+            {
+                return Err(OperationError::invalid("Invalid plugin parameter metadata"));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginEntry {

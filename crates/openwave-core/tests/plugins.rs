@@ -2,6 +2,32 @@ use openwave_core::{model::normalize_sources, scenes::SourcePatch};
 use serde_json::json;
 
 #[test]
+fn parameter_reports_reject_foreign_classes_duplicate_ids_and_invalid_ranges() {
+    use openwave_core::plugins::{ParameterReport, PluginEntry};
+    let module = std::env::current_dir().unwrap().join("fixture.vst3");
+    let entry: PluginEntry = serde_json::from_value(json!({"id":"gain", "module":module,
+        "class_id":"4F50454E574156454741494E00000001"}))
+    .unwrap();
+    let value = json!({"schema":1,"module":module,"class_id":entry.class_id,"parameters":[{
+        "id":7,"name":"Mode","value":0.5,"default":0.0,"unit":"","step_count":2,
+        "read_only":false,"display":"Speech","choices":["Music","Speech","Off"]
+    }]});
+    let mut report: ParameterReport = serde_json::from_value(value.clone()).unwrap();
+    ParameterReport::decode(&serde_json::to_vec(&value).unwrap(), &entry).unwrap();
+    report.parameters.push(report.parameters[0].clone());
+    assert!(report.validate(&entry).is_err());
+    report.parameters.pop();
+    report.parameters[0].value = f64::NAN;
+    assert!(report.validate(&entry).is_err());
+    report.parameters[0].value = 0.5;
+    report.parameters[0].choices.pop();
+    assert!(report.validate(&entry).is_err());
+    report.parameters[0].choices.clear();
+    report.class_id = "00000000000000000000000000000000".into();
+    assert!(report.validate(&entry).is_err());
+}
+
+#[test]
 fn inspection_accepts_only_unique_audio_classes_for_the_requested_module() {
     use openwave_core::plugins::decode_inspection;
     let module = std::env::current_dir().unwrap().join("fixture.vst3");
