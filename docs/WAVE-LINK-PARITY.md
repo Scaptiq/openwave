@@ -7,6 +7,15 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Full installed run 47399985514 at `afeefea` passed 20 GTK cases and 21 PCM
+reports, all checking 96,000 frames with 480-frame RMS windows. This accepts the
+capture-tap probe and transaction revision, not later queue/worker changes.
+Nix source run 47401417848 at `2e17475` passed controller expiration on observed
+input changes and direct USB checks around capture, including tap restoration
+after rejected measurements. Later session-reference propagation (`84c5cae`)
+and refusal of host-only fallback for identified unbound MK.2 inputs (`596c78f`)
+remain under test. Physical hardware validation is still outstanding.
+
 Nix source run 47400506010 at `5396fc6` passed the device-owner capture queue
 regression, including serialization, cancellation and waiting for cleanup.
 Calibration-worker integration at `903bdb0` passed Nix source run
