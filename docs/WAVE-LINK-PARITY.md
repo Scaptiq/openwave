@@ -128,8 +128,14 @@ overrides in the bounded worker. It returns validated normalized values,
 read-only flags, controller-formatted values and labels for small discrete
 ranges. The native fixture test verifies opaque-state restoration before
 inspection and a display value that differs from its normalized position.
-Read-only overrides are rejected by the audio loader. Parameter controls and
-native editor embedding are not yet wired into the GTK dialog.
+Read-only overrides are rejected by the audio loader. Each plugin row now opens
+a generic parameter dialog after background inspection of that exact draft.
+Small discrete ranges use controller-provided labels; continuous controls use
+explicit percent positions and show the controller's value at opening, without
+pretending normalized values are Hz/dB. Edits remain staged until both the
+parameter dialog and chain are applied; changed instances reject stale results.
+Native editor embedding and dynamic formatted values during editing remain open.
+The new GTK parameter interaction test and its screenshot await Linux execution.
 
 [Run 47356659889](https://github.com/Scaptiq/openwave/actions/runs/47356659889)
 compiled the mixer integration and passed the new controller scene round-trip

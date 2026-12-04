@@ -14,6 +14,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+mod parameters;
 
 struct Editor {
     dialog: glib::WeakRef<adw::Dialog>,
@@ -212,6 +213,19 @@ impl Editor {
                 }
             });
             row.append(&enabled);
+            let parameters = gtk::Button::from_icon_name("preferences-system-symbolic");
+            parameters.add_css_class("flat");
+            parameters.set_tooltip_text(Some("Plugin parameters"));
+            parameters.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Parameters: {name}"
+            ))]);
+            let (weak, id) = (Rc::downgrade(self), entry.id.clone());
+            parameters.connect_clicked(move |_| {
+                if let Some(state) = weak.upgrade() {
+                    state.inspect_parameters(&id);
+                }
+            });
+            row.append(&parameters);
             for (icon, label, delta) in [
                 ("go-up-symbolic", "Move plugin up", -1isize),
                 ("go-down-symbolic", "Move plugin down", 1),
@@ -297,6 +311,58 @@ impl Editor {
             state.update_actions();
         });
     }
+
+    fn inspect_parameters(self: &Rc<Self>, id: &str) {
+        if self.cancel.borrow().is_some() {
+            return;
+        }
+        let Some(entry) = self
+            .draft
+            .borrow()
+            .iter()
+            .find(|entry| entry.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        *self.cancel.borrow_mut() = Some(cancelled.clone());
+        self.status.set_text("Reading plugin parameters…");
+        self.update_actions();
+        let (send, receive) = async_channel::bounded(1);
+        let inspected = entry.clone();
+        std::thread::spawn(move || {
+            let result = openwave_runtime::paths::RuntimePaths::discover().and_then(|paths| {
+                openwave_runtime::plugins::inspect_parameters(&paths, &inspected, cancelled)
+            });
+            let _ = send.send_blocking(result);
+        });
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let result = receive.recv().await;
+            let Some(state) = weak.upgrade().filter(|state| !state.closed.get()) else {
+                return;
+            };
+            state.cancel.borrow_mut().take();
+            let unchanged = state.draft.borrow().iter().any(|current| current == &entry);
+            match result {
+                Ok(Ok(report)) if unchanged => {
+                    state.status.set_text("");
+                    parameters::present(&state, entry, report);
+                }
+                Ok(Ok(_)) => state
+                    .status
+                    .set_text("This plugin changed while loading. Open its parameters again."),
+                Ok(Err(error)) => state
+                    .status
+                    .set_text(&format!("Could not read parameters: {error}")),
+                Err(_) => state
+                    .status
+                    .set_text("Parameter inspection stopped. Try again."),
+            }
+            state.update_actions();
+        });
+    }
 }
 
 #[cfg(test)]
@@ -309,6 +375,7 @@ mod tests {
     fn plugin_edits_are_drafts_and_keep_instance_identity() {
         adw::init().expect("private GTK display");
         let window = adw::Window::new();
+        window.set_default_size(900, 700);
         window.present();
         let mut source = Source::new("Music".into(), openwave_core::model::SourceKind::App);
         source.plugins = serde_json::from_value(serde_json::json!([
