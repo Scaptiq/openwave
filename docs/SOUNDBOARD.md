@@ -454,3 +454,9 @@ defaults to enabled, which can interpret or discard user names containing markup
 characters. The GTK case checks the actual label text for `<b>Applause</b> & echo`
 and `<Music> & effects`, preserving the entered names literally. Installed
 verification of this correction remains pending.
+
+Nix source run `47445160160` passed progress revision `7ea8ba0`, including the
+trim/overlap/restart/loop progress regression, block-position worker test, session
+teardown test and controller import/admission regression. This verifies Linux
+compilation and non-display tests of the progress pipeline; the installed GTK
+capture and real PipeWire progress assertions remain a separate pending gate.
