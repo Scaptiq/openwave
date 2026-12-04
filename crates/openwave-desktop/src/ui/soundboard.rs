@@ -205,6 +205,20 @@ mod tests {
         assert!(play().is_sensitive());
         assert!(view.status.text().contains("Active sounds: 2"));
         assert!(commands.borrow().is_empty());
+        let normal = view.latest.borrow().clone();
+        let mut rejected = (*normal).clone();
+        rejected.errors = Arc::new(vec![openwave_core::model::OperationIssue {
+            target: "soundboard-command".into(),
+            message: "Sound changed; review it before removing".into(),
+        }]);
+        view.render(Arc::new(rejected));
+        assert_eq!(
+            view.status.text(),
+            "Sound changed; review it before removing"
+        );
+        assert!(commands.borrow().is_empty());
+        view.render(normal);
+        assert!(view.status.text().contains("Active sounds: 2"));
         let mut grouped = (*view.latest.borrow().clone()).clone();
         let mut library = (**grouped.soundboard.known().unwrap()).clone();
         library.sounds[0].category = Some("effects".into());
@@ -552,10 +566,7 @@ impl SoundboardWindow {
             .map(|source| (source.id.clone(), source.name.clone()))
             .collect();
         let available = snapshot.soundboard_output.is_some();
-        let issue =
-            snapshot.errors.iter().rev().find(|issue| {
-                issue.target == "soundboard-playback" || issue.target == "soundboard"
-            });
+        let issue = snapshot.soundboard_issues().next_back();
         let message = if let Some(id) = &snapshot.soundboard_loading {
             let name = library
                 .sounds

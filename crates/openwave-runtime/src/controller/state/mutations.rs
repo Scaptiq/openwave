@@ -14,11 +14,41 @@ impl Controller {
             self.finish(id, CommandOutcome::Cancelled);
             return;
         }
+        let soundboard_command = matches!(
+            &command,
+            AppCommand::RemoveSound { .. }
+                | AppCommand::ShuffleSoundCategory { .. }
+                | AppCommand::PlaceSound { .. }
+                | AppCommand::CreateSoundCategory { .. }
+                | AppCommand::RenameSoundCategory { .. }
+                | AppCommand::RemoveSoundCategory { .. }
+                | AppCommand::PlaceSoundCategory { .. }
+                | AppCommand::SetSoundboardOutput { .. }
+                | AppCommand::EditSound { .. }
+                | AppCommand::SetSoundboardGain { .. }
+                | AppCommand::SetSoundboardMultiple { .. }
+                | AppCommand::PlaySound { .. }
+                | AppCommand::StopSound { .. }
+                | AppCommand::StopSoundboard
+                | AppCommand::ImportSound { .. }
+                | AppCommand::CancelSoundImport { .. }
+                | AppCommand::ReloadSoundboard
+                | AppCommand::UpdateSoundboard { .. }
+        );
+        // Admission failures (stale edits, unavailable output, queue pressure)
+        // must reach the same surface as later decoding/transport failures.
+        // A new Soundboard attempt replaces only its previous command error.
+        let target = if soundboard_command {
+            self.clear_issue("soundboard-command");
+            "soundboard-command"
+        } else {
+            "command"
+        };
         if let Err(error) = self.execute(id, command) {
             if let Some(request) = self.requests.get_mut(&id) {
                 request.waiting = false;
             }
-            self.operation_failure(Some(id), "command".into(), error);
+            self.operation_failure(Some(id), target.into(), error);
         }
         self.advance_handovers();
         self.finish_if_ready(id);

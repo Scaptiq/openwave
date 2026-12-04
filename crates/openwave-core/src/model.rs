@@ -874,6 +874,16 @@ impl Default for AppSnapshot {
 }
 
 impl AppSnapshot {
+    /// Shared error projection for the Soundboard UI and remote clients.
+    pub fn soundboard_issues(&self) -> impl DoubleEndedIterator<Item = &OperationIssue> {
+        self.errors.iter().filter(|issue| {
+            matches!(
+                issue.target.as_str(),
+                "soundboard" | "soundboard-playback" | "soundboard-command"
+            )
+        })
+    }
+
     /// Remote playback metadata deliberately omits asset hashes and filesystem paths.
     pub fn action_soundboard(&self) -> Result<String> {
         let library = self.soundboard.known();
@@ -901,7 +911,7 @@ impl AppSnapshot {
             "pending_gain": self.pending_soundboard_gain,
             "importing": self.soundboard_import.is_some(),
             "loading_sound": self.soundboard_loading, "active_voices": self.soundboard_voices,
-            "errors": self.errors.iter().filter(|issue| issue.target == "soundboard-playback" || issue.target == "soundboard").collect::<Vec<_>>(),
+            "errors": self.soundboard_issues().collect::<Vec<_>>(),
         }))?)
     }
     pub fn action_snapshot(&self) -> Result<String> {

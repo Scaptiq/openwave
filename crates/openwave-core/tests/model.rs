@@ -33,6 +33,16 @@ fn remote_soundboard_state_distinguishes_unavailable_and_omits_managed_assets() 
     snapshot.soundboard = Observation::Known(std::sync::Arc::new(library));
     snapshot.soundboard_loading = Some("sound".into());
     snapshot.soundboard_voices = 2;
+    snapshot.errors = std::sync::Arc::new(vec![
+        OperationIssue {
+            target: "soundboard-command".into(),
+            message: "Sound changed; review it before removing".into(),
+        },
+        OperationIssue {
+            target: "command".into(),
+            message: "Unrelated mixer failure".into(),
+        },
+    ]);
     let text = snapshot.action_soundboard().unwrap();
     assert!(!text.contains(&"a".repeat(64)) && !text.contains(&"b".repeat(64)));
     let state: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -42,6 +52,8 @@ fn remote_soundboard_state_distinguishes_unavailable_and_omits_managed_assets() 
     assert_eq!(state["sounds"][0]["id"], "sound");
     assert_eq!(state["sounds"][0]["playback"]["gain"], 0.5);
     assert!(state["sounds"][0].get("asset").is_none());
+    assert_eq!(state["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(state["errors"][0]["target"], "soundboard-command");
 }
 
 #[test]

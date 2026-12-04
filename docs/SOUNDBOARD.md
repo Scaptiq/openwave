@@ -399,3 +399,13 @@ The ignored GTK case now additionally sends actual X11 key events to its focused
 application window and asserts exactly one target action, removal of old keys,
 canonical duplicate refusal and no dispatch after output loss. This extension
 awaits installed CI; it tests key-to-action dispatch, not key-to-PCM playback.
+
+Soundboard command-admission failures now have their own error target and share
+the UI/remote error projection with library and playback failures. Previously,
+stale edits, queue pressure and unavailable outputs were reported only as generic
+controller command errors, leaving the Soundboard's status unchanged. A new
+Soundboard attempt clears its previous admission error; unrelated commands do
+not clear it, and library/transport errors are retained. The local model suite
+passes (10 tests); controller rejection/recovery and GTK status regression checks
+await Linux CI. This fixes missing feedback, not the unexplained intermittent
+Shuffle activation failure.

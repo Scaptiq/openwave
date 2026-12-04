@@ -1855,6 +1855,18 @@ fn controller_import_publishes_only_after_decode_and_keeps_saved_settings() {
             matches!(f.outcome(shuffle), CommandOutcome::Rejected(error) if error.code == ErrorCode::Unavailable),
             "failed target admission must release the shuffle reservation, not leave Busy"
         );
+        let snapshot = f.handle.snapshot();
+        let visible: Value = serde_json::from_str(&snapshot.action_soundboard().unwrap()).unwrap();
+        assert!(
+            visible["errors"].as_array().unwrap().iter().any(|issue| {
+                issue["target"] == "soundboard-command"
+                    && issue["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("available soundboard app channel")
+            }),
+            "rejected playback must be visible to Soundboard clients"
+        );
     }
     assert!(matches!(
         f.outcome(stop_one),
@@ -1869,6 +1881,12 @@ fn controller_import_publishes_only_after_decode_and_keeps_saved_settings() {
     ));
     let stop = f.submit(AppCommand::StopSoundboard);
     assert!(matches!(f.outcome(stop), CommandOutcome::Applied { .. }));
+    assert!(
+        !f.handle
+            .snapshot()
+            .soundboard_issues()
+            .any(|issue| issue.target == "soundboard-command")
+    );
     assert!(f.handle.snapshot().soundboard_loading.is_none());
     assert_eq!(f.handle.snapshot().soundboard_voices, 0);
     assert!(!std::fs::read_dir(f.root.path()).unwrap().any(|entry| {
