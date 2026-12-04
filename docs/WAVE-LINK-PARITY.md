@@ -23,7 +23,10 @@ The full Ubuntu installed run 47390092675 also passed: 18 GTK cases and
 Subsequent commits add serialized meter polling and a sidebar Hardware levels
 section; their acceptance remains pending. Build checks found a duplicate
 legacy method name and incorrect GTK test subtitle types; both were corrected
-by `b8d5883`. This is not physical calibration evidence.
+by `b8d5883`. Nix source run 47392325938 passed the actual meter transport,
+read-only probe and independent-error/recovery tests at that revision. The GTK
+case is compiled but ignored in Nix; the Ubuntu display/audio run 47392325948
+is still in progress. This is not physical calibration evidence.
 
 [Run 47377222283](https://github.com/Scaptiq/openwave/actions/runs/47377222283)
 at `99921fe` completed successfully on Linux. It covers the installed app,

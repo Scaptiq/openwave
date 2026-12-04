@@ -134,7 +134,10 @@ client or thread. Meter observations are separate from configuration and
 connection status: a failed meter read clears that observation to unavailable,
 keeps controls/status usable, and retries on the next poll. Configuration
 writes return no fabricated or stale meter reading. Meter samples are not
-stored in scenes. Runtime recovery/model-gate regression acceptance is pending;
+stored in scenes. Runtime recovery and model/firmware gating passed in
+[Nix source run 47392325938](https://github.com/Scaptiq/openwave/actions/runs/47392325938)
+at `b8d5883`; the display-dependent GTK case is compiled but ignored in this
+source check and must pass the separate installed Ubuntu runner.
 The sidebar now exposes the observations in a read-only Hardware levels
 section: six stereo measurement points and expander/compressor reduction,
 detector and output. Measurement floor, initial read and failed reads are
