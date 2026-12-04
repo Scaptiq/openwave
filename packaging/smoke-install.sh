@@ -93,7 +93,7 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
     # Nix wrappers and their store dependencies are available read-only; neither
     # /run/current-system nor a home/profile directory is exposed to the sandbox.
     mkdir -p "$output/bin"
-    for tool in bash env dbus-run-session dbus-daemon dbus-uuidgen Xvfb xdotool import jq pipewire pipewire-pulse wireplumber pw-dump pw-cli pw-link pw-loopback pw-cat pw-top pactl pacat wpctl amixer aplay timeout sleep mkdir chmod cat cp cmp rm sha256sum date tee; do
+    for tool in bash env dbus-run-session dbus-daemon dbus-uuidgen Xvfb xdotool import jq pipewire pipewire-pulse wireplumber pw-dump pw-cli pw-link pw-loopback pw-cat pw-top pactl pacat wpctl amixer aplay timeout stdbuf sleep mkdir chmod cat cp cmp rm sha256sum date tee; do
         executable=$(type -P "$tool") || { echo "Missing smoke capability: $tool" >&2; exit 1; }
         executable=$(realpath "$executable")
         ln -s -- "$executable" "$output/bin/$tool"
@@ -458,14 +458,13 @@ assert_state '.sources[] | select(.id == "music") | .level == 0.5'
 /smoke-control assert-routes
 # Simultaneous taps distinguish source starvation, mix-send loss and the final
 # virtual-source bridge. Every tap retains the same strict continuity checks.
-start audio_stats_pid audio-stats.log timeout 15 stdbuf -oL pw-top --batch-mode --iterations=12
+start audio_stats_pid audio-stats.log stdbuf -oL pw-top --batch-mode --iterations=300
 start intake_probe_pid intake-probe.log /smoke-control record openwave_src_music /work/evidence/source-intake.f32 0.25
 start mix_probe_pid mix-probe.log /smoke-control record openwave_personal_mix /work/evidence/source-mix.f32 0.002
 baseline_status=0
 /smoke-control record openwave_capture_personal /work/evidence/source-send.f32 0.002 || baseline_status=$?
 finish intake_probe_pid || baseline_status=1
 finish mix_probe_pid || baseline_status=1
-stop audio_stats_pid
 ((baseline_status == 0)) || exit "$baseline_status"
 # The 1 kHz app tone must pass through the input EQ before the mix send.
 # -6 dB gives 0.002 * 10^(-6/20); dry fallback would fail this measurement.
