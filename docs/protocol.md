@@ -98,8 +98,7 @@ read, without writes or serial output. The same production transport gate as
 status restricts block `0x0002` to MK.2 firmware 1.0.15 or newer in the 1.x
 family and caps transfers at exactly 21 bytes. Incomplete reads produce an
 error, not zero levels. This is an engineer-only command using the exclusive
-vendor lease, not an additional background poller or a replacement for PCM
-meters in the app.
+vendor lease. It does not replace PCM meters in the app.
 
 Wire facts come from the pinned
 [MK.2 observations](https://github.com/emaspa/openxlr/blob/7f2f512b312851a044bd08b6da607b4c218a64bf/src/OpenXLR.Core/Devices/Mk2Meters.cs)
@@ -128,6 +127,15 @@ privacy and absence of writes. These passed in Nix source run
 [47390092273](https://github.com/Scaptiq/openwave/actions/runs/47390092273)
 at `e3c9e6a`. Actual device readback, acoustic correlation and UI dynamics
 meters remain outstanding.
+
+The application's existing serialized device worker now reads the same block
+on its normal 100 ms poll schedule for supported MK.2 units. This adds no USB
+client or thread. Meter observations are separate from configuration and
+connection status: a failed meter read clears that observation to unavailable,
+keeps controls/status usable, and retries on the next poll. Configuration
+writes return no fabricated or stale meter reading. Meter samples are not
+stored in scenes. Runtime recovery/model-gate regression acceptance is pending;
+UI presentation and hardware timing/accuracy validation remain outstanding.
 
 The Windows read-only diagnostic accepts `-IncludeMeters` to capture the
 same 21-byte sample for comparison with the Linux decoder. Its native helper

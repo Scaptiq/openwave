@@ -189,6 +189,7 @@ mod device {
                 (5, vec![48, 0xf5]),
                 (1, vec![100, 11, 22, 33, 44, 55]),
                 (6, vec![0; 17]),
+                (2, vec![240; 21]),
             ]
             .into(),
             reads: Vec::new(),
@@ -257,6 +258,61 @@ mod device {
         fixture_lock(&memory).reads.clear();
         assert!(backend.poll().unwrap().0.hardware_status.is_none());
         assert!(!fixture_lock(&memory).reads.contains(&6));
+    }
+
+    #[test]
+    fn meter_errors_are_independent_and_recover_without_writes() {
+        use openwave_core::model::Observation;
+        let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+        backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+        {
+            let mut m = fixture_lock(&memory);
+            let bytes = m.blocks.get_mut(&2).unwrap();
+            bytes[0] = 48;
+            bytes[1] = 49;
+            bytes[8] = 96;
+            bytes[11] = 3;
+        }
+        let (state, errors) = backend.poll().unwrap();
+        assert!(errors.is_empty());
+        let observation = state.hardware_meters.unwrap();
+        let meters = observation.known().unwrap();
+        assert_eq!(meters.input.left_dbfs, Some(-12.0));
+        assert_eq!(meters.input.right_dbfs, Some(-12.25));
+        assert_eq!(meters.expander.reduction_db, 24.0);
+        assert_eq!(meters.compressor.reduction_db, 0.75);
+        fixture_lock(&memory).short = Some(2);
+        let (state, _) = backend.poll().unwrap();
+        assert!(matches!(
+            state.hardware_meters,
+            Some(Observation::Unknown(_))
+        ));
+        assert!(state.hardware_status.unwrap().known().is_some());
+        assert_eq!(state.gain_raw, 30);
+        let applied = backend.apply(&[DeviceSetting::GainRaw(31)]).unwrap();
+        assert!(
+            applied.hardware_meters.is_none(),
+            "config cannot fabricate a meter sample"
+        );
+        fixture_lock(&memory).short = Some(6);
+        let (state, _) = backend.poll().unwrap();
+        assert!(state.hardware_meters.unwrap().known().is_some());
+        assert!(matches!(
+            state.hardware_status,
+            Some(Observation::Unknown(_))
+        ));
+        assert_eq!(state.gain_raw, 31);
+        assert_eq!(fixture_lock(&memory).writes, [4]);
+        for firmware in ["1.0.14", "Unavailable", "2.0.0"] {
+            backend.vendor.usb_info.as_mut().unwrap().firmware = firmware.into();
+            fixture_lock(&memory).reads.clear();
+            assert!(backend.poll().unwrap().0.hardware_meters.is_none());
+            assert!(!fixture_lock(&memory).reads.contains(&2));
+        }
+        let (mut dock, memory) = fixture_for(ProfileId::XlrDockMk2);
+        dock.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+        assert!(dock.poll().unwrap().0.hardware_meters.is_none());
+        assert!(!fixture_lock(&memory).reads.contains(&2));
     }
 
     #[test]
