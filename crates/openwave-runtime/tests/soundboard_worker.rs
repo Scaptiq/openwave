@@ -34,6 +34,43 @@ fn audio(reply: Reply) -> (Box<[[f32; 2]; 480]>, usize) {
 }
 
 #[test]
+fn stopping_one_sound_removes_its_overlaps_without_restarting_other_voices() {
+    let mut worker = PlaybackWorker::spawn().unwrap();
+    for name in ["overlap", "overlap", "remaining"] {
+        let samples = if name == "remaining" {
+            (0..2000).map(|i| [i as f32 / 2000.0; 2]).collect()
+        } else {
+            vec![[0.125; 2]; 2000]
+        };
+        receive(
+            worker
+                .submit(Command::TriggerConfigured {
+                    clip: Arc::new(Clip::new(name.into(), samples).unwrap()),
+                    playback: playback(),
+                    gain: 1.0,
+                    multiple: true,
+                })
+                .unwrap(),
+        )
+        .unwrap();
+    }
+    let (frames, voices) = audio(receive(worker.submit(Command::Render).unwrap()).unwrap());
+    assert_eq!(voices, 3);
+    assert_eq!(frames[0], [0.25; 2]);
+    let stopped = receive(worker.submit(Command::Stop("overlap".into())).unwrap()).unwrap();
+    assert!(matches!(stopped, Reply::Applied { active_voices: 1 }));
+    let (frames, voices) = audio(receive(worker.submit(Command::Render).unwrap()).unwrap());
+    assert_eq!(voices, 1);
+    assert_eq!(frames[0], [480.0 / 2000.0; 2]);
+    assert_eq!(frames[479], [959.0 / 2000.0; 2]);
+    receive(worker.submit(Command::Stop("missing".into())).unwrap()).unwrap();
+    let (frames, voices) = audio(receive(worker.submit(Command::Render).unwrap()).unwrap());
+    assert_eq!(voices, 1);
+    assert_eq!(frames[0], [960.0 / 2000.0; 2]);
+    worker.shutdown().unwrap();
+}
+
+#[test]
 fn live_configuration_changes_gain_without_restarting_active_audio() {
     let mut worker = PlaybackWorker::spawn().unwrap();
     let samples: Vec<_> = (0..2000).map(|i| [i as f32 / 2000.0; 2]).collect();

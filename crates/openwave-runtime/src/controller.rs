@@ -44,6 +44,9 @@ pub enum AppCommand {
     PlaySound {
         sound: String,
     },
+    StopSound {
+        sound: String,
+    },
     StopSoundboard,
     ImportSound {
         source: PathBuf,

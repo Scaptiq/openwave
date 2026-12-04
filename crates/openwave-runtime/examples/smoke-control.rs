@@ -344,7 +344,15 @@ fn soundboard_app() -> Result {
             0.001,
         )
     })();
-    let stop = activate(APP_PATH, "stop-soundboard", None);
+    let stop = if outcome.is_ok() {
+        activate(
+            APP_PATH,
+            "stop-sound",
+            Some(&sound.to_variant().print(true)),
+        )
+    } else {
+        activate(APP_PATH, "stop-soundboard", None)
+    };
     fs::write(
         "/work/evidence/soundboard-after-playback.json",
         serde_json::to_vec_pretty(&state("soundboard")?)?,
@@ -364,6 +372,7 @@ fn soundboard_app() -> Result {
         "/work/evidence/soundboard-app-stopped.f32",
         0.0,
     )?;
+    activate(APP_PATH, "stop-soundboard", None)?;
     activate(APP_PATH, "set-soundboard-volume", Some("1.0"))?;
     activate(APP_PATH, "set-soundboard-output", Some("''"))?;
     println!("OPENWAVE_SMOKE_SOUNDBOARD_APP_PASSED");

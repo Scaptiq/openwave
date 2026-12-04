@@ -31,6 +31,7 @@ impl ActionRegistry {
     ) -> Self {
         for (name, signature) in [
             ("play-sound", String::static_variant_type()),
+            ("stop-sound", String::static_variant_type()),
             ("import-sound", <(String, String)>::static_variant_type()),
             ("set-soundboard-output", String::static_variant_type()),
             ("set-soundboard-volume", f64::static_variant_type()),
@@ -173,6 +174,9 @@ fn command(name: &str, value: &Variant) -> Result<AppCommand> {
         "play-sound" => AppCommand::PlaySound {
             sound: parameter(value)?,
         },
+        "stop-sound" => AppCommand::StopSound {
+            sound: parameter(value)?,
+        },
         "import-sound" => {
             let (path, name): (String, String) = parameter(value)?;
             if !std::path::Path::new(&path).is_absolute() {
@@ -280,6 +284,10 @@ mod tests {
         ));
         assert!(command("import-sound", &("relative.wav", "Sound").to_variant()).is_err());
         assert!(command("play-sound", &42u32.to_variant()).is_err());
+        assert!(
+            matches!(command("stop-sound", &"sound".to_variant()).unwrap(), AppCommand::StopSound { sound } if sound == "sound")
+        );
+        assert!(command("stop-sound", &42u32.to_variant()).is_err());
         for gain in [f64::NAN, f64::INFINITY, -0.1, 1.1] {
             assert!(command("set-soundboard-volume", &gain.to_variant()).is_err());
         }

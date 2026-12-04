@@ -1709,6 +1709,20 @@ fn controller_import_publishes_only_after_decode_and_keeps_saved_settings() {
         matches!(f.outcome(play), CommandOutcome::Rejected(_)),
         "playing without an owned app input must fail before spawning a decoder"
     );
+    let stop_one = f.submit(AppCommand::StopSound {
+        sound: library.sounds[0].id.clone(),
+    });
+    assert!(matches!(
+        f.outcome(stop_one),
+        CommandOutcome::Applied { .. }
+    ));
+    let invalid_stop = f.submit(AppCommand::StopSound {
+        sound: String::new(),
+    });
+    assert!(matches!(
+        f.outcome(invalid_stop),
+        CommandOutcome::Rejected(_)
+    ));
     let stop = f.submit(AppCommand::StopSoundboard);
     assert!(matches!(f.outcome(stop), CommandOutcome::Applied { .. }));
     assert!(f.handle.snapshot().soundboard_loading.is_none());

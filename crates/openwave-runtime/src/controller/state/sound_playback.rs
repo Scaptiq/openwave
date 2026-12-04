@@ -389,6 +389,39 @@ impl Controller {
         Ok(())
     }
 
+    pub(super) fn stop_one_sound(&mut self, id: CommandId, sound: &str) -> Result<()> {
+        if sound.trim().is_empty() || sound.len() > 128 || sound.contains('\0') {
+            return Err(OperationError::invalid("Invalid sound identity"));
+        }
+        // Admit the ordered stop before cancelling a cold load, so a full queue
+        // rejects the request without partially changing playback state.
+        if let Some(player) = self.sound_player.as_mut() {
+            if player.pending.len() >= 32 {
+                return Err(OperationError::new(
+                    ErrorCode::Busy,
+                    "Soundboard command queue is full",
+                ));
+            }
+            let reply = player
+                .session
+                .submit(PlaybackCommand::Stop(sound.to_owned()))?;
+            player.pending.push((id, reply));
+            self.requests.get_mut(&id).expect("accepted stop").waiting = true;
+        }
+        if self
+            .sound_load
+            .as_ref()
+            .is_some_and(|job| job.sound == sound)
+        {
+            let job = self.sound_load.take().expect("matching load");
+            let load_id = job.id;
+            drop(job);
+            self.finish(load_id, CommandOutcome::Cancelled);
+        }
+        self.sync_sound_playback_view();
+        Ok(())
+    }
+
     pub(super) fn stop_sound_playback(&mut self) -> Result<()> {
         let mut cancelled = Vec::new();
         if let Some(job) = self.sound_load.take() {

@@ -118,6 +118,14 @@ mod tests {
         assert!(
             matches!(commands.borrow_mut().remove(0), AppCommand::PlaySound { sound } if sound == "applause")
         );
+        descendants::<gtk::Button>(&view.window)
+            .into_iter()
+            .find(|button| button.widget_name() == "soundboard-stop-applause")
+            .unwrap()
+            .emit_clicked();
+        assert!(
+            matches!(commands.borrow_mut().remove(0), AppCommand::StopSound { sound } if sound == "applause")
+        );
         view.gain.widget.set_value(35.0);
         assert!(
             matches!(commands.borrow_mut().remove(0), AppCommand::SetSoundboardGain { gain, timing: EditTiming::Debounced } if (gain - 0.35).abs() < 0.001)
@@ -533,6 +541,19 @@ impl SoundboardWindow {
             let (submit, id) = (self.submit.clone(), sound.id.clone());
             play.connect_clicked(move |_| submit(AppCommand::PlaySound { sound: id.clone() }));
             row.add_suffix(&play);
+            let stop = gtk::Button::builder()
+                .icon_name("media-playback-stop-symbolic")
+                .valign(gtk::Align::Center)
+                .tooltip_text(format!("Stop {}", sound.name))
+                .build();
+            stop.set_widget_name(&format!("soundboard-stop-{}", sound.id));
+            stop.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Stop {}",
+                sound.name
+            ))]);
+            let (submit, id) = (self.submit.clone(), sound.id.clone());
+            stop.connect_clicked(move |_| submit(AppCommand::StopSound { sound: id.clone() }));
+            row.add_suffix(&stop);
             list.append(&row);
         }
         if !library.sounds.is_empty() {

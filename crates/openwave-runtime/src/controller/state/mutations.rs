@@ -113,6 +113,7 @@ impl Controller {
                 self.edit_soundboard_settings(None, Some(enabled))?
             }
             AppCommand::PlaySound { sound } => self.start_sound_playback(id, sound)?,
+            AppCommand::StopSound { sound } => self.stop_one_sound(id, &sound)?,
             AppCommand::StopSoundboard => self.stop_sound_playback()?,
             AppCommand::ImportSound {
                 source,

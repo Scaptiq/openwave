@@ -233,6 +233,14 @@ at peak 0.002, changes the live Soundboard gain to 0.5 and requires peak 0.001,
 then stops and requires silence. All three recordings use the existing peak
 and continuity thresholds. This new controller acceptance case awaits Linux CI.
 
+Each sound row now has an explicit Stop control, also exposed as the local
+`stop-sound` action. It cancels only a matching cold load and queues a stop for
+all overlapping voices of that ID. It does not need the sound to remain in the
+library. Other voices keep their playback position. Five exact-source worker
+tests pass locally, including overlapping voices and a continuing ramp that
+detects accidental restarts. Controller, action and GTK checks await Linux CI;
+the installed app PCM case now uses this targeted stop before checking silence.
+
 Still required: controller playback acceptance and remaining UI integration,
 channel routing and controls; abandoned-cache and unreferenced-asset cleanup;
 broader PipeWire playback/continuity coverage; images and shortcuts;
