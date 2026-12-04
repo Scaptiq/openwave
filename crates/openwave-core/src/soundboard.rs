@@ -4,6 +4,8 @@ use crate::model::{OperationError, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 pub mod library;
+mod waveform;
+pub use waveform::{Waveform, WaveformPeak};
 
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const MAX_VOICES: usize = 64;

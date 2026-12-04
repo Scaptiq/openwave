@@ -240,6 +240,80 @@ fn background_playback_uses_current_edits_and_rejects_removed_or_cancelled_sound
 }
 
 #[test]
+fn waveform_analysis_uses_managed_media_rechecks_identity_and_releases_cache() {
+    use openwave_core::soundboard::WaveformPeak;
+    use openwave_runtime::soundboard::LibraryStore;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("selected.wav");
+    let cache = root.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    wav(&source);
+    let active = AtomicBool::new(false);
+    let mut store = LibraryStore::open(root.path()).unwrap();
+    let clip = store
+        .import(
+            &source,
+            "Sound".into(),
+            None,
+            &cache,
+            budget(100000),
+            &active,
+        )
+        .unwrap();
+    let id = clip.id().to_owned();
+    drop(clip);
+    fs::remove_file(source).unwrap();
+    let before = fs::read(root.path().join("soundboard.json")).unwrap();
+    let plan = store.plan_playback(&id).unwrap();
+    let directory = cache.clone();
+    let worker = std::thread::spawn(move || {
+        plan.prepare_waveform(&directory, budget(100000), 100, &AtomicBool::new(false))
+    });
+    let prepared = worker.join().unwrap().unwrap();
+    assert_eq!(
+        fs::read(root.path().join("soundboard.json")).unwrap(),
+        before
+    );
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+    let mut edited = store.current().clone();
+    edited.sounds[0].playback.start = 24;
+    edited.sounds[0].playback.end = 25;
+    store.save_metadata(edited).unwrap();
+    let waveform = store.resolve_waveform(prepared, &active).unwrap();
+    assert_eq!(waveform.frames, 4800);
+    assert_eq!(
+        waveform.peaks,
+        vec![
+            WaveformPeak {
+                min: -0.5,
+                max: 0.5
+            };
+            100
+        ]
+    );
+    let prepared = store
+        .plan_playback(&id)
+        .unwrap()
+        .prepare_waveform(&cache, budget(100000), 100, &active)
+        .unwrap();
+    assert!(
+        store
+            .resolve_waveform(prepared, &AtomicBool::new(true))
+            .is_err()
+    );
+    let prepared = store
+        .plan_playback(&id)
+        .unwrap()
+        .prepare_waveform(&cache, budget(100000), 100, &active)
+        .unwrap();
+    let mut removed = store.current().clone();
+    removed.sounds.clear();
+    store.save_metadata(removed).unwrap();
+    assert!(store.resolve_waveform(prepared, &active).is_err());
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+}
+
+#[test]
 fn background_preparation_preserves_intervening_edits_and_rechecks_commit() {
     use openwave_core::soundboard::library::Category;
     use openwave_runtime::soundboard::LibraryStore;

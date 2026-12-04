@@ -4,7 +4,7 @@ use super::{DecodeBudget, StagedAsset, decode_media, regular, stage_media};
 use openwave_core::{
     model::{ErrorCode, OperationError, Result},
     soundboard::{
-        Clip, Playback, PlaybackMode,
+        Clip, Playback, PlaybackMode, Waveform,
         library::{Library, MAX_LIBRARY_BYTES, Sound},
     },
 };
@@ -242,6 +242,28 @@ impl LibraryStore {
             })?;
         Ok((prepared.clip, sound.playback))
     }
+
+    /// Analysis is valid across metadata edits, but never across removed media
+    /// or a different configuration root. No library writes are performed.
+    pub fn resolve_waveform(
+        &self,
+        prepared: PreparedWaveform,
+        cancel: &AtomicBool,
+    ) -> Result<Arc<Waveform>> {
+        check_cancel(cancel)?;
+        if self.root != prepared.root
+            || !self.library.sounds.iter().any(|sound| {
+                sound.id == prepared.sound.id
+                    && sound.asset == prepared.sound.asset
+                    && sound.frames == prepared.sound.frames
+            })
+        {
+            return Err(OperationError::unavailable(
+                "Sound changed or was removed while analysing its waveform",
+            ));
+        }
+        Ok(prepared.waveform)
+    }
 }
 
 /// No metadata writes occur during preparation. Fields are private so only a
@@ -264,7 +286,42 @@ pub struct PreparedPlayback {
     sound: Sound,
     clip: Arc<Clip>,
 }
+pub struct PreparedWaveform {
+    root: PathBuf,
+    sound: Sound,
+    waveform: Arc<Waveform>,
+}
 impl PlaybackPlan {
+    /// Run off the controller/UI thread. Decode and analyse under one deadline;
+    /// the decoded cache drops before returning the small peak envelope.
+    pub fn prepare_waveform(
+        self,
+        cache: &Path,
+        budget: DecodeBudget,
+        points: usize,
+        cancel: &AtomicBool,
+    ) -> Result<PreparedWaveform> {
+        if !(1..=4096).contains(&points) {
+            return Err(OperationError::invalid(
+                "Waveform resolution must be between 1 and 4096",
+            ));
+        }
+        let started = std::time::Instant::now();
+        let timeout = budget.timeout;
+        let prepared = self.prepare(cache, budget, cancel)?;
+        let waveform = prepared.clip.waveform(points, || {
+            check_cancel(cancel)?;
+            if started.elapsed() >= timeout {
+                return Err(OperationError::unavailable("Waveform analysis timed out"));
+            }
+            Ok(())
+        })?;
+        Ok(PreparedWaveform {
+            root: prepared.root,
+            sound: prepared.sound,
+            waveform: Arc::new(waveform),
+        })
+    }
     /// Decode only the managed original; retain the directory until the clip drops.
     pub fn prepare(
         self,

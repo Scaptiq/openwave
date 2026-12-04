@@ -485,3 +485,23 @@ inspected: `0.5 / 1.0 seconds · 2 voices` fits in the sound row, with all playb
 controls visible at the 620-by-520 window size. That overlap view is a GTK fixture;
 real overlapping PCM remains covered separately by deterministic renderer tests,
 not by this single-sound installed recording.
+
+Waveform groundwork now analyses a decoded Clip in reads of at most 256 stereo
+frames, returning at most 4096 peak bins covering every source frame exactly.
+It preserves both channels' extrema rather than averaging opposite phases, and
+rejects short reads, nonfinite/invalid samples and cancellation without returning
+a partial envelope. Runtime preparation reuses managed-media decoding under one
+decode/analysis deadline, releases the decoded temporary file before returning
+peaks, and rechecks the library root plus sound ID/asset/frame count before use.
+Metadata edits remain compatible with the full-source envelope. Three local core
+tests pass; the real-decoder/background identity/cache-cleanup regression awaits
+Linux CI. Controller admission and editor rendering are still to be implemented;
+this is not yet a user-visible waveform feature.
+
+Run `47445351543` passed the escaped shortcut explanation; its editor capture was
+inspected and the literal `<Control>F8` instructions are visible. Run `47445628826`
+passed all 33 GTK cases including literal sound/category names and the controller
+Soundboard PCM/progress/Shuffle checks, then failed the later plugin-bypass PCM
+settling deadline. Its recording contains the old 0.0005 signal, a silent interval,
+then the requested 0.002 signal only around three seconds. This is an unresolved
+transition-latency failure, not a reason to relax the PCM measurement deadline.
