@@ -25,6 +25,36 @@ impl Controller {
     }
     fn execute(&mut self, id: CommandId, command: AppCommand) -> Result<()> {
         match command {
+            AppCommand::EditSound { expected, sound } => {
+                self.store.preferences.require_writable()?;
+                let store = self.soundboard.as_mut().ok_or_else(|| {
+                    OperationError::unavailable("Soundboard library is unavailable")
+                })?;
+                let mut next = store.current().clone();
+                let current = next
+                    .sounds
+                    .iter_mut()
+                    .find(|entry| entry.id == expected.id)
+                    .ok_or_else(|| {
+                        OperationError::unavailable("Sound was removed while editing")
+                    })?;
+                if *current != expected {
+                    return Err(OperationError::new(
+                        ErrorCode::Busy,
+                        "Sound changed while editing; reopen its editor",
+                    ));
+                }
+                if sound.id != expected.id {
+                    return Err(OperationError::invalid(
+                        "Editing cannot change a sound's identity",
+                    ));
+                }
+                *current = sound;
+                store.save_metadata(next)?;
+                self.view.soundboard = Observation::Known(Arc::new(store.current().clone()));
+                self.view.revision = self.view.revision.saturating_add(1);
+                self.dirty = true;
+            }
             AppCommand::SetSoundboardGain { gain, timing } => {
                 self.store.preferences.require_writable()?;
                 if !gain.is_finite() || !(0.0..=1.0).contains(&gain) {

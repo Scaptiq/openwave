@@ -27,6 +27,10 @@ pub enum EditTiming {
 }
 #[derive(Debug, Clone)]
 pub enum AppCommand {
+    EditSound {
+        expected: openwave_core::soundboard::library::Sound,
+        sound: openwave_core::soundboard::library::Sound,
+    },
     SetSoundboardGain {
         gain: f32,
         timing: EditTiming,

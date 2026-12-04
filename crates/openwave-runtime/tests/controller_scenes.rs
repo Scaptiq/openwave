@@ -1443,6 +1443,82 @@ fn backup_export_uses_persisted_stores_and_never_overwrites_existing_files() {
 }
 
 #[test]
+fn sound_edit_preserves_library_settings_and_rejects_stale_or_forged_media() {
+    use openwave_core::soundboard::{
+        Playback, PlaybackMode,
+        library::{Library, Sound},
+    };
+    use openwave_runtime::controller::EditTiming;
+    let original = Sound {
+        id: "sound".into(),
+        name: "Original".into(),
+        category: None,
+        asset: "a".repeat(64),
+        image: None,
+        frames: 48000,
+        playback: Playback {
+            mode: PlaybackMode::PlayStop,
+            start: 0,
+            end: 48000,
+            fade_in: 0,
+            fade_out: 0,
+            gain: 1.0,
+        },
+        shortcut: None,
+    };
+    let mut library = Library::default();
+    library.sounds.push(original.clone());
+    let encoded = String::from_utf8(library.encode().unwrap()).unwrap();
+    let mut f = Fixture::new(
+        json!({"name":"Recall"}),
+        Some(("soundboard.json", &encoded)),
+    );
+    let level = f.submit(AppCommand::SetSoundboardGain {
+        gain: 0.4,
+        timing: EditTiming::Immediate,
+    });
+    assert!(matches!(f.outcome(level), CommandOutcome::Applied { .. }));
+    let mut changed = original.clone();
+    changed.name = "Edited".into();
+    changed.playback.start = 480;
+    changed.playback.end = 24000;
+    let edit = f.submit(AppCommand::EditSound {
+        expected: original.clone(),
+        sound: changed.clone(),
+    });
+    assert!(matches!(f.outcome(edit), CommandOutcome::Applied { .. }));
+    assert_eq!(f.handle.snapshot().soundboard.known().unwrap().gain, 0.4);
+    assert_eq!(
+        f.handle.snapshot().soundboard.known().unwrap().sounds[0],
+        changed
+    );
+    let saved = std::fs::read(f.root.path().join("soundboard.json")).unwrap();
+    let stale = f.submit(AppCommand::EditSound {
+        expected: original,
+        sound: changed.clone(),
+    });
+    assert!(matches!(f.outcome(stale), CommandOutcome::Rejected(_)));
+    let mut forged = changed.clone();
+    forged.asset = "b".repeat(64);
+    let invalid = f.submit(AppCommand::EditSound {
+        expected: changed.clone(),
+        sound: forged,
+    });
+    assert!(matches!(f.outcome(invalid), CommandOutcome::Rejected(_)));
+    let mut invalid_trim = changed.clone();
+    invalid_trim.playback.end = 0;
+    let invalid = f.submit(AppCommand::EditSound {
+        expected: changed,
+        sound: invalid_trim,
+    });
+    assert!(matches!(f.outcome(invalid), CommandOutcome::Rejected(_)));
+    assert_eq!(
+        std::fs::read(f.root.path().join("soundboard.json")).unwrap(),
+        saved
+    );
+}
+
+#[test]
 fn soundboard_volume_coalesces_without_overwriting_other_settings() {
     use openwave_runtime::controller::EditTiming;
     let mut f = Fixture::new(json!({"name":"Recall"}), None);

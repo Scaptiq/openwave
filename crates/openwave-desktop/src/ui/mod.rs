@@ -5,6 +5,7 @@ mod plugins;
 pub mod sidebar;
 mod smart_switch;
 pub(crate) mod soundboard;
+mod soundboard_editor;
 pub mod uninstall;
 
 #[cfg(test)]

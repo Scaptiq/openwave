@@ -53,8 +53,16 @@ regressions for these controls await Linux CI. Rendering does not submit mutatio
 retain the controller's stale-library guard. Playback is disabled without a
 current output target. A registered GTK regression checks command dispatch and
 captures `soundboard.png`; compilation, interaction and visual acceptance of
-this new window are pending. Trim/fade editing, categories, per-sound editing,
-per-sound progress display and installed controller playback acceptance remain open.
+this new window are pending. Each sound now opens a transactional editor for
+name, volume, start/end and fade-in/fade-out duration. Invalid ranges disable
+Save. Untouched numeric fields retain their original precision rather than
+being quantized by the displayed decimal places. Changes apply on the next
+trigger and do not rewrite the managed original. `EditSound` checks the current
+sound against its expected value while preserving edits to other library
+settings; media identity/length forgery remains rejected. New controller and
+GTK editor regressions, including `soundboard-editor.png`, await Linux CI.
+Waveform editing, categories, per-sound progress display and installed
+controller playback acceptance remain open.
 
 Missing metadata is not seeded on read. Corrupt, oversized and nonregular files
 are rejected, and an external byte change detected before saving prevents

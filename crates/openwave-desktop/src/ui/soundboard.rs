@@ -501,6 +501,24 @@ impl SoundboardWindow {
                 });
             });
             row.add_suffix(&modes);
+            let edit = gtk::Button::builder()
+                .icon_name("document-edit-symbolic")
+                .valign(gtk::Align::Center)
+                .tooltip_text(format!("Edit {}", sound.name))
+                .build();
+            edit.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Edit {}",
+                sound.name
+            ))]);
+            edit.set_widget_name(&format!("soundboard-edit-{}", sound.id));
+            let (submit, edit_sound, parent) =
+                (self.submit.clone(), sound.clone(), self.window.downgrade());
+            edit.connect_clicked(move |_| {
+                if let Some(parent) = parent.upgrade() {
+                    super::soundboard_editor::edit(&parent, edit_sound.clone(), submit.clone());
+                }
+            });
+            row.add_suffix(&edit);
             let play = gtk::Button::builder()
                 .icon_name("media-playback-start-symbolic")
                 .valign(gtk::Align::Center)
