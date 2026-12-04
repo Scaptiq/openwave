@@ -181,6 +181,14 @@ return, asserts exclusive ownership during processing, and checks silence/error
 paths and mapped-buffer bounds. This complements rather than replaces live PCM
 acceptance; its first CI result is pending.
 
+Diagnostic run 47361553554 (before the ownership correction) recorded silence
+with both stereo links active at every stage: tone → fixture sink → plugin →
+recorder. Thus the failure snapshot no longer loses the recorder links, but it
+does not prove buffers were processed. The worker log contained state transitions
+through streaming and no aggregate shutdown report. Smoke teardown now stops
+and reaps the standalone plugin before stopping the PipeWire server, to preserve
+that report. The corrected ownership path still awaits live acceptance.
+
 ## Local read-only hardware check
 
 The MK.2 device gain-lock bit now has firmware-guarded decoding, patching and a

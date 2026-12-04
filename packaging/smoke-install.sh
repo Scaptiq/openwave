@@ -192,7 +192,7 @@ DBUS
 fi
 
 pids=()
-app_pid= watcher_pid= tone_pid= pipewire_pid= pulse_pid= policy_pid= xvfb_pid=
+app_pid= watcher_pid= tone_pid= pipewire_pid= pulse_pid= policy_pid= xvfb_pid= plugin_pid=
 cleanup() {
     local status=$?
     trap - EXIT INT TERM HUP
@@ -204,6 +204,10 @@ cleanup() {
         timeout 5 import -window root /work/evidence/failure-ui.png 2>/dev/null || true
         timeout 10 /smoke-control ui dump > /work/evidence/failure-accessibility.txt 2>/dev/null || true
     fi
+    # Let the standalone worker flush its aggregate diagnostics while its
+    # PipeWire server is still alive. Concurrent server/client teardown can
+    # otherwise lose the shutdown report needed to explain a PCM failure.
+    stop plugin_pid
     # Captured PIDs are direct unreaped children. Never kill by executable/name.
     for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
     for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
