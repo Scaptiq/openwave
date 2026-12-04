@@ -255,6 +255,9 @@ impl Fixture {
                     DeviceSetting::LowCut(value) => state.low_cut = Some(*value),
                     DeviceSetting::Expander(value) => state.expander = Some(*value),
                     DeviceSetting::VoiceTune(value) => state.voice_tune = Some(*value),
+                    DeviceSetting::HardwareClipGuard(value) => {
+                        state.hardware_clipguard = Some(*value)
+                    }
                     DeviceSetting::VoiceTuneStrength(value) => {
                         state.voice_tune_strength = Some(*value)
                     }

@@ -99,6 +99,8 @@ pub struct HardwarePatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice_tune_strength: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub hardware_clipguard: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub compressor: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub monitor_mix: Option<u16>,
@@ -239,6 +241,7 @@ impl HardwarePatch {
             expander: boolean(&mut map, "expander")?,
             voice_tune: boolean(&mut map, "voice_tune")?,
             voice_tune_strength: integer(&mut map, "voice_tune_strength")?,
+            hardware_clipguard: boolean(&mut map, "hardware_clipguard")?,
             compressor: boolean(&mut map, "compressor")?,
             monitor_mix: integer(&mut map, "monitor_mix")?,
         };

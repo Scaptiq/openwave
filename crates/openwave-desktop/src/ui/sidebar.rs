@@ -33,6 +33,7 @@ pub struct Sidebar {
     expander: adw::SwitchRow,
     voice_tune: adw::SwitchRow,
     voice_tune_strength: DeviceSlider,
+    hardware_clipguard: adw::SwitchRow,
     compressor: adw::SwitchRow,
     knob: gtk::Label,
     knob_row: adw::ActionRow,
@@ -159,6 +160,11 @@ impl Sidebar {
             .subtitle("Hardware voice enhancement")
             .build();
         microphone.add(&voice_tune);
+        let hardware_clipguard = adw::SwitchRow::builder()
+            .title("Hardware Clipguard")
+            .subtitle("On-device protection; requires MK.2 firmware 1.0.15 or newer")
+            .build();
+        microphone.add(&hardware_clipguard);
         let voice_tune_strength = DeviceSlider::new(
             "Voice Tune Strength",
             8,
@@ -280,6 +286,7 @@ impl Sidebar {
             (&low_cut, DeviceSetting::LowCut),
             (&expander, DeviceSetting::Expander),
             (&voice_tune, DeviceSetting::VoiceTune),
+            (&hardware_clipguard, DeviceSetting::HardwareClipGuard),
             (&compressor, DeviceSetting::Compressor),
             (&low_z, DeviceSetting::LowImpedance),
         ] {
@@ -435,6 +442,7 @@ impl Sidebar {
             expander,
             voice_tune,
             voice_tune_strength,
+            hardware_clipguard,
             compressor,
             knob,
             knob_row,
@@ -523,6 +531,7 @@ impl Sidebar {
         let has_wave_fx = selected.is_some_and(|unit| unit.id.profile.profile().has_wave_fx());
         self.expander.set_visible(has_wave_fx);
         self.voice_tune.set_visible(has_wave_fx);
+        self.hardware_clipguard.set_visible(has_wave_fx);
         self.voice_tune_strength.set_visible(has_wave_fx);
         self.compressor.set_visible(has_wave_fx);
         self.low_z
@@ -579,6 +588,7 @@ impl Sidebar {
         let mut expander = state.and_then(|state| state.expander);
         let mut voice_tune = state.and_then(|state| state.voice_tune);
         let mut voice_tune_strength = state.and_then(|state| state.voice_tune_strength);
+        let mut hardware_clipguard = state.and_then(|state| state.hardware_clipguard);
         let mut compressor = state.and_then(|state| state.compressor);
         let mut monitor = state.and_then(|state| state.monitor_mix);
         if let Some(intents) = unit.and_then(|unit| snapshot.unit_intents.get(&unit.id)) {
@@ -592,6 +602,7 @@ impl Sidebar {
                     DeviceSetting::Expander(value) => expander = Some(value),
                     DeviceSetting::VoiceTune(value) => voice_tune = Some(value),
                     DeviceSetting::VoiceTuneStrength(value) => voice_tune_strength = Some(value),
+                    DeviceSetting::HardwareClipGuard(value) => hardware_clipguard = Some(value),
                     DeviceSetting::Compressor(value) => compressor = Some(value),
                     DeviceSetting::MonitorMix(value) => monitor = Some(value),
                     DeviceSetting::Mute(_) => {}
@@ -634,6 +645,10 @@ impl Sidebar {
         self.expander.set_active(expander.unwrap_or(false));
         self.voice_tune.set_sensitive(voice_tune.is_some());
         self.voice_tune.set_active(voice_tune.unwrap_or(false));
+        self.hardware_clipguard
+            .set_sensitive(hardware_clipguard.is_some());
+        self.hardware_clipguard
+            .set_active(hardware_clipguard.unwrap_or(false));
         self.voice_tune_strength.render(
             unit.and_then(|unit| voice_tune_strength.map(|value| (unit.id, f64::from(value)))),
             voice_tune == Some(true),

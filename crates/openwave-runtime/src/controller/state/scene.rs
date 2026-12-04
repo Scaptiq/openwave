@@ -74,6 +74,7 @@ impl Controller {
                         } else {
                             None
                         },
+                        hardware_clipguard: state.hardware_clipguard,
                         compressor: if profile.has_wave_fx() {
                             state.compressor
                         } else {
@@ -279,6 +280,10 @@ impl Controller {
                 (entry.patch.low_cut.is_some(), SettingField::LowCut),
                 (entry.patch.expander.is_some(), SettingField::Expander),
                 (entry.patch.voice_tune.is_some(), SettingField::VoiceTune),
+                (
+                    entry.patch.hardware_clipguard.is_some(),
+                    SettingField::HardwareClipGuard,
+                ),
                 (
                     entry.patch.voice_tune_strength.is_some(),
                     SettingField::VoiceTuneStrength,
@@ -500,6 +505,19 @@ impl Controller {
                     settings.push(DeviceSetting::VoiceTuneStrength(strength));
                 } else {
                     skip("voice tune strength", "Unsupported by this profile");
+                }
+            }
+            if let Some(enabled) = patch.hardware_clipguard {
+                if self
+                    .units
+                    .get(&entry.unit)
+                    .and_then(|unit| unit.state.known())
+                    .and_then(|state| state.hardware_clipguard)
+                    .is_some()
+                {
+                    settings.push(DeviceSetting::HardwareClipGuard(enabled));
+                } else {
+                    skip("hardware Clipguard", "Unsupported or unknown firmware");
                 }
             }
             if let Some(monitor) = patch.monitor_mix {

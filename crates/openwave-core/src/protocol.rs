@@ -61,6 +61,7 @@ pub struct DeviceState {
     pub expander: Option<bool>,
     pub voice_tune: Option<bool>,
     pub voice_tune_strength: Option<u16>,
+    pub hardware_clipguard: Option<bool>,
     pub compressor: Option<bool>,
     pub monitor_mix: Option<u16>,
     pub knob_mode: KnobMode,
@@ -71,6 +72,7 @@ pub struct DeviceState {
 /// serialize read, patch and write as a single transaction on the captured unit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigBuffer {
+    mk2_limiter_layout: bool,
     profile: ProfileId,
     bytes: [u8; MAX_CONFIG_LEN],
     headphones: [u8; 2],
@@ -90,6 +92,7 @@ impl ConfigBuffer {
         bytes[..data.len()].copy_from_slice(data);
         Ok(Self {
             profile,
+            mk2_limiter_layout: false,
             bytes,
             headphones: [0; 2],
             monitor: [0; 6],
@@ -113,6 +116,7 @@ impl ConfigBuffer {
         exact_length(monitor, 6, "monitor")?;
         let mut config = Self {
             profile,
+            mk2_limiter_layout: false,
             bytes: [0; MAX_CONFIG_LEN],
             headphones: [0; 2],
             monitor: [0; 6],
@@ -125,6 +129,17 @@ impl ConfigBuffer {
 
     pub fn decode_dock(settings: &[u8], headphones: &[u8], monitor: &[u8]) -> Result<Self> {
         Self::decode_vendor(ProfileId::XlrDockMk2, settings, headphones, monitor)
+    }
+
+    /// Only the measured MK.2 firmware family enables the newer limiter layout.
+    pub fn with_firmware(mut self, firmware: &str) -> Self {
+        let version = firmware
+            .split('.')
+            .map(str::parse::<u8>)
+            .collect::<std::result::Result<Vec<_>, _>>();
+        self.mk2_limiter_layout = self.profile == ProfileId::WaveXlrMk2
+            && version.is_ok_and(|v| v.len() == 3 && v[0] == 1 && (v[1], v[2]) >= (0, 15));
+        self
     }
 
     pub fn profile(&self) -> ProfileId {
@@ -164,6 +179,7 @@ impl ConfigBuffer {
                 expander: profile.has_wave_fx().then(|| self.bytes[1] & 0x20 != 0),
                 voice_tune: profile.has_wave_fx().then(|| self.bytes[1] & 0x40 != 0),
                 voice_tune_strength: profile.has_wave_fx().then(|| u16::from(self.bytes[10])),
+                hardware_clipguard: self.mk2_limiter_layout.then(|| self.bytes[2] & 0x10 == 0),
                 compressor: profile.has_wave_fx().then(|| self.bytes[1] & 0x80 != 0),
                 monitor_mix: Some(u16::from(self.monitor[0])),
                 knob_mode: KnobMode::None,
@@ -185,6 +201,7 @@ impl ConfigBuffer {
             expander: None,
             voice_tune: None,
             voice_tune_strength: None,
+            hardware_clipguard: None,
             compressor: None,
             monitor_mix: p
                 .off_monitor_mix
@@ -222,6 +239,15 @@ impl ConfigBuffer {
                     self.bytes[1] = (self.bytes[1] & !0x40) | (u8::from(value) << 6);
                 }
                 DeviceSetting::VoiceTuneStrength(value) => self.bytes[10] = value as u8,
+                DeviceSetting::HardwareClipGuard(value) => {
+                    if !self.mk2_limiter_layout {
+                        return Err(OperationError::new(
+                            ErrorCode::Unsupported,
+                            "Hardware Clipguard requires verified MK.2 firmware 1.0.15 or newer in the 1.x family",
+                        ));
+                    }
+                    self.bytes[2] = (self.bytes[2] & !0x18) | if value { 0 } else { 0x10 };
+                }
                 DeviceSetting::Compressor(value) => {
                     self.bytes[1] = (self.bytes[1] & !0x80) | (u8::from(value) << 7);
                 }
@@ -250,6 +276,7 @@ impl ConfigBuffer {
             DeviceSetting::Expander(_)
             | DeviceSetting::VoiceTune(_)
             | DeviceSetting::VoiceTuneStrength(_)
+            | DeviceSetting::HardwareClipGuard(_)
             | DeviceSetting::Compressor(_) => {
                 unreachable!("legacy profiles have no Wave FX controls")
             }
@@ -287,6 +314,9 @@ pub fn validate_setting(profile: ProfileId, setting: DeviceSetting) -> Result<De
         DeviceSetting::LowCut(_) if !p.has_low_cut() => return Err(unsupported("low cut")),
         DeviceSetting::Expander(_) if !p.has_wave_fx() => return Err(unsupported("expander")),
         DeviceSetting::VoiceTune(_) if !p.has_wave_fx() => return Err(unsupported("voice tune")),
+        DeviceSetting::HardwareClipGuard(_) if !p.has_wave_fx() => {
+            return Err(unsupported("hardware Clipguard"));
+        }
         DeviceSetting::VoiceTuneStrength(_) if !p.has_wave_fx() => {
             return Err(unsupported("voice tune strength"));
         }

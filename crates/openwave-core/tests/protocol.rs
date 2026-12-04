@@ -284,6 +284,54 @@ fn wave_xlr_mk2_uses_the_vendor_blocks_not_the_legacy_xlr_layout() {
 }
 
 #[test]
+fn mk2_clipguard_requires_known_firmware_and_preserves_gain_lock() {
+    let settings = [0xa5; 38];
+    let base =
+        ConfigBuffer::decode_vendor(ProfileId::WaveXlrMk2, &settings, &[48, 3], &[100; 6]).unwrap();
+    for version in [
+        "",
+        "Unavailable",
+        "1.0.14",
+        "2.0.0",
+        "1.0",
+        "1.0.15.extra",
+        "-1.0.15",
+    ] {
+        let mut config = base.clone().with_firmware(version);
+        let before = config.clone();
+        assert_eq!(config.state().hardware_clipguard, None);
+        assert!(
+            config
+                .apply(DeviceSetting::HardwareClipGuard(true))
+                .is_err()
+        );
+        assert_eq!(config, before);
+    }
+    for flags in 0..=u8::MAX {
+        for enabled in [false, true] {
+            let mut original = settings;
+            original[2] = flags;
+            let mut config =
+                ConfigBuffer::decode_vendor(ProfileId::WaveXlrMk2, &original, &[48, 3], &[100; 6])
+                    .unwrap()
+                    .with_firmware("1.0.15");
+            config
+                .apply(DeviceSetting::HardwareClipGuard(enabled))
+                .unwrap();
+            let mut expected = original;
+            expected[2] = (flags & !0x18) | if enabled { 0 } else { 0x10 };
+            assert_eq!(config.as_bytes(), expected);
+            assert_eq!(config.state().hardware_clipguard, Some(enabled));
+        }
+    }
+    let mut dock = ConfigBuffer::decode_dock(&settings, &[48, 3], &[100; 6])
+        .unwrap()
+        .with_firmware("1.0.15");
+    assert_eq!(dock.state().hardware_clipguard, None);
+    assert!(dock.apply(DeviceSetting::HardwareClipGuard(true)).is_err());
+}
+
+#[test]
 fn mk2_voice_tune_strength_preserves_all_other_settings_and_clamps_writes() {
     let original = [0xa5; 38];
     let mut config =
@@ -358,6 +406,7 @@ fn dock_patches_preserve_reserved_bits_and_every_unrelated_block() {
                 DeviceSetting::LowCut(_)
                 | DeviceSetting::Expander(_)
                 | DeviceSetting::VoiceTune(_)
+                | DeviceSetting::HardwareClipGuard(_)
                 | DeviceSetting::VoiceTuneStrength(_)
                 | DeviceSetting::Compressor(_) => {
                     unreachable!("Dock MK.2 does not expose these Wave XLR MK.2 controls")

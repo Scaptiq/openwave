@@ -309,12 +309,17 @@ impl VendorDevice {
             let s = self.read_raw(4, &mut settings)?;
             let h = self.read_raw(5, &mut headphones)?;
             let m = self.read_raw(1, &mut monitor)?;
-            return ConfigBuffer::decode_vendor(
+            let config = ConfigBuffer::decode_vendor(
                 self.unit.profile,
                 &settings[..s],
                 &headphones[..h],
                 &monitor[..m],
-            );
+            )?;
+            return Ok(if self.unit.profile == ProfileId::WaveXlrMk2 {
+                config.with_firmware(&self.read_info()?.firmware)
+            } else {
+                config
+            });
         }
         let mut bytes = [0; protocol::MAX_CONFIG_LEN];
         let p = self.unit.profile.profile().legacy.expect("legacy profile");
@@ -328,7 +333,9 @@ impl VendorDevice {
         let mut bytes = [0; protocol::MAX_INFO_LEN];
         if self.unit.profile == ProfileId::WaveXlrMk2 {
             let count = self.transport.read(0, &mut bytes)?;
-            return protocol::decode_wave_xlr_mk2_info(&bytes[..count]);
+            let info = protocol::decode_wave_xlr_mk2_info(&bytes[..count])?;
+            self.usb_info = Some(info.clone());
+            return Ok(info);
         }
         let p = self.unit.profile.profile().legacy.ok_or_else(|| {
             OperationError::new(

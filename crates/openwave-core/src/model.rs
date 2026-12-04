@@ -157,6 +157,7 @@ pub enum DeviceSetting {
     Expander(bool),
     VoiceTune(bool),
     VoiceTuneStrength(u16),
+    HardwareClipGuard(bool),
     Compressor(bool),
     MonitorMix(u16),
 }
