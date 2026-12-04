@@ -176,6 +176,7 @@ pub(super) fn edit(
     categories: &[Category],
     sounds: &[Sound],
     submit: Submit,
+    snapshots: Option<super::soundboard_waveform::SnapshotReader>,
 ) -> adw::Dialog {
     let (dialog, navigation) = navigation_dialog("Edit sound", 480, 620);
     let (page, header, body) = page("Edit sound");
@@ -307,6 +308,30 @@ pub(super) fn edit(
         fade_out,
         gain,
     });
+    if let Some(snapshots) = snapshots {
+        let weak_form = Rc::downgrade(&form);
+        let range = Rc::new(move || {
+            weak_form
+                .upgrade()
+                .map_or((0.0, 0.0), |form| (form.start.value(), form.end.value()))
+        });
+        let (preview, drawing) = super::soundboard_waveform::create(
+            &dialog,
+            &form.original,
+            submit.clone(),
+            snapshots,
+            range,
+        );
+        body.insert_child_after(&preview, Some(&details));
+        for number in [&form.start, &form.end] {
+            let drawing = drawing.downgrade();
+            number.widget.connect_value_changed(move |_| {
+                if let Some(drawing) = drawing.upgrade() {
+                    drawing.queue_draw();
+                }
+            });
+        }
+    }
     let weak_form = Rc::downgrade(&form);
     let weak_save = save.downgrade();
     let weak_feedback = feedback.downgrade();
@@ -379,6 +404,150 @@ mod tests {
     use crate::ui::test_support::descendants;
     use openwave_core::soundboard::{Playback, PlaybackMode};
     use std::cell::RefCell;
+    fn pump() {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        while std::time::Instant::now() < deadline {
+            while glib::MainContext::default().pending() {
+                glib::MainContext::default().iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn waveform_editor_matches_requests_retries_and_cancels_without_editing_sound() {
+        use openwave_core::{
+            model::{AppSnapshot, Lifecycle, SoundWaveformPreview},
+            soundboard::{Waveform, WaveformPeak},
+        };
+        use std::sync::Arc;
+        adw::init().unwrap();
+        let window = adw::Window::builder()
+            .default_width(620)
+            .default_height(800)
+            .build();
+        window.present();
+        let sound = Sound {
+            id: "wave".into(),
+            name: "Reaction".into(),
+            category: None,
+            asset: "a".repeat(64),
+            image: None,
+            frames: 96000,
+            shortcut: None,
+            playback: Playback {
+                mode: PlaybackMode::PlayStop,
+                start: 12000,
+                end: 72000,
+                fade_in: 0,
+                fade_out: 0,
+                gain: 1.0,
+            },
+        };
+        let snapshot = Rc::new(RefCell::new(Arc::new(AppSnapshot {
+            lifecycle: Lifecycle::Running,
+            ..AppSnapshot::default()
+        })));
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let collected = commands.clone();
+        let current = snapshot.clone();
+        let dialog = edit(
+            &window,
+            sound,
+            &[],
+            &[],
+            Rc::new(move |command| collected.borrow_mut().push(command)),
+            Some(Rc::new(move || Some(current.borrow().clone()))),
+        );
+        mapped(&dialog);
+        let request = match commands.borrow_mut().remove(0) {
+            AppCommand::RequestSoundWaveform { request, sound } => {
+                assert_eq!(sound, "wave");
+                request
+            }
+            _ => panic!("expected waveform request"),
+        };
+        let status = descendants::<gtk::Label>(&dialog)
+            .into_iter()
+            .find(|widget| widget.widget_name() == "soundboard-waveform-status")
+            .unwrap();
+        let retry = descendants::<gtk::Button>(&dialog)
+            .into_iter()
+            .find(|widget| widget.widget_name() == "soundboard-waveform-retry")
+            .unwrap();
+        assert!(status.text().contains("Loading"));
+        let peaks = Arc::new(Waveform {
+            frames: 96000,
+            peaks: (0..256)
+                .map(|i| {
+                    let amplitude = 0.1 + ((i as f32 * 0.075).sin().abs() * 0.7);
+                    WaveformPeak {
+                        min: -amplitude,
+                        max: amplitude,
+                    }
+                })
+                .collect(),
+        });
+        let publish = |token: String, result| {
+            let mut next = (**snapshot.borrow()).clone();
+            next.soundboard_waveform = Some(Arc::new(SoundWaveformPreview {
+                request: token,
+                sound: "wave".into(),
+                result: Some(result),
+            }));
+            *snapshot.borrow_mut() = Arc::new(next);
+            pump();
+        };
+        publish("obsolete".into(), Ok(peaks.clone()));
+        assert!(status.text().contains("Loading"));
+        publish(
+            request.clone(),
+            Err(OperationError::unavailable("Fixture decoder error.")),
+        );
+        assert!(status.text().contains("Fixture decoder error"));
+        assert!(retry.is_visible());
+        retry.emit_clicked();
+        let replacement = match commands.borrow_mut().remove(0) {
+            AppCommand::RequestSoundWaveform { request, .. } => request,
+            _ => panic!("expected retry"),
+        };
+        assert_ne!(replacement, request);
+        publish(request, Ok(peaks.clone()));
+        assert!(status.text().contains("Loading"));
+        publish(replacement.clone(), Ok(peaks));
+        assert!(status.text().contains("Full sound"));
+        assert!(!retry.is_visible());
+        assert!(commands.borrow().is_empty());
+        if std::path::Path::new("/work/evidence").is_dir() {
+            assert!(
+                std::process::Command::new("timeout")
+                    .args([
+                        "5",
+                        "import",
+                        "-window",
+                        "root",
+                        "/work/evidence/soundboard-waveform.png"
+                    ])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        descendants::<gtk::Button>(&dialog)
+            .into_iter()
+            .find(|button| button.label().as_deref() == Some("Cancel"))
+            .unwrap()
+            .emit_clicked();
+        pump();
+        assert!(
+            matches!(commands.borrow_mut().remove(0), AppCommand::CancelSoundWaveform { request } if request == replacement)
+        );
+        assert!(
+            commands.borrow().is_empty(),
+            "preview and cancellation must not edit or play the sound"
+        );
+        window.destroy();
+    }
     fn mapped(dialog: &adw::Dialog) {
         let frames = Rc::new(Cell::new(0));
         let observed = frames.clone();
@@ -495,7 +664,14 @@ mod tests {
             id: "effects".into(),
             name: "Effects".into(),
         }];
-        let dialog = edit(&window, sound.clone(), &categories, &[], submit.clone());
+        let dialog = edit(
+            &window,
+            sound.clone(),
+            &categories,
+            &[],
+            submit.clone(),
+            None,
+        );
         mapped(&dialog);
         let button = |dialog: &adw::Dialog| {
             descendants::<gtk::Button>(dialog)
@@ -517,7 +693,7 @@ mod tests {
             unchanged, sound,
             "formatting must not quantize untouched metadata"
         );
-        let dialog = edit(&window, sound.clone(), &categories, &[], submit);
+        let dialog = edit(&window, sound.clone(), &categories, &[], submit, None);
         mapped(&dialog);
         let shortcut_help = descendants::<gtk::Label>(&dialog)
             .into_iter()

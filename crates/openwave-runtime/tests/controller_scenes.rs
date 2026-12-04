@@ -1879,9 +1879,20 @@ fn controller_import_publishes_only_after_decode_and_keeps_saved_settings() {
             .request,
         request
     );
+    let invalid = f.submit(AppCommand::StopSound {
+        sound: String::new(),
+    });
+    assert!(matches!(f.outcome(invalid), CommandOutcome::Rejected(_)));
     let close = f.submit(AppCommand::CancelSoundWaveform { request });
     assert!(matches!(f.outcome(close), CommandOutcome::Applied { .. }));
     assert!(f.handle.snapshot().soundboard_waveform.is_none());
+    assert!(
+        f.handle
+            .snapshot()
+            .soundboard_issues()
+            .any(|issue| issue.target == "soundboard-command"),
+        "closing an analysis preview must not hide an unrelated rejected Soundboard edit"
+    );
     let missing = f.submit(AppCommand::RequestSoundWaveform {
         request: uuid::Uuid::new_v4().to_string(),
         sound: "removed".into(),

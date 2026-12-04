@@ -514,3 +514,20 @@ joins the worker before deleting its cache. Analysis does not require a playback
 output and never starts audio. Runtime tests cover real-decoder results, stale
 editor cancellation, missing sounds and cache lifetime; those await Linux CI.
 The editor still needs the request/cancel wiring and waveform rendering.
+
+The production sound editor now requests a waveform, renders source peaks and
+highlights the current Start/End range. It reads completed snapshots on the GTK
+thread without performing file IO or decoding there. Errors offer a retry while
+numeric editing remains available; retries use fresh request identities, stale
+results are ignored, and dialog closure cancels only its own latest request.
+Closing a preview no longer clears unrelated Soundboard command failures (for
+example, a rejected save). The view uses the native foreground color and scales
+overshoots to fit; it does not claim calibrated dB metering. Direct dragging,
+zoom and audition controls are not yet implemented.
+
+The new GTK case exercises wrong-request rejection, failure/retry, successful
+drawing and cancellation without saving/playing, and captures the actual editor
+with the waveform. Compilation, installed execution and visual inspection of
+this UI change are pending. Backend revision `d21dd0a` passed Nix source run
+`47448052442`, including real-decoder waveform generation, identity rechecks,
+controller request handling and cancellation-before-cache-removal tests.

@@ -16,9 +16,7 @@ impl Controller {
         }
         let soundboard_command = matches!(
             &command,
-            AppCommand::RequestSoundWaveform { .. }
-                | AppCommand::CancelSoundWaveform { .. }
-                | AppCommand::RemoveSound { .. }
+            AppCommand::RemoveSound { .. }
                 | AppCommand::ShuffleSoundCategory { .. }
                 | AppCommand::PlaceSound { .. }
                 | AppCommand::CreateSoundCategory { .. }

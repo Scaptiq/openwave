@@ -606,7 +606,7 @@ impl SoundboardWindow {
             }
         });
     }
-    pub fn render(&self, snapshot: Arc<AppSnapshot>) {
+    pub fn render(self: &Rc<Self>, snapshot: Arc<AppSnapshot>) {
         *self.latest.borrow_mut() = snapshot.clone();
         self.render_progress(&snapshot);
         let active = matches!(snapshot.lifecycle, Lifecycle::Starting | Lifecycle::Running);
@@ -958,6 +958,7 @@ impl SoundboardWindow {
                 let (submit, edit_sound, parent) =
                     (self.submit.clone(), sound.clone(), self.window.downgrade());
                 let edit_library = library.clone();
+                let owner = Rc::downgrade(self);
                 edit.connect_clicked(move |_| {
                     if let Some(parent) = parent.upgrade() {
                         super::soundboard_editor::edit(
@@ -966,6 +967,10 @@ impl SoundboardWindow {
                             &edit_library.categories,
                             &edit_library.sounds,
                             submit.clone(),
+                            Some(Rc::new({
+                                let owner = owner.clone();
+                                move || owner.upgrade().map(|view| view.latest.borrow().clone())
+                            })),
                         );
                     }
                 });
