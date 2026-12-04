@@ -33,9 +33,14 @@ and destination changes cancel/join loading and stop the session before cache
 directories are removed. A command acknowledgement confirms renderer control,
 not audible output. Output failures are separately reported as controller issues.
 Live library gain/policy edits currently take effect on the next trigger.
-The UI, active-sound display and installed controller playback acceptance are
-still missing; Linux compilation and tests for these controller additions are
-pending.
+The initial GTK Soundboard window is available from the application menu. It
+offers native file import/cancellation, app-channel selection, the four playback
+modes, trigger buttons and Stop all. Rendering does not submit mutations; edits
+retain the controller's stale-library guard. Playback is disabled without a
+current output target. A registered GTK regression checks command dispatch and
+captures `soundboard.png`; compilation, interaction and visual acceptance of
+this new window are pending. Trim/fade editing, categories, per-sound editing,
+active-sound display and installed controller playback acceptance remain open.
 
 Missing metadata is not seeded on read. Corrupt, oversized and nonregular files
 are rejected, and an external byte change detected before saving prevents
@@ -49,9 +54,8 @@ an explicit load error in `AppSnapshot.soundboard`. `UpdateSoundboard` persists
 metadata under the configuration lease and rejects stale expected library
 contents, newly selected nonexistent channels, and edits while configuration is
 read-only. `ReloadSoundboard` rereads repaired or externally edited metadata.
-Neither operation decodes media on the controller thread. The UI still needs
-to be connected. Controller regression
-tests for these operations await Linux CI.
+Neither operation decodes media on the controller thread. Controller regression
+tests for these metadata operations have passed the Nix source build.
 
 Imports now have separate preparation and publication APIs. `plan_import`
 validates metadata without IO; its movable plan stages and decodes on an import
@@ -168,6 +172,11 @@ that failure. This does not yet establish a fix for the decoder failure.
 Revision `87bdcf6` passed Nix source run `47432414682`, including the short
 float-WAV regression, bounded child diagnostics and both playback-session tests.
 This does not establish installed PipeWire playback success.
+
+Revision `0445312` passed Nix source run `47433253687`, including cancellation
+joining before playback cache deletion, configured triggers, and controller
+rejection of playback without an owned output. This does not prove successful
+controller playback into PipeWire.
 
 Still required: controller playback acceptance and UI integration,
 channel routing and controls; abandoned-cache and unreferenced-asset cleanup;

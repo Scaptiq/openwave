@@ -139,6 +139,7 @@ struct AppUi {
     scene_button: gtk::MenuButton,
     status: gtk::Label,
     submit: Submit,
+    soundboard: RefCell<Option<Rc<crate::ui::soundboard::SoundboardWindow>>>,
     registry: RefCell<Option<ActionRegistry>>,
     tray: RefCell<Option<Tray>>,
     tray_hold: RefCell<Option<gio::ApplicationHoldGuard>>,
@@ -293,6 +294,7 @@ impl AppUi {
                 scene_button,
                 status,
                 submit,
+                soundboard: RefCell::new(None),
                 registry: RefCell::new(None),
                 tray: RefCell::new(None),
                 tray_hold: RefCell::new(None),
@@ -363,6 +365,26 @@ impl AppUi {
             }
         });
         ui.window.add_action(&settings);
+        let soundboard = gio::SimpleAction::new("soundboard", None);
+        let weak = Rc::downgrade(&ui);
+        soundboard.connect_activate(move |_, _| {
+            let Some(ui) = weak.upgrade().filter(|ui| !ui.shutdown_requested.get()) else {
+                return;
+            };
+            if ui.soundboard.borrow().is_none() {
+                let view = crate::ui::soundboard::SoundboardWindow::new(
+                    &ui.window,
+                    ui.submit.clone(),
+                    ui.handle.snapshot(),
+                );
+                *ui.soundboard.borrow_mut() = Some(view);
+            }
+            if let Some(view) = ui.soundboard.borrow().as_ref() {
+                view.render(ui.handle.snapshot());
+                view.window.present();
+            }
+        });
+        ui.window.add_action(&soundboard);
         let export = gio::SimpleAction::new("export-backup", None);
         let weak = Rc::downgrade(&ui);
         export.connect_activate(move |_, _| {
@@ -1004,6 +1026,9 @@ impl AppUi {
         let (matrix, sidebar) = (self.matrix.borrow(), self.sidebar.borrow());
         matrix.render(snapshot.clone());
         sidebar.render(snapshot.clone());
+        if let Some(view) = self.soundboard.borrow().as_ref() {
+            view.render(snapshot.clone());
+        }
         let active = matches!(snapshot.lifecycle, Lifecycle::Starting | Lifecycle::Running)
             && snapshot.setup_phase == SetupPhase::Ready;
         matrix.widget.set_sensitive(active);
@@ -1446,6 +1471,7 @@ fn backup_preview_text(preview: &openwave_core::backup::RestorePreview) -> Strin
 
 fn application_menu() -> gio::Menu {
     let menu = gio::Menu::new();
+    menu.append(Some("Soundboard"), Some("win.soundboard"));
     menu.append(Some("Settings"), Some("win.settings"));
     menu.append(
         Some("Export configuration backup..."),
@@ -1742,6 +1768,7 @@ mod tests {
         assert_eq!(
             actions,
             [
+                "win.soundboard",
                 "win.settings",
                 "win.export-backup",
                 "win.preview-backup",
