@@ -448,6 +448,17 @@ assert_state '.sources[] | select(.id == "music") | .fx.eq_mid == 0.0'
 /smoke-control record openwave_capture_personal /work/evidence/app-eq-bypass.f32 0.002
 /smoke-control identity openwave_loop_5_music_personal > /work/evidence/send-after-bypass.json
 cmp /work/evidence/send-before-bypass.json /work/evidence/send-after-bypass.json
+if [[ -f /plugin-gain.so ]]; then
+    /smoke-control action apply-scene "'app-plugin'"
+    assert_state '.sources[] | select(.id == "music") | .plugins[0].id == "gain"'
+    /smoke-control wait-node openwave_fx_music_vst3
+    /smoke-control record openwave_capture_personal /work/evidence/app-plugin.f32 0.0005
+    /smoke-control action apply-scene "'app-plugin-bypass'"
+    assert_state '.sources[] | select(.id == "music") | .plugins[0].bypassed == true'
+    /smoke-control record openwave_capture_personal /work/evidence/app-plugin-bypass.f32 0.002
+    /smoke-control action apply-scene "'app-dry'"
+    assert_state '.sources[] | select(.id == "music") | .plugins == []'
+fi
 /smoke-control identity openwave_capture_personal > /work/evidence/publication-before.json
 screenshot matrix
 /smoke-control ui dump > /work/evidence/accessibility-matrix.txt

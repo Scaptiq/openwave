@@ -311,6 +311,13 @@ impl Controller {
                 );
                 self.set_source_fx(&source, settings)?;
             }
+            AppCommand::SetPlugins { source, plugins } => {
+                self.require_fx_source(&source)?;
+                openwave_core::plugins::validate_chain(&plugins)?;
+                let mut sources = self.store.sources.value().clone();
+                sources.get_mut(&source).expect("validated source").plugins = plugins;
+                self.commit_sources(sources)?;
+            }
             AppCommand::JoinGroup { source, target } => {
                 if source == target {
                     return Err(OperationError::invalid("Cannot group a source with itself"));

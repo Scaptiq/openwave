@@ -217,7 +217,13 @@ fn fixtures(directory: &Path) -> Result {
             "scenes.json",
             json!({"scenes":{
                 "app-eq":{"name":"App EQ fixture","sources":{"music":{"fx":{"eq_mid":-6.0}}}},
-                "app-dry":{"name":"App dry fixture","sources":{"music":{"fx":null}}}
+                "app-dry":{"name":"App dry fixture","sources":{"music":{"fx":null,"plugins":[]}}},
+                "app-plugin":{"name":"App VST3 fixture","sources":{"music":{"fx":null,"plugins":[{
+                    "id":"gain", "module":"/plugin-gain.so", "class_id":"4F50454E574156454741494E00000001", "parameters":{"0":0.25}
+                }]}}},
+                "app-plugin-bypass":{"name":"App VST3 bypass fixture","sources":{"music":{"plugins":[{
+                    "id":"gain", "module":"/plugin-gain.so", "class_id":"4F50454E574156454741494E00000001", "parameters":{"0":0.25}, "bypassed":true
+                }]}}}
             }}),
         ),
     ] {

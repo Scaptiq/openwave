@@ -16,6 +16,7 @@ BuildRequires:  pkgconf-pkg-config
 BuildRequires:  gtk4-devel >= 4.14
 BuildRequires:  libadwaita-devel >= 1.5
 BuildRequires:  libusb1-devel
+BuildRequires:  pipewire-devel >= 0.3.65
 BuildRequires:  desktop-file-utils
 BuildRequires:  libappstream-glib
 # The release builder installs the checksummed standalone Rust 1.98.1 on PATH.
@@ -60,6 +61,7 @@ appstream-util validate-relax --nonet %{buildroot}/usr/share/metainfo/com.github
 /usr/bin/openwave-diag
 /usr/bin/openwave-probe
 /usr/libexec/openwave-maintenance
+/usr/libexec/openwave-plugin-live
 /usr/share/openwave/
 /usr/share/applications/openwave.desktop
 /usr/share/metainfo/com.github.openwave.metainfo.xml

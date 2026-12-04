@@ -16,7 +16,8 @@ DESKTOPDIR = $(DATADIR)/applications
 DOCDIR = $(DATADIR)/doc/openwave
 LICENSEDIR = $(DATADIR)/licenses/openwave
 PUBLIC_BINARIES = openwave openwave-daemon openwave-diag openwave-probe
-BINARIES = $(PUBLIC_BINARIES) openwave-maintenance
+PRIVATE_BINARIES = openwave-maintenance openwave-plugin-live
+BINARIES = $(PUBLIC_BINARIES) $(PRIVATE_BINARIES)
 DOCS = ARCHITECTURE.md hardware-support.md install-bazzite.md protocol.md troubleshooting.md
 ASSETS = wavexlr.desktop openwave-autostart.desktop VERSION data/style.css \
 	wireplumber/51-openwave-wave-xlr.conf pipewire/52-openwave-mixes.conf \
@@ -67,7 +68,7 @@ install: check-payload
 	"$(BINARY_DIR)/openwave-maintenance" record-install --check --prefix "$(PREFIX)" $(DESTDIR_ARGS) --method "$(INSTALL_METHOD)"
 	install -dm755 "$(BINDIR)" "$(LIBEXECDIR)"
 	@set -e; for binary in $(PUBLIC_BINARIES); do install -m755 "$(BINARY_DIR)/$$binary" "$(BINDIR)/$$binary"; done
-	install -m755 "$(BINARY_DIR)/openwave-maintenance" "$(LIBEXECDIR)/openwave-maintenance"
+	@set -e; for binary in $(PRIVATE_BINARIES); do install -m755 "$(BINARY_DIR)/$$binary" "$(LIBEXECDIR)/$$binary"; done
 	install -Dm644 wavexlr.desktop "$(DESKTOPDIR)/openwave.desktop"
 	install -Dm644 openwave-autostart.desktop "$(APPDIR)/openwave-autostart.desktop"
 	install -Dm644 wireplumber/51-openwave-wave-xlr.conf "$(APPDIR)/wireplumber/51-openwave-wave-xlr.conf"

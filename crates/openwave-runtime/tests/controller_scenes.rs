@@ -631,6 +631,42 @@ fn save_uses_committed_levels_poll_cache_and_replaces_slug_without_private_field
 }
 
 #[test]
+fn plugin_chain_saves_recalls_and_legacy_scene_preserves_it() {
+    let mut f = Fixture::new(json!({"name":"Legacy","sources":{"a":{"level":0.6}}}), None);
+    let chain = json!([{"id":"gain", "module":"/fixture.vst3",
+        "class_id":"4F50454E574156454741494E00000001", "bypassed":true,
+        "state":{"uid":"4F50454E574156454741494E00000001", "plugin_name":"Gain", "state":[0,1,255]}}]);
+    let edit = f.submit(AppCommand::SetPlugins {
+        source: SourceId::new("a").unwrap(),
+        plugins: serde_json::from_value(chain).unwrap(),
+    });
+    assert!(matches!(f.outcome(edit), CommandOutcome::Applied { .. }));
+    let stored = f.read("sources.json")["a"]["plugins"].clone();
+    let legacy = f.apply();
+    assert!(scene_result(f.outcome(legacy)).1.is_empty());
+    assert_eq!(f.read("sources.json")["a"]["plugins"], stored);
+    let save = f.submit(AppCommand::SaveScene {
+        name: "Plugins".into(),
+    });
+    assert!(matches!(f.outcome(save), CommandOutcome::Applied { .. }));
+    assert_eq!(
+        f.read("scenes.json")["scenes"]["plugins"]["sources"]["a"]["plugins"],
+        stored
+    );
+    let clear = f.submit(AppCommand::SetPlugins {
+        source: SourceId::new("a").unwrap(),
+        plugins: vec![],
+    });
+    assert!(matches!(f.outcome(clear), CommandOutcome::Applied { .. }));
+    assert!(f.read("sources.json")["a"].get("plugins").is_none());
+    let recall = f.submit(AppCommand::ApplyScene {
+        scene: SceneId::new("plugins").unwrap(),
+    });
+    assert!(scene_result(f.outcome(recall)).1.is_empty());
+    assert_eq!(f.read("sources.json")["a"]["plugins"], stored);
+}
+
+#[test]
 fn scene_effects_restore_saved_settings_and_clear_without_overwriting_legacy_state() {
     use openwave_core::effects::FxSettings;
     let mut f = Fixture::new(json!({"name":"Legacy","sources":{"a":{"level":0.6}}}), None);

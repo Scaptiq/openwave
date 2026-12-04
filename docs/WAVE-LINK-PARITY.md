@@ -95,10 +95,19 @@ state recall in a fresh worker without parameter overrides on Windows. The
 native VST3 worker step of
 [run 47354013382](https://github.com/Scaptiq/openwave/actions/runs/47354013382)
 also passed on Linux, covering state recall, ordered repeated instances and
-per-instance bypass. The full workflow and scene integration remain pending.
+per-instance bypass. Its later live-transport recording contained only zeros;
+the full workflow therefore failed. The C transport no longer clears mapped
+output before Rust copies input, since input/output mappings may alias. That
+fix still needs Linux PCM validation; it is not yet a proven cause of the run.
 The host now consumes shared plugin configuration types from `openwave-core`,
-without exposing the VST3 ABI to that crate. This is preparation for persistence;
-input settings, scene recall and the mixer UI do not yet apply plugin chains.
+without exposing the VST3 ABI to that crate. Input settings and scenes now
+persist/recall ordered chains, and the mixer launches the same-install private
+worker after built-in effects and before all mix sends. Missing active workers
+hold those sends silent, with retries and operation errors. This initial path
+uses stereo at 48 kHz, duplicates mono input, and requires Linux acceptance.
+The picker/editor UI, live state capture and seamless chain edits remain open.
+Scene save currently preserves configured state and parameter overrides, not a
+fresh opaque-state snapshot from the running worker.
 A successful scan is not audio-hosting
 acceptance. Keep plugin loading outside the GTK/controller process and publish
 the processed source to the existing shared input path so all mix sends receive

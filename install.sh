@@ -35,10 +35,10 @@ if command -v pacman >/dev/null 2>&1; then
 elif command -v apt-get >/dev/null 2>&1; then
     msg 'Installing Debian/Ubuntu native dependencies (GTK 4.14+, libadwaita 1.5+)'
     as_root apt-get update
-    as_root apt-get install -y git make build-essential clang pkg-config curl ca-certificates libgtk-4-dev libadwaita-1-dev libusb-1.0-0-dev adwaita-icon-theme pipewire pipewire-bin wireplumber alsa-utils pulseaudio-utils swh-plugins pkexec
+    as_root apt-get install -y git make build-essential clang pkg-config curl ca-certificates libgtk-4-dev libadwaita-1-dev libusb-1.0-0-dev libpipewire-0.3-dev adwaita-icon-theme pipewire pipewire-bin wireplumber alsa-utils pulseaudio-utils swh-plugins pkexec
 elif command -v dnf >/dev/null 2>&1; then
     msg 'Installing Fedora native dependencies'
-    as_root dnf install -y git make gcc gcc-c++ clang pkgconf-pkg-config curl ca-certificates gtk4-devel libadwaita-devel libusb1-devel adwaita-icon-theme pipewire pipewire-utils wireplumber alsa-utils pulseaudio-utils ladspa-swh-plugins polkit
+    as_root dnf install -y git make gcc gcc-c++ clang pkgconf-pkg-config curl ca-certificates gtk4-devel libadwaita-devel libusb1-devel pipewire-devel adwaita-icon-theme pipewire pipewire-utils wireplumber alsa-utils pulseaudio-utils ladspa-swh-plugins polkit
 elif command -v zypper >/dev/null 2>&1; then
     msg 'Installing openSUSE native dependencies'
     as_root zypper install -y git make gcc gcc-c++ clang pkg-config curl ca-certificates gtk4-devel libadwaita-devel libusb-1_0-devel adwaita-icon-theme pipewire pipewire-tools wireplumber alsa-utils pulseaudio-utils ladspa-swh-plugins polkit

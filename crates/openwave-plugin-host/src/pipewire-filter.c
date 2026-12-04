@@ -43,17 +43,25 @@ static void process(void *opaque, struct spa_io_position *position) {
     for (unsigned channel = 0; channel < worker->channels; channel++) {
         input[channel] = pw_filter_get_dsp_buffer(worker->inputs[channel], frames);
         output[channel] = pw_filter_get_dsp_buffer(worker->outputs[channel], frames);
-        if (output[channel]) memset(output[channel], 0, frames * sizeof(float));
     }
     if (frames > worker->capacity || position->clock.rate.num != 1 ||
             position->clock.rate.denom != worker->rate) {
+        for (unsigned channel = 0; channel < worker->channels; channel++)
+            if (output[channel]) memset(output[channel], 0, frames * sizeof(float));
         worker->status = 3;
         pw_main_loop_quit(worker->loop);
         return;
     }
     if (!frames) return;
-    for (unsigned channel = 0; channel < worker->channels; channel++)
-        if (!output[channel]) return;
+    for (unsigned channel = 0; channel < worker->channels; channel++) {
+        if (!output[channel]) {
+            for (unsigned other = 0; other < worker->channels; other++)
+                if (output[other]) memset(output[other], 0, frames * sizeof(float));
+            return;
+        }
+    }
+    /* Input and output mappings can alias. Rust copies every input into its
+     * private buffers before writing output; clearing here would erase input. */
     if (worker->process(worker->userdata, frames, input, output) != 0) {
         for (unsigned channel = 0; channel < worker->channels; channel++)
             memset(output[channel], 0, frames * sizeof(float));

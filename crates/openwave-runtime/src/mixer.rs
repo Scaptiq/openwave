@@ -27,6 +27,7 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const FX_RETRY: Duration = Duration::from_secs(5);
 const CLEANUP_ATTEMPTS: usize = 3;
 const CLEANUP_SETTLE: Duration = Duration::from_millis(100);
+mod plugins;
 // A full pass costs two pw-dumps and five pactl calls (~190 ms live), so a held
 // dial retunes routes in place and the verifying pass waits for it to settle.
 const RETUNE_SETTLE: Duration = Duration::from_millis(250);
@@ -526,6 +527,16 @@ pub trait GraphBackend: Send {
         description: Option<&str>,
     ) -> Result<Box<dyn RoutingChild>>;
     fn spawn_filter(&mut self, config: &Path) -> Result<Box<dyn RoutingChild>>;
+    fn spawn_plugins(
+        &mut self,
+        _config: &Path,
+        _name: &str,
+        _owner: &str,
+    ) -> Result<Box<dyn RoutingChild>> {
+        Err(unavailable(
+            "Plugin worker is unavailable in this graph backend",
+        ))
+    }
 }
 
 pub struct SubprocessPipeWire {
@@ -711,6 +722,33 @@ impl GraphBackend for SubprocessPipeWire {
             &self.paths,
             "pipewire",
             &["-c".into(), config.into()],
+            Stdio::null(),
+        )?))
+    }
+    fn spawn_plugins(
+        &mut self,
+        config: &Path,
+        name: &str,
+        owner: &str,
+    ) -> Result<Box<dyn RoutingChild>> {
+        let worker = self.paths.bin_file("openwave-plugin-live")?;
+        let worker = worker
+            .to_str()
+            .ok_or_else(|| OperationError::invalid("Non-UTF8 plugin worker path"))?;
+        let config = config
+            .to_str()
+            .ok_or_else(|| OperationError::invalid("Non-UTF8 plugin request path"))?;
+        Ok(Box::new(OwnedChild::spawn_in(
+            &self.paths,
+            worker,
+            &[
+                "--request".into(),
+                config.into(),
+                "--node".into(),
+                name.into(),
+                "--owner".into(),
+                owner.into(),
+            ],
             Stdio::null(),
         )?))
     }
@@ -999,6 +1037,8 @@ struct Reconciler {
     removed: HashMap<String, PersistentSink>,
     routes: HashMap<RouteKey, Route>,
     effects: HashMap<SourceId, Effect>,
+    plugins: HashMap<SourceId, plugins::RunningChain>,
+    plugin_retry: HashMap<SourceId, (plugins::Spec, Instant)>,
     effect_retry: HashMap<SourceId, (EffectSpec, Instant)>,
     masters: HashMap<MixId, Master>,
     moved: HashMap<NodeIdentity, Option<String>>,
@@ -1029,6 +1069,8 @@ impl Reconciler {
             removed: HashMap::new(),
             routes: HashMap::new(),
             effects: HashMap::new(),
+            plugins: HashMap::new(),
+            plugin_retry: HashMap::new(),
             effect_retry: HashMap::new(),
             masters: HashMap::new(),
             moved: HashMap::new(),
@@ -1713,6 +1755,11 @@ impl Reconciler {
                 errors.push(error.to_string());
             }
         }
+        for id in self.plugins.keys().cloned().collect::<Vec<_>>() {
+            if let Err(error) = self.drop_plugins(&id) {
+                errors.push(error.to_string());
+            }
+        }
         if errors.is_empty() {
             Ok(())
         } else {
@@ -1870,6 +1917,7 @@ impl Reconciler {
             effect_source.muted = false;
             effect_source.group.clear();
             effect_source.extra.clear();
+            effect_source.plugins.clear();
             let spec = EffectSpec {
                 raw,
                 channels,
@@ -2057,7 +2105,8 @@ impl Reconciler {
                 }
             }
         }
-        let effective = self.sync_effects(graph, errors)?;
+        let mut effective = self.sync_effects(graph, errors)?;
+        self.sync_plugins(graph, errors, &mut effective)?;
 
         // Silencing is a global barrier: even a failed TERM or mute forbids opening
         // another member. Pending DSP and missing exact captures also retire old audio.

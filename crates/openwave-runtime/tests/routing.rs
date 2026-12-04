@@ -449,6 +449,25 @@ impl GraphBackend for FakeBackend {
             id: playback,
         }))
     }
+    fn spawn_plugins(
+        &mut self,
+        path: &Path,
+        name: &str,
+        owner: &str,
+    ) -> Result<Box<dyn RoutingChild>> {
+        let request: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(request["channels"], 2);
+        let mut w = self.0.lock().unwrap();
+        if w.fail_filter {
+            return Err(failed());
+        }
+        let node = w.node(name, props(json!({"openwave.owner": owner})));
+        w.children.insert(node, vec![node]);
+        Ok(Box::new(FakeChild {
+            world: self.0.clone(),
+            id: node,
+        }))
+    }
 }
 struct Fixture {
     world: Arc<Mutex<World>>,
@@ -1699,6 +1718,64 @@ fn enabled_filter_requires_owned_output_and_raw_input_link() {
         .expect("routing fixture lock poisoned")
         .fail_links = 0;
     f.until(|w| w.route("openwave_fx_mic", "openwave_chat_mix", Some((0.5, false))));
+}
+
+#[test]
+fn plugins_follow_builtin_dsp_and_fail_closed_for_every_mix() {
+    let mut f = Fixture::new();
+    f.app("music", "Player");
+    let source = f.desired.sources.get_mut(&sid("music")).unwrap();
+    source.fx = Some(FxSettings {
+        eq_low: 3.0,
+        ..Default::default()
+    });
+    source.plugins = serde_json::from_value(json!([{
+        "id":"gain", "module":"/fixture.vst3", "class_id":"4F50454E574156454741494E00000001"
+    }]))
+    .unwrap();
+    f.cell("music", "chat", 0.5);
+    f.cell("music", "personal", 0.75);
+    f.apply();
+    let plugin = "openwave_fx_music_vst3";
+    f.until(|w| {
+        w.route(plugin, "openwave_chat_mix", Some((0.5, false)))
+            && w.route(plugin, "openwave_personal_mix", Some((0.75, false)))
+    });
+    {
+        let mut w = f.world.lock().unwrap();
+        let fx = w.node_id("openwave_fx_music").unwrap();
+        let vst = w.node_id(plugin).unwrap();
+        assert!(w.links.contains(&(fx + 2, vst + 1)));
+        assert!(!w.route("openwave_fx_music", "openwave_chat_mix", None));
+        w.fail_filter = true;
+    }
+    // Replace a running chain with one whose launch fails. Built-in FX must
+    // never become an implicit fallback for the missing active plugin.
+    f.desired.sources.get_mut(&sid("music")).unwrap().plugins[0]
+        .parameters
+        .insert(0, 0.25);
+    f.apply();
+    f.observation(|o| o.errors.iter().any(|error| error.target == "plugins:music"));
+    f.until(|w| {
+        !w.route(plugin, "openwave_chat_mix", None)
+            && !w.route(plugin, "openwave_personal_mix", None)
+    });
+    assert!(
+        !f.world
+            .lock()
+            .unwrap()
+            .route("openwave_fx_music", "openwave_chat_mix", None)
+    );
+    f.desired.sources.get_mut(&sid("music")).unwrap().plugins[0].bypassed = true;
+    f.apply();
+    f.until(|w| {
+        w.route("openwave_fx_music", "openwave_chat_mix", Some((0.5, false)))
+            && w.route(
+                "openwave_fx_music",
+                "openwave_personal_mix",
+                Some((0.75, false)),
+            )
+    });
 }
 
 #[test]

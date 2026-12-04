@@ -206,6 +206,8 @@ pub struct Source {
     pub group: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fx: Option<FxSettings>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<crate::plugins::PluginEntry>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -229,6 +231,7 @@ impl Source {
             protected: false,
             group: String::new(),
             fx: None,
+            plugins: Vec::new(),
             extra: Map::new(),
         }
     }
@@ -498,6 +501,12 @@ pub fn normalize_sources(value: Value) -> Result<Sources> {
         let mut muted = take_bool(&mut extra, "muted", false)?;
         let protected = take_bool(&mut extra, "protected", false)?;
         let fx = extra.remove("fx").map(FxSettings::from_value).transpose()?;
+        let plugins = extra
+            .remove("plugins")
+            .map(serde_json::from_value::<Vec<crate::plugins::PluginEntry>>)
+            .transpose()?
+            .unwrap_or_default();
+        crate::plugins::validate_chain(&plugins)?;
         if !muted && !group.is_empty() && !open_groups.insert(group.clone()) {
             muted = true;
         }
@@ -515,6 +524,7 @@ pub fn normalize_sources(value: Value) -> Result<Sources> {
                 protected,
                 group,
                 fx,
+                plugins,
                 extra,
             },
         );
@@ -859,6 +869,7 @@ impl AppSnapshot {
         let sources: Vec<_> = self.desired.sources.values().map(|source| serde_json::json!({
             "id": source.id, "name": source.name, "kind": source.kind, "group": source.group,
             "fx": source.fx.clone().unwrap_or_default(), "level": source.level, "muted": source.muted,
+            "plugins": source.plugins,
         })).collect();
         let mixes: Vec<_> = self
             .desired

@@ -42,13 +42,13 @@ export LC_ALL=C
 printf '%s  /input/source.tar.gz\n' "$SOURCE_SHA256" | sha256sum --check --status
 if [[ "$DISTRO" == fedora43 ]]; then
     dnf install -y ca-certificates curl tar xz gzip shadow-utils util-linux \
-        gcc gcc-c++ make pkgconf-pkg-config gtk4-devel libadwaita-devel libusb1-devel \
+        gcc gcc-c++ make pkgconf-pkg-config gtk4-devel libadwaita-devel libusb1-devel pipewire-devel \
         rpm-build rpmdevtools dnf5-plugins desktop-file-utils libappstream-glib
 else
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
     apt-get install -y --no-install-recommends ca-certificates curl tar xz-utils \
-        build-essential pkg-config libgtk-4-dev libadwaita-1-dev libusb-1.0-0-dev \
+        build-essential pkg-config libgtk-4-dev libadwaita-1-dev libusb-1.0-0-dev libpipewire-0.3-dev \
         dpkg-dev fakeroot desktop-file-utils appstream util-linux
 fi
 RUST_SHA=5326b36c53de11d148c8f8dab6553a3d1006c2cfd32123683073fad3c302605b
@@ -114,7 +114,8 @@ else
     printf 'Source: openwave\nSection: sound\nPriority: optional\nMaintainer: rikkichy <rikkichy@users.noreply.github.com>\n\nPackage: openwave\nArchitecture: any\nDescription: OpenWave\n' > debian/control
     SHLIBS=$(dpkg-shlibdeps -O -e"$STAGE/usr/bin/openwave" \
         -e"$STAGE/usr/bin/openwave-daemon" -e"$STAGE/usr/bin/openwave-diag" \
-        -e"$STAGE/usr/bin/openwave-probe" -e"$STAGE/usr/libexec/openwave-maintenance")
+        -e"$STAGE/usr/bin/openwave-probe" -e"$STAGE/usr/libexec/openwave-maintenance" \
+        -e"$STAGE/usr/libexec/openwave-plugin-live")
     [[ "$SHLIBS" == shlibs:Depends=* ]]
     DEBARCH=$(dpkg --print-architecture)
     [[ "$DEBARCH" == amd64 ]] || { printf '%s\n' 'the supported Debian release architecture is amd64' >&2; exit 2; }

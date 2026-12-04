@@ -27,6 +27,7 @@ pub const NATIVE_PAYLOAD: &[&str] = &[
     "bin/openwave-diag",
     "bin/openwave-probe",
     "libexec/openwave-maintenance",
+    "libexec/openwave-plugin-live",
     "share/applications/openwave.desktop",
     "share/openwave/openwave-autostart.desktop",
     "share/openwave/style.css",
@@ -166,7 +167,9 @@ fn legacy_files(prefix: &Path, module: &Path) -> BTreeSet<PathBuf> {
         .filter(|name| {
             !matches!(
                 **name,
-                "libexec/openwave-maintenance" | "share/openwave/style.css"
+                "libexec/openwave-maintenance"
+                    | "libexec/openwave-plugin-live"
+                    | "share/openwave/style.css"
             )
         })
         .chain(HISTORICAL)

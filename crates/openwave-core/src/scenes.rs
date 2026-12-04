@@ -70,6 +70,9 @@ pub struct SourcePatch {
     /// Absent preserves current effects; null clears them; an object replaces them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fx: Option<Option<FxSettings>>,
+    /// Absent preserves the chain; an empty array clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<Vec<crate::plugins::PluginEntry>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -198,8 +201,13 @@ impl SourcePatch {
                 Some(Value::Null) => Some(None),
                 Some(value) => Some(Some(FxSettings::from_value(value)?)),
             },
+            plugins: map
+                .remove("plugins")
+                .map(serde_json::from_value)
+                .transpose()?,
         };
         unsupported(&map, "source patch")?;
+        result.validate()?;
         Ok(result)
     }
 
@@ -209,6 +217,9 @@ impl SourcePatch {
         }
         if let Some(Some(fx)) = &self.fx {
             fx.validated()?;
+        }
+        if let Some(plugins) = &self.plugins {
+            crate::plugins::validate_chain(plugins)?;
         }
         Ok(())
     }

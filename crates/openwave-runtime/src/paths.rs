@@ -325,6 +325,7 @@ impl RuntimePaths {
                 | "openwave-diag"
                 | "openwave-probe"
                 | "openwave-maintenance"
+                | "openwave-plugin-live"
         ) {
             return Err(identity_error("Not an OpenWave executable name"));
         }
@@ -332,7 +333,11 @@ impl RuntimePaths {
             return executable_file(&self.maintenance);
         }
         let base = if let Some(prefix) = &self.prefix {
-            prefix.join("bin")
+            prefix.join(if name == "openwave-plugin-live" {
+                "libexec"
+            } else {
+                "bin"
+            })
         } else {
             self.maintenance
                 .parent()

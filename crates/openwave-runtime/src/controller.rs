@@ -102,6 +102,10 @@ pub enum AppCommand {
         source: SourceId,
         effect: String,
     },
+    SetPlugins {
+        source: SourceId,
+        plugins: Vec<openwave_core::plugins::PluginEntry>,
+    },
     JoinGroup {
         source: SourceId,
         target: SourceId,

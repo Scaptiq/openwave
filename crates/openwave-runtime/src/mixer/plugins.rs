@@ -1,0 +1,191 @@
+//! One supervised native chain per input, after built-in DSP and before mix sends.
+use super::*;
+use openwave_core::plugins::{PluginEntry, validate_chain};
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Spec {
+    raw: NodeIdentity,
+    entries: Vec<PluginEntry>,
+}
+pub(super) struct RunningChain {
+    child: Box<dyn RoutingChild>,
+    _request: tempfile::NamedTempFile,
+    spec: Spec,
+    owner: String,
+    started: Instant,
+}
+fn node_name(id: &SourceId) -> String {
+    format!("{}_vst3", effects::fx_node_name(id))
+}
+impl Reconciler {
+    pub(super) fn drop_plugins(&mut self, id: &SourceId) -> Result<()> {
+        if let Some(chain) = self.plugins.get_mut(id) {
+            chain.child.terminate()?;
+        }
+        self.plugins.remove(id);
+        Ok(())
+    }
+    pub(super) fn sync_plugins(
+        &mut self,
+        graph: &mut GraphSnapshot,
+        errors: &mut Vec<OperationIssue>,
+        effective: &mut HashMap<SourceId, Option<NodeIdentity>>,
+    ) -> Result<()> {
+        let desired = self.desired.clone();
+        let mut wanted = HashSet::new();
+        for (id, source) in &desired.sources {
+            if !source.plugins.iter().any(|entry| !entry.bypassed) {
+                continue;
+            }
+            // Presence with None is the fail-closed barrier used by all mix sends.
+            let upstream = effective.get(id).cloned();
+            effective.insert(id.clone(), None);
+            let raw = match upstream {
+                Some(raw) => raw,
+                None if source.kind == SourceKind::App => {
+                    let name = routing::source_sink_name(id);
+                    self.sinks.get(&name).and_then(|handle| {
+                        graph
+                            .owned(&name, &handle.owner)
+                            .filter(|node| {
+                                handle.cookie == graph.cookie
+                                    && number(node.properties.get("pulse.module.id"))
+                                        == Some(handle.module)
+                                    && graph.sinks.contains_key(&name)
+                            })
+                            .map(|node| node.identity.clone())
+                    })
+                }
+                None => {
+                    let captures: Vec<_> = graph
+                        .captures
+                        .iter()
+                        .filter(|capture| capture.node_name == source.node_name)
+                        .collect();
+                    if captures.len() == 1 {
+                        match effects::capture_channels(captures[0].channels) {
+                            Ok(_) => Some(captures[0].identity.clone()),
+                            Err(error) => {
+                                errors.push(issue(format!("plugins:{id}"), error));
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                }
+            };
+            let Some(raw) = raw else { continue };
+            if let Err(error) = validate_chain(&source.plugins) {
+                errors.push(issue(format!("plugins:{id}"), error));
+                continue;
+            }
+            wanted.insert(id.clone());
+            let spec = Spec {
+                raw,
+                entries: source.plugins.clone(),
+            };
+            if let Some(chain) = self.plugins.get_mut(id)
+                && (chain.spec != spec || !chain.child.running()?)
+            {
+                self.drop_plugins(id)?;
+            }
+            let name = node_name(id);
+            if !self.plugins.contains_key(id) {
+                if self
+                    .plugin_retry
+                    .get(id)
+                    .is_some_and(|(old, deadline)| old == &spec && Instant::now() < *deadline)
+                {
+                    errors.push(issue(
+                        format!("plugins:{id}"),
+                        "Plugin chain unavailable; retrying shortly",
+                    ));
+                    continue;
+                }
+                if graph.names.contains_key(&name) {
+                    errors.push(issue(
+                        format!("plugins:{id}"),
+                        "Existing unowned plugin node blocks startup",
+                    ));
+                    continue;
+                }
+                self.plugin_retry
+                    .insert(id.clone(), (spec.clone(), Instant::now() + FX_RETRY));
+                let owner = uuid::Uuid::new_v4().simple().to_string();
+                let started = (|| -> Result<RunningChain> {
+                    let mut request = tempfile::Builder::new()
+                        .prefix("openwave-plugins-")
+                        .suffix(".json")
+                        .tempfile()?;
+                    // Mono sources are duplicated by link_nodes into this stereo chain.
+                    // The worker rejects an incompatible graph rate instead of pitch-shifting.
+                    serde_json::to_writer(
+                        &mut request,
+                        &json!({
+                            "sample_rate": 48000, "channels": 2, "block_size": 4096,
+                            "effects": spec.entries,
+                        }),
+                    )?;
+                    request.flush()?;
+                    let child = self.backend.spawn_plugins(request.path(), &name, &owner)?;
+                    Ok(RunningChain {
+                        child,
+                        _request: request,
+                        spec: spec.clone(),
+                        owner,
+                        started: Instant::now(),
+                    })
+                })();
+                match started {
+                    Ok(chain) => {
+                        self.plugins.insert(id.clone(), chain);
+                    }
+                    Err(error) => {
+                        errors.push(issue(format!("plugins:{id}"), error));
+                        continue;
+                    }
+                }
+            }
+            let chain = self.plugins.get(id).expect("started plugin chain");
+            let expired = chain.started.elapsed() > FX_RETRY;
+            let node = graph
+                .owned(&name, &chain.owner)
+                .map(|node| node.identity.clone());
+            let health = match node {
+                Some(node) => self
+                    .link_nodes(graph, &spec.raw, &node)
+                    .map(|linked| linked.then_some(node)),
+                None => Ok(None),
+            };
+            match health {
+                Ok(Some(node)) => {
+                    effective.insert(id.clone(), Some(node));
+                }
+                other => {
+                    errors.push(issue(
+                        format!("plugins:{id}"),
+                        match other {
+                            Err(error) => error.to_string(),
+                            _ => "Plugin chain starting or input link unavailable".into(),
+                        },
+                    ));
+                    if expired {
+                        self.drop_plugins(id)?;
+                    }
+                }
+            }
+        }
+        for id in self
+            .plugins
+            .keys()
+            .filter(|id| !wanted.contains(*id))
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            self.drop_plugins(&id)?;
+        }
+        self.plugin_retry.retain(|id, _| wanted.contains(id));
+        Ok(())
+    }
+}

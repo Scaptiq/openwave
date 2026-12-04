@@ -107,6 +107,7 @@ impl Controller {
                                 level: Some(source.level),
                                 muted: Some(source.muted),
                                 fx: Some(source.fx.clone()),
+                                plugins: Some(source.plugins.clone()),
                             },
                         )
                     })
@@ -243,6 +244,11 @@ impl Controller {
                             .map(effects::FxSettings::validated)
                             .transpose()?;
                         candidate_fx.insert(source.clone());
+                    }
+                    if let Some(plugins) = &patch.plugins {
+                        openwave_core::plugins::validate_chain(plugins)?;
+                        sources.get_mut(&source).expect("existing source").plugins =
+                            plugins.clone();
                     }
                     if let Some(muted) = patch.muted {
                         routing::set_source_muted(&mut sources, &source, muted)?;

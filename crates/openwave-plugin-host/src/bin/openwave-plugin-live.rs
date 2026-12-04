@@ -9,7 +9,10 @@ mod linux {
     use vst3_host::AudioBuffers;
 
     #[derive(Parser)]
-    #[command(about = "Run one VST3 effect as an explicitly linked PipeWire DSP node")]
+    #[command(
+        version,
+        about = "Run a VST3 chain as an explicitly linked PipeWire DSP node"
+    )]
     struct Args {
         #[arg(long)]
         request: PathBuf,
