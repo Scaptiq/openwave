@@ -28,8 +28,8 @@ an explicit load error in `AppSnapshot.soundboard`. `UpdateSoundboard` persists
 metadata under the configuration lease and rejects stale expected library
 contents, newly selected nonexistent channels, and edits while configuration is
 read-only. `ReloadSoundboard` rereads repaired or externally edited metadata.
-Neither operation decodes media on the controller thread. Asynchronous import,
-playback commands and the UI still need to be connected. Controller regression
+Neither operation decodes media on the controller thread. Playback commands
+and the UI still need to be connected. Controller regression
 tests for these operations await Linux CI.
 
 Imports now have separate preparation and publication APIs. `plan_import`
@@ -37,8 +37,18 @@ validates metadata without IO; its movable plan stages and decodes on an import
 thread without writing `soundboard.json`. `commit_import` appends the verified
 entry to the current library, rechecks category validity and cancellation, and
 preserves settings edited while decoding was running. Prepared entries cannot
-be committed to a different configuration root. The controller still needs to
-own the import job, cancellation and shutdown join before exposing this flow.
+be committed to a different configuration root.
+
+`ImportSound` now owns one background preparation job in the controller.
+`AppSnapshot.soundboard_import` identifies the active command, and
+`CancelSoundImport` cancels that specific job. Other metadata commands continue
+to run while decoding. The controller polls completion, publishes against the
+current library, then releases the cache before acknowledging the import.
+Shutdown and controller teardown cancel and join before releasing configuration
+ownership; completed but unpublished results are discarded during shutdown.
+Decode storage is bounded by available disk space minus 64 MiB, and decoding
+has a five-minute deadline. Cancellation cannot impose a hard deadline on a
+blocked filesystem read. Controller import and teardown tests await Linux CI.
 
 The runtime decoder verifies the staged hash and uses a supervised FFmpeg
 process to produce a temporary 48 kHz stereo float PCM cache. It admits only
@@ -105,7 +115,7 @@ source and two integration tests also pass in an isolated Windows Rust harness:
 ordered controls/dropped acknowledgements, off-thread disk reads, bounded queue
 admission and recovery after a source failure. This does not test PipeWire.
 
-Still required: asynchronous controller import, playback-worker/output lifecycle,
+Still required: playback-worker/output lifecycle,
 channel routing and controls; abandoned-cache and unreferenced-asset cleanup;
 isolated PipeWire playback/continuity tests; images and shortcuts;
 Stream Deck integration; library/media backup; Flatpak decoder packaging; and

@@ -1493,6 +1493,74 @@ fn soundboard_edits_publish_persisted_state_and_reject_stale_views() {
 }
 
 #[test]
+fn controller_import_publishes_only_after_decode_and_keeps_saved_settings() {
+    let mut f = Fixture::new(json!({"name":"Recall"}), None);
+    let source = f.root.path().join("selected.wav");
+    let mut wav = b"RIFF".to_vec();
+    wav.extend_from_slice(&19236u32.to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&48000u32.to_le_bytes());
+    wav.extend_from_slice(&192000u32.to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&19200u32.to_le_bytes());
+    for _ in 0..4800 {
+        wav.extend_from_slice(&8192i16.to_le_bytes());
+        wav.extend_from_slice(&(-8192i16).to_le_bytes());
+    }
+    std::fs::write(&source, wav).unwrap();
+    let expected = f.handle.snapshot().soundboard.known().unwrap().clone();
+    let mut settings = (*expected).clone();
+    settings.gain = 0.6;
+    let edit = f.submit(AppCommand::UpdateSoundboard {
+        expected,
+        library: Arc::new(settings),
+    });
+    let import = f.submit(AppCommand::ImportSound {
+        source: source.clone(),
+        name: "Imported".into(),
+        category: None,
+    });
+    assert!(matches!(f.outcome(edit), CommandOutcome::Applied { .. }));
+    assert!(matches!(f.outcome(import), CommandOutcome::Applied { .. }));
+    f.wait_snapshot(|snapshot| {
+        snapshot.soundboard_import.is_none()
+            && snapshot
+                .soundboard
+                .known()
+                .is_some_and(|library| library.sounds.len() == 1)
+    });
+    let snapshot = f.handle.snapshot();
+    let library = snapshot.soundboard.known().unwrap();
+    assert_eq!(library.gain, 0.6);
+    assert_eq!(library.sounds[0].frames, 4800);
+    assert_eq!(library.sounds[0].name, "Imported");
+    let saved = std::fs::read(f.root.path().join("soundboard.json")).unwrap();
+    std::fs::write(&source, b"invalid audio").unwrap();
+    let invalid = f.submit(AppCommand::ImportSound {
+        source,
+        name: "Invalid".into(),
+        category: None,
+    });
+    assert!(matches!(f.outcome(invalid), CommandOutcome::Rejected(_)));
+    assert_eq!(
+        std::fs::read(f.root.path().join("soundboard.json")).unwrap(),
+        saved
+    );
+    assert!(!std::fs::read_dir(f.root.path()).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".soundboard-cache-")
+    }));
+}
+
+#[test]
 fn corrupt_soundboard_is_reported_without_replacement_and_version_guard_blocks_edits() {
     use openwave_core::soundboard::library::Library;
     let mut f = Fixture::new(

@@ -25,6 +25,16 @@ impl Controller {
     }
     fn execute(&mut self, id: CommandId, command: AppCommand) -> Result<()> {
         match command {
+            AppCommand::ImportSound {
+                source,
+                name,
+                category,
+            } => {
+                self.start_sound_import(id, source, name, category)?;
+            }
+            AppCommand::CancelSoundImport { import } => {
+                self.cancel_sound_import(import)?;
+            }
             AppCommand::ReloadSoundboard => {
                 let root = self.store.matrix.path().parent().ok_or_else(|| {
                     OperationError::invalid("Configuration directory is unavailable")
@@ -1027,6 +1037,7 @@ impl Controller {
         self.handovers.clear();
         self.cancel_pending(|_| true);
         self.cancel_calibration();
+        self.drain_sound_import();
         if save_preferences && self.store.preferences.writable() {
             if let Err(error) = self
                 .store

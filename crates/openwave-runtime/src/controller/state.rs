@@ -13,6 +13,7 @@ mod calibration;
 mod mutations;
 mod mutes;
 mod scene;
+mod soundboard;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum SettingField {
@@ -98,6 +99,7 @@ struct DeviceJob {
 struct Controller {
     store: ConfigStore,
     soundboard: Option<crate::soundboard::LibraryStore>,
+    sound_import: Option<soundboard::ImportJob>,
     backend: Box<dyn Backend>,
     shared: Arc<HandleState>,
     events: EventPublisher,
@@ -267,6 +269,7 @@ impl Controller {
         let mut state = Self {
             store,
             soundboard,
+            sound_import: None,
             backend,
             shared,
             events,
@@ -310,6 +313,7 @@ impl Controller {
     }
     fn run(mut self, receiver: mpsc::Receiver<CommandEnvelope>) {
         while !self.stopped {
+            self.poll_sound_import();
             for _ in 0..256 {
                 let Some(event) = self.backend.next_event() else {
                     break;
@@ -346,6 +350,7 @@ impl Controller {
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
+        self.drain_sound_import();
         let mut admission = self
             .shared
             .admission

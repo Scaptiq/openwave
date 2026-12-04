@@ -27,6 +27,14 @@ pub enum EditTiming {
 }
 #[derive(Debug, Clone)]
 pub enum AppCommand {
+    ImportSound {
+        source: PathBuf,
+        name: String,
+        category: Option<String>,
+    },
+    CancelSoundImport {
+        import: CommandId,
+    },
     ReloadSoundboard,
     UpdateSoundboard {
         expected: Arc<openwave_core::soundboard::library::Library>,
