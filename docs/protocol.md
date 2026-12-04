@@ -239,10 +239,16 @@ before mutation. Brightness edits accept 3..100 percent (wire 8..255); observed
 values outside that range remain intact until explicitly edited. Color edits
 write RGB with white disabled, except white itself uses the white channel.
 Local tests cover all brightness inputs, invalid batches, independent modes,
-reserved-byte preservation and exact lengths. This codec is not yet connected
-to the device owner or UI.
+reserved-byte preservation and exact lengths.
 
-No LED transfers or writes are currently enabled. Actual color, brightness,
+The vendor transport now exposes explicit `read_led`/`apply_led` operations,
+restricted to MK.2 1.0.15-or-newer 1.x firmware. Edits validate before I/O,
+read the whole block, skip unchanged writes, require a full write acknowledgement
+and compare complete readback. Failures do not trigger blind retries or rollback.
+Linux transport regression acceptance is pending. The controller command queue
+and UI are not yet connected to these operations; normal device polling does not
+read or write LED settings. No physical LED operation has been performed.
+Actual color, brightness,
 mode changes and reconnection behavior still require physical acceptance.
 
 ### MK.2 hardware equalizer codec

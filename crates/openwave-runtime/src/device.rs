@@ -256,22 +256,22 @@ impl VendorDevice {
         let length = if self.unit.profile == ProfileId::WaveXlrMk2
             && matches!(
                 selector,
-                openwave_core::hardware_status::BLOCK | openwave_core::hardware_meters::BLOCK
+                openwave_core::hardware_status::BLOCK
+                    | openwave_core::hardware_meters::BLOCK
+                    | openwave_core::hardware_led::BLOCK
             ) {
             let firmware = self.read_info()?.firmware;
             if !openwave_core::hardware_status::supported(self.unit.profile, &firmware) {
                 return Err(OperationError::new(
                     ErrorCode::Unsupported,
-                    "Telemetry requires verified MK.2 firmware 1.0.15 or newer in the 1.x family",
+                    "Extended blocks require MK.2 firmware 1.0.15 or newer in the 1.x family",
                 ));
             }
-            bytes
-                .len()
-                .min(if selector == openwave_core::hardware_status::BLOCK {
-                    openwave_core::hardware_status::LENGTH
-                } else {
-                    openwave_core::hardware_meters::LENGTH
-                })
+            bytes.len().min(match selector {
+                openwave_core::hardware_status::BLOCK => openwave_core::hardware_status::LENGTH,
+                openwave_core::hardware_meters::BLOCK => openwave_core::hardware_meters::LENGTH,
+                _ => openwave_core::hardware_led::LENGTH,
+            })
         } else if matches!(
             self.unit.profile,
             ProfileId::WaveXlrMk2 | ProfileId::XlrDockMk2
@@ -300,6 +300,52 @@ impl VendorDevice {
         }
         Ok(count)
     }
+    /// Exact-length LED observation, restricted to the measured model/firmware.
+    pub fn read_led(&mut self) -> Result<openwave_core::hardware_led::LedBlock> {
+        use openwave_core::{hardware_led, hardware_status};
+        if self.unit.profile != ProfileId::WaveXlrMk2
+            || !hardware_status::supported(self.unit.profile, &self.read_info()?.firmware)
+        {
+            return Err(OperationError::new(
+                ErrorCode::Unsupported,
+                "LED controls require MK.2 firmware 1.0.15 or newer in the 1.x family",
+            ));
+        }
+        let mut bytes = [0; hardware_led::LENGTH];
+        let count = self.read_raw(hardware_led::BLOCK, &mut bytes)?;
+        hardware_led::LedBlock::decode(&bytes[..count])
+    }
+
+    /// Caller holds the device owner. Validate, read, preserve, write, verify.
+    pub fn apply_led(
+        &mut self,
+        changes: &[openwave_core::hardware_led::Change],
+    ) -> Result<openwave_core::hardware_led::LedBlock> {
+        use openwave_core::hardware_led;
+        for change in changes {
+            change.validate()?;
+        }
+        let before = self.read_led()?;
+        let mut desired = before.clone();
+        desired.apply(changes)?;
+        if desired == before {
+            return Ok(before);
+        }
+        let count = self
+            .transport
+            .write(hardware_led::BLOCK, desired.as_bytes())?;
+        if count != hardware_led::LENGTH {
+            return Err(short_transfer(count, hardware_led::LENGTH));
+        }
+        let observed = self.read_led()?;
+        if observed != desired {
+            return Err(OperationError::unavailable(
+                "MK.2 LED readback differs from requested settings",
+            ));
+        }
+        Ok(observed)
+    }
+
     /// Writes a real unchanged or patched profile config, never an arbitrary block.
     pub fn write_config_raw(&mut self, bytes: &[u8]) -> Result<()> {
         let (selector, length) = self

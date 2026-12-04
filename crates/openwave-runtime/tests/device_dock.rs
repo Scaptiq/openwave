@@ -62,6 +62,126 @@ mod device {
     }
 
     #[test]
+    fn led_access_requires_supported_identity_and_full_block() {
+        use openwave_core::hardware_led::*;
+        for profile in [
+            ProfileId::WaveXlrMk2,
+            ProfileId::XlrDockMk2,
+            ProfileId::Wave3,
+        ] {
+            for firmware in ["Unavailable", "1.0.14", "2.0.0", "1.0.15"] {
+                let (mut backend, memory) = fixture_for(profile);
+                backend.vendor.usb_info.as_mut().unwrap().firmware = firmware.into();
+                let allowed = profile == ProfileId::WaveXlrMk2 && firmware == "1.0.15";
+                assert_eq!(backend.vendor.read_led().is_ok(), allowed);
+                let change = Change::Brightness {
+                    target: BrightnessTarget::Ring,
+                    percent: 50,
+                };
+                assert_eq!(backend.vendor.apply_led(&[change]).is_ok(), allowed);
+                let m = fixture_lock(&memory);
+                if allowed {
+                    assert_eq!(m.writes, [BLOCK]);
+                } else {
+                    assert!(m.reads.is_empty());
+                    assert!(m.writes.is_empty());
+                }
+            }
+        }
+        let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+        backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+        let mut bytes = [0; 512];
+        assert_eq!(backend.vendor.read_raw(BLOCK, &mut bytes).unwrap(), LENGTH);
+        assert!(bytes[LENGTH..].iter().all(|b| *b == 0));
+        fixture_lock(&memory).short = Some(BLOCK);
+        assert!(backend.vendor.read_led().is_err());
+        assert!(
+            backend
+                .vendor
+                .apply_led(&[Change::Brightness {
+                    target: BrightnessTarget::Meter,
+                    percent: 30
+                }])
+                .is_err()
+        );
+        assert!(fixture_lock(&memory).writes.is_empty());
+    }
+
+    #[test]
+    fn led_edits_preserve_unrelated_blocks_and_verify_acknowledgement_and_readback() {
+        use openwave_core::hardware_led::*;
+        let change = Change::Color {
+            mode: Mode::Headphones,
+            rgb: Rgb {
+                red: 1,
+                green: 2,
+                blue: 3,
+            },
+        };
+        let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+        backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+        let original = fixture_lock(&memory).blocks.clone();
+        assert!(
+            backend
+                .vendor
+                .apply_led(&[
+                    change,
+                    Change::Brightness {
+                        target: BrightnessTarget::Ring,
+                        percent: 0
+                    }
+                ])
+                .is_err()
+        );
+        assert!(fixture_lock(&memory).reads.is_empty());
+        assert!(fixture_lock(&memory).writes.is_empty());
+        let observed = backend.vendor.apply_led(&[change]).unwrap();
+        assert_eq!(
+            observed.color(Mode::Headphones),
+            Color {
+                red: 1,
+                green: 2,
+                blue: 3,
+                white: 0
+            }
+        );
+        for (selector, bytes) in &original {
+            let m = fixture_lock(&memory);
+            if *selector == BLOCK {
+                for i in 0..LENGTH {
+                    if !(19..23).contains(&i) {
+                        assert_eq!(m.blocks[selector][i], bytes[i]);
+                    }
+                }
+            } else {
+                assert_eq!(&m.blocks[selector], bytes);
+            }
+        }
+        backend.vendor.apply_led(&[change]).unwrap();
+        assert_eq!(
+            fixture_lock(&memory).writes,
+            [BLOCK],
+            "same value must not write again"
+        );
+        for failure in 0..3 {
+            let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+            backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+            {
+                let mut m = fixture_lock(&memory);
+                m.fail_write = (failure == 0).then_some(BLOCK);
+                m.short_write = failure == 1;
+                m.ignore_write = failure == 2;
+            }
+            assert!(backend.vendor.apply_led(&[change]).is_err());
+            assert_eq!(
+                fixture_lock(&memory).writes,
+                [BLOCK],
+                "no blind retry or rollback"
+            );
+        }
+    }
+
+    #[test]
     fn bank_selection_requires_every_block_and_never_masks_transport_failure() {
         for preferred_failure in [None, Some(4), Some(5), Some(1)] {
             let mut calls = Vec::new();
@@ -148,6 +268,8 @@ mod device {
         writes: Vec<u16>,
         short: Option<u16>,
         fail_write: Option<u16>,
+        ignore_write: bool,
+        short_write: bool,
     }
     struct DockTransport(Arc<Mutex<DockMemory>>);
     impl Transport for DockTransport {
@@ -165,12 +287,15 @@ mod device {
             if memory.fail_write == Some(selector) {
                 return Err(OperationError::unavailable("simulated write failure"));
             }
+            if memory.ignore_write {
+                return Ok(bytes.len());
+            }
             memory
                 .blocks
                 .get_mut(&selector)
                 .unwrap()
                 .copy_from_slice(bytes);
-            Ok(bytes.len())
+            Ok(bytes.len() - usize::from(memory.short_write))
         }
         fn unresponsive(&self) -> bool {
             false
@@ -190,12 +315,15 @@ mod device {
                 (1, vec![100, 11, 22, 33, 44, 55]),
                 (6, vec![0; 17]),
                 (2, vec![240; 21]),
+                (0x16, vec![0xa5; 61]),
             ]
             .into(),
             reads: Vec::new(),
             writes: Vec::new(),
             short: None,
             fail_write: None,
+            ignore_write: false,
+            short_write: false,
         }));
         let vendor = VendorDevice {
             unit: UnitId {
