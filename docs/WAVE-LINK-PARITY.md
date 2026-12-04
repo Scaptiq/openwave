@@ -7,6 +7,18 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+A controller fault-injection regression changes saved sources from inside
+worker shutdown, after restore preflight but before commit. It verifies the
+post-drain recheck rejects the restore, preserves the external change, leaves
+the controller frozen and publishes neither journal nor pre-restore archive.
+Linux execution is pending. This covers a separate window from an already-stale
+preview or a worker that fails to stop.
+
+Nix source run 47420913353 at `cd7ef6d` passed confirmed restore/stop with retained
+backup and stale-preview/failed-drain refusal. Run 47421178740 at `0d0ae2b`
+passed the synchronized unknown-discovery regression. Installed GTK/PCM evidence
+for these revisions is still pending.
+
 Production launch now runs the version-transition snapshot under the
 configuration lease, after pending-restore recovery and before store loading or
 seeding. Failed required snapshots load all stores read-only without creating

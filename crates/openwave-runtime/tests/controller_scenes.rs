@@ -28,6 +28,7 @@ use std::{
 // are real, and no production audio, device, service or setup worker is started.
 struct FixtureBackend {
     fail_shutdown: Arc<std::sync::atomic::AtomicBool>,
+    edit_during_shutdown: Arc<std::sync::atomic::AtomicBool>,
     root: PathBuf,
     incoming: mpsc::Receiver<BackendEvent>,
     outgoing: mpsc::Sender<BackendCommand>,
@@ -50,6 +51,19 @@ impl Backend for FixtureBackend {
                 message: "fixture drain failed".into(),
                 issues: vec![],
             });
+        }
+        if self
+            .edit_during_shutdown
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            std::fs::write(
+                self.root.join("sources.json"),
+                br#"{"external":{"kind":"app","name":"Changed during drain"}}"#,
+            )
+            .map_err(|error| ShutdownError {
+                message: error.to_string(),
+                issues: vec![],
+            })?;
         }
         Ok(())
     }
@@ -82,6 +96,7 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
 }
 struct Fixture {
     fail_shutdown: Arc<std::sync::atomic::AtomicBool>,
+    edit_during_shutdown: Arc<std::sync::atomic::AtomicBool>,
     root: tempfile::TempDir,
     handle: RuntimeHandle,
     incoming: mpsc::Sender<BackendEvent>,
@@ -123,9 +138,12 @@ impl Fixture {
         let path = root.path().to_owned();
         let fail_shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let backend_failure = fail_shutdown.clone();
+        let edit_during_shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let backend_edit = edit_during_shutdown.clone();
         let factory = move || {
             Ok(Box::new(FixtureBackend {
                 fail_shutdown: backend_failure,
+                edit_during_shutdown: backend_edit,
                 root: path,
                 incoming: receiver,
                 outgoing: sender,
@@ -154,6 +172,7 @@ impl Fixture {
         });
         let fixture = Self {
             fail_shutdown,
+            edit_during_shutdown,
             root,
             handle,
             incoming,
@@ -1674,4 +1693,32 @@ fn failed_version_backup_exposes_read_only_diagnostics_without_seeding_or_routin
             .try_iter()
             .any(|command| matches!(command, BackendCommand::Routing { .. }))
     );
+}
+
+#[test]
+fn restore_rechecks_configuration_after_workers_finish_draining() {
+    let mut f = Fixture::new(json!({"name":"Old scene"}), None);
+    let inspection = restore_candidate(&f);
+    f.edit_during_shutdown
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let id = f.submit(AppCommand::RestoreBackup { inspection });
+    assert!(matches!(f.outcome(id), CommandOutcome::Rejected(_)));
+    assert_eq!(f.handle.snapshot().lifecycle, Lifecycle::Frozen);
+    assert_eq!(
+        f.read("sources.json"),
+        json!({"external":{"kind":"app","name":"Changed during drain"}})
+    );
+    assert!(
+        !f.root
+            .path()
+            .join(".openwave-restore-pending.json")
+            .exists()
+    );
+    assert!(!std::fs::read_dir(f.root.path()).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("openwave-before-restore-")
+    }));
 }
