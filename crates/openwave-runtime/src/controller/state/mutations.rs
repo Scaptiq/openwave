@@ -633,6 +633,10 @@ impl Controller {
         }
         self.cancel_pending(|old| {
             *old == key
+                || (matches!(setting, DeviceSetting::CalibrationEq { .. })
+                    && matches!(old, PendingKey::Device(target,
+                        SettingField::HardwareEqEnabled | SettingField::HardwareEqBand(_) | SettingField::LowCut
+                    ) if *target == unit))
                 || (matches!(setting, DeviceSetting::CalibrationDynamics { .. })
                     && matches!(old, PendingKey::Device(target,
                         SettingField::HardwareDsp(_) | SettingField::Expander | SettingField::Compressor

@@ -153,6 +153,11 @@ pub enum DeviceSetting {
         reference: crate::calibration::InputReference,
         gain_db: u16,
     },
+    CalibrationEq {
+        reference: crate::calibration::Mk2EqReference,
+        equalizer: crate::hardware_eq::Equalizer,
+        low_cut: bool,
+    },
     CalibrationDynamics {
         reference: crate::calibration::Mk2DynamicsReference,
         settings: crate::calibration::Mk2DynamicsSettings,

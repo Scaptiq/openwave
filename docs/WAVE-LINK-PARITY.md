@@ -7,6 +7,16 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+EQ calibration now has a dedicated device-queue setting carrying the reviewed
+input/EQ/low-cut reference and exact proposed values. Ordinary config patching
+refuses that setting; mixed batches fail before USB access and the device mirror
+is updated only after verified completion. Acceptance cancels earlier debounced
+EQ edits on the same unit, and the sidebar projects pending EQ/low-cut values.
+Twenty local protocol tests pass, including invalid references, non-exact values
+and bypass of ordinary patching. The backend queue regression also exercises
+ignored writes and success, but awaits Linux. User-facing EQ proposal review and
+physical/acoustic validation remain outstanding.
+
 The device owner now has a guarded EQ-calibration transaction. It compares the
 measured input and reviewed EQ/low-cut state against fresh USB settings, refuses
 unsupported firmware or non-exact candidate values, writes the four EQ bands,

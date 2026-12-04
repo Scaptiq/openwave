@@ -458,6 +458,7 @@ fn dock_patches_preserve_reserved_bits_and_every_unrelated_block() {
                 | DeviceSetting::HardwareLed(_)
                 | DeviceSetting::CalibrationGain { .. }
                 | DeviceSetting::CalibrationDynamics { .. }
+                | DeviceSetting::CalibrationEq { .. }
                 | DeviceSetting::VoiceTuneStrength(_)
                 | DeviceSetting::Compressor(_) => {
                     unreachable!("Dock MK.2 does not expose these Wave XLR MK.2 controls")
@@ -625,4 +626,68 @@ fn calibration_dynamics_needs_guarded_path_and_exact_complete_values() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn calibration_eq_admission_requires_exact_values_and_a_verified_transaction() {
+    use openwave_core::{
+        calibration::{InputReference, Mk2EqReference},
+        hardware_eq::{Band, Equalizer, Filter},
+        protocol::validate_setting,
+    };
+    let band = Band {
+        enabled: false,
+        filter: Filter::Bell,
+        gain_db: 0.0,
+        frequency_hz: 1000.0,
+        q: 1.0,
+    };
+    let equalizer = Equalizer {
+        enabled: true,
+        bands: [band; 4],
+    };
+    let reference = Mk2EqReference {
+        input: InputReference {
+            gain_raw: 30,
+            muted: false,
+            phantom: Some(true),
+        },
+        equalizer,
+        low_cut: true,
+    };
+    let command = DeviceSetting::CalibrationEq {
+        reference,
+        equalizer,
+        low_cut: false,
+    };
+    assert!(validate_setting(ProfileId::WaveXlrMk2, command).is_ok());
+    for profile in [ProfileId::Wave3, ProfileId::XlrDockMk2] {
+        assert!(validate_setting(profile, command).is_err());
+    }
+    let mut buffer =
+        ConfigBuffer::decode_vendor(ProfileId::WaveXlrMk2, &[0; 38], &[0; 2], &[0; 6]).unwrap();
+    let before = buffer.clone();
+    assert!(buffer.apply(command).is_err());
+    assert_eq!(buffer, before);
+    for failure in 0..4 {
+        let mut reference = reference;
+        let mut equalizer = equalizer;
+        match failure {
+            0 => equalizer.bands[0].gain_db = f64::NAN,
+            1 => equalizer.bands[0].gain_db = 0.13,
+            2 => reference.input.muted = true,
+            _ => reference.equalizer.bands[0].q = 100.0,
+        }
+        assert!(
+            validate_setting(
+                ProfileId::WaveXlrMk2,
+                DeviceSetting::CalibrationEq {
+                    reference,
+                    equalizer,
+                    low_cut: false
+                }
+            )
+            .is_err()
+        );
+    }
 }

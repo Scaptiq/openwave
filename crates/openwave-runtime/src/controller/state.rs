@@ -18,6 +18,7 @@ mod scene;
 enum SettingField {
     Gain,
     CalibrationDynamics,
+    CalibrationEq,
     Mute,
     Headphones,
     Phantom,
@@ -38,6 +39,7 @@ enum SettingField {
 }
 fn setting_field(setting: DeviceSetting) -> SettingField {
     match setting {
+        DeviceSetting::CalibrationEq { .. } => SettingField::CalibrationEq,
         DeviceSetting::CalibrationDynamics { .. } => SettingField::CalibrationDynamics,
         DeviceSetting::GainRaw(_) | DeviceSetting::CalibrationGain { .. } => SettingField::Gain,
         DeviceSetting::Mute(_) => SettingField::Mute,

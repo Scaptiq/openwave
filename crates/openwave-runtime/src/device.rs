@@ -1169,6 +1169,28 @@ impl UnitBackend for SyncedDevice {
             self.mirror.committed(state.clone());
             return Ok(state);
         }
+        if settings
+            .iter()
+            .any(|setting| matches!(setting, DeviceSetting::CalibrationEq { .. }))
+        {
+            let [
+                DeviceSetting::CalibrationEq {
+                    reference,
+                    equalizer,
+                    low_cut,
+                },
+            ] = settings
+            else {
+                return Err(OperationError::invalid(
+                    "Calibration EQ requires a separate operation",
+                ));
+            };
+            let state = self
+                .vendor
+                .apply_calibration_eq(*reference, *equalizer, *low_cut)?;
+            self.mirror.committed(state.clone());
+            return Ok(state);
+        }
         let led_changes: Vec<_> = settings
             .iter()
             .filter_map(|setting| match setting {

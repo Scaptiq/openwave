@@ -43,6 +43,36 @@ mod device {
     }
 
     #[test]
+    fn calibration_eq_backend_refuses_mixed_batches_and_commits_only_readback() {
+        let (mut backend, memory, reference) = eq_fixture();
+        let mut equalizer = reference.equalizer;
+        equalizer.bands[0].gain_db = -3.0;
+        equalizer.bands[0].enabled = true;
+        let command = DeviceSetting::CalibrationEq {
+            reference,
+            equalizer,
+            low_cut: false,
+        };
+        for batch in [
+            vec![command, DeviceSetting::Mute(true)],
+            vec![DeviceSetting::Mute(true), command],
+            vec![command, command],
+        ] {
+            assert!(backend.apply(&batch).is_err());
+            assert!(fixture_lock(&memory).reads.is_empty());
+            assert!(fixture_lock(&memory).writes.is_empty());
+        }
+        fixture_lock(&memory).ignore_write = true;
+        assert!(backend.apply(&[command]).is_err());
+        assert!(backend.mirror.last.is_none());
+        fixture_lock(&memory).ignore_write = false;
+        let state = backend.apply(&[command]).unwrap();
+        assert_eq!(state.hardware_eq, Some(equalizer));
+        assert_eq!(state.low_cut, Some(false));
+        assert_eq!(backend.mirror.last.as_ref(), Some(&state));
+    }
+
+    #[test]
     fn calibration_eq_preserves_other_settings_and_requires_readback() {
         use openwave_core::calibration::Mk2EqReference;
         for failure in 0..4 {

@@ -244,6 +244,7 @@ impl ConfigBuffer {
             DeviceSetting::HardwareLed(_)
                 | DeviceSetting::CalibrationGain { .. }
                 | DeviceSetting::CalibrationDynamics { .. }
+                | DeviceSetting::CalibrationEq { .. }
         ) {
             return Err(OperationError::invalid(
                 "This setting requires a separate verified device transaction",
@@ -254,7 +255,8 @@ impl ConfigBuffer {
             match setting {
                 DeviceSetting::HardwareLed(_)
                 | DeviceSetting::CalibrationGain { .. }
-                | DeviceSetting::CalibrationDynamics { .. } => {
+                | DeviceSetting::CalibrationDynamics { .. }
+                | DeviceSetting::CalibrationEq { .. } => {
                     unreachable!("handled before config edits")
                 }
                 DeviceSetting::GainRaw(value) => self.bytes[0] = value as u8,
@@ -337,7 +339,8 @@ impl ConfigBuffer {
         match setting {
             DeviceSetting::HardwareLed(_)
             | DeviceSetting::CalibrationGain { .. }
-            | DeviceSetting::CalibrationDynamics { .. } => {
+            | DeviceSetting::CalibrationDynamics { .. }
+            | DeviceSetting::CalibrationEq { .. } => {
                 unreachable!("handled before config edits")
             }
             DeviceSetting::GainRaw(value) => self.put_u16(p.off_gain, value),
@@ -388,6 +391,18 @@ pub fn validate_setting(profile: ProfileId, setting: DeviceSetting) -> Result<De
         )
     };
     Ok(match setting {
+        DeviceSetting::CalibrationEq {
+            reference,
+            equalizer,
+            ..
+        } => {
+            if profile != ProfileId::WaveXlrMk2 {
+                return Err(unsupported("calibration EQ"));
+            }
+            reference.validate()?;
+            equalizer.validate_exact()?;
+            setting
+        }
         DeviceSetting::CalibrationDynamics {
             reference,
             settings,

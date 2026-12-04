@@ -707,6 +707,16 @@ impl Sidebar {
                     DeviceSetting::LowCut(value) => low_cut = Some(value),
                     DeviceSetting::Expander(value) => expander = Some(value),
                     DeviceSetting::VoiceTune(value) => voice_tune = Some(value),
+                    DeviceSetting::CalibrationEq {
+                        equalizer,
+                        low_cut: value,
+                        ..
+                    } => {
+                        if hardware_eq.is_some() {
+                            hardware_eq = Some(equalizer);
+                            low_cut = low_cut.map(|_| value);
+                        }
+                    }
                     DeviceSetting::CalibrationDynamics { settings, .. } => {
                         if hardware_dynamics.is_some() {
                             hardware_dynamics = Some(settings.dynamics());
