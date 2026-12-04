@@ -1,0 +1,34 @@
+# Soundboard implementation status
+
+This is work toward Wave Link parity, not a finished user-facing feature.
+
+The core implements trim, linear fades, gain, Play/Stop, Restart, Overlap and
+Loop, cross-sound playback policy, category shuffle and validated library
+metadata. Media staging accepts the seven documented extensions and a 50 MB
+input limit, stores content-addressed originals, and never modifies a selected
+file. Staging alone does not establish that the bytes contain playable audio.
+
+The runtime decoder verifies the staged hash and uses a supervised FFmpeg
+process to produce a temporary 48 kHz stereo float PCM cache. It admits only
+MP3, WAV, OGG, MOV/M4A, AAC, FLAC and ASF/WMA demuxers and local-file input.
+It requires successful decoder completion, nonempty whole stereo frames,
+finite samples, and the caller's storage/time budget. Budget exhaustion rejects
+the import instead of accepting a truncated sound. Cancellation and errors
+drop the child and temporary cache. No audio device is opened for decoding.
+
+Decoded reads are positional and bounded in memory, allowing multiple voices
+to read different positions independently. They must run on a worker, not a
+device callback. Float overshoots from lossy codecs are preserved. The existing
+in-memory core player still needs a streaming adapter and appropriate handling
+of those overshoots before these caches can be played.
+
+Linux integration tests generate and decode all seven formats, check exact WAV
+and FLAC samples, backward seeks and EOF, and exercise an exact storage budget,
+pre-cancellation, damaged asset hashes and invalid audio. These tests require
+FFmpeg and the built maintenance helper; their CI result is authoritative.
+
+Still required: decoder/cache lifecycle integration with persistent library
+transactions; cache-backed playback, routing and controls; images and shortcuts;
+Stream Deck integration; library/media backup; Flatpak decoder packaging; and
+end-to-end playback acceptance. Native/Nix dependency declarations include
+FFmpeg, but this does not establish codec coverage on every distribution.

@@ -42,7 +42,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libgtk-4-dev libadwaita-1-dev libusb-1.0-0-dev libxcb1-dev libpipewire-0.3-dev \
-            adwaita-icon-theme pipewire pipewire-bin pipewire-pulse wireplumber alsa-utils pulseaudio-utils \
+            adwaita-icon-theme pipewire pipewire-bin pipewire-pulse wireplumber alsa-utils pulseaudio-utils ffmpeg \
             swh-plugins bubblewrap apparmor at-spi2-core xvfb xauth dbus-x11 xdotool imagemagick jq rpm desktop-file-utils appstream
       - name: Allow Bubblewrap to create the private test namespaces
         run: |

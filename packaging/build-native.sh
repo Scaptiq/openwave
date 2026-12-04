@@ -125,7 +125,7 @@ Version: $V-1$DISTRO
 Section: sound
 Priority: optional
 Architecture: $DEBARCH
-Depends: ${SHLIBS#shlibs:Depends=}, adwaita-icon-theme, pipewire, pipewire-bin, wireplumber, alsa-utils, pulseaudio-utils, swh-plugins, pkexec
+Depends: ${SHLIBS#shlibs:Depends=}, adwaita-icon-theme, pipewire, pipewire-bin, wireplumber, alsa-utils, pulseaudio-utils, ffmpeg, swh-plugins, pkexec
 Maintainer: rikkichy <rikkichy@users.noreply.github.com>
 Homepage: https://github.com/rikkichy/openwave
 Description: Elgato Wave control panel and PipeWire mixing matrix

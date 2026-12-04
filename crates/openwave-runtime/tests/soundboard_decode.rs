@@ -1,0 +1,131 @@
+use openwave_runtime::{
+    process::CommandRunner,
+    soundboard::{DecodeBudget, decode_media, stage_media},
+};
+use std::{fs, path::Path, sync::atomic::AtomicBool, time::Duration};
+
+fn wav(path: &Path) {
+    let frames = 4800u32;
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + frames * 4).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16u32.to_le_bytes());
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&48000u32.to_le_bytes());
+    bytes.extend_from_slice(&192000u32.to_le_bytes());
+    bytes.extend_from_slice(&4u16.to_le_bytes());
+    bytes.extend_from_slice(&16u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&(frames * 4).to_le_bytes());
+    for frame in 0..frames {
+        let value = if frame % 48 < 24 { 8192i16 } else { -8192 };
+        bytes.extend_from_slice(&value.to_le_bytes());
+        bytes.extend_from_slice(&(-value * 2).to_le_bytes());
+    }
+    fs::write(path, bytes).unwrap();
+}
+fn budget(bytes: u64) -> DecodeBudget {
+    DecodeBudget {
+        bytes,
+        timeout: Duration::from_secs(10),
+    }
+}
+
+#[test]
+fn seven_import_formats_decode_from_managed_blobs_without_audio_devices() {
+    let root = tempfile::tempdir().unwrap();
+    let original = root.path().join("original.wav");
+    let assets = root.path().join("assets");
+    let cache = root.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    wav(&original);
+    for (extension, codec) in [
+        ("wav", "pcm_s16le"),
+        ("mp3", "libmp3lame"),
+        ("ogg", "vorbis"),
+        ("m4a", "aac"),
+        ("aac", "aac"),
+        ("flac", "flac"),
+        ("wma", "wmav2"),
+    ] {
+        let source = root.path().join(format!("sound.{extension}"));
+        let args: Vec<String> = [
+            "-nostdin",
+            "-v",
+            "error",
+            "-i",
+            original.to_str().unwrap(),
+            "-c:a",
+            codec,
+            "-strict",
+            "-2",
+            source.to_str().unwrap(),
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        CommandRunner::default()
+            .run("ffmpeg", &args, Duration::from_secs(10))
+            .unwrap();
+        let asset = stage_media(&source, &assets).unwrap();
+        // The decoder must use the managed blob, not retain the selected path.
+        fs::remove_file(source).unwrap();
+        let media = decode_media(
+            &assets,
+            &asset,
+            &cache,
+            budget(1_000_000),
+            &AtomicBool::new(false),
+        )
+        .unwrap_or_else(|error| panic!("{extension}: {error}"));
+        assert!(
+            (4000..=8192).contains(&media.frame_count()),
+            "{extension}: {}",
+            media.frame_count()
+        );
+        let mut frames = [[0.0; 2]; 4800];
+        let count = media.read_frames(0, &mut frames).unwrap();
+        assert!(
+            frames[..count].iter().any(|frame| frame[0].abs() > 0.1),
+            "{extension}"
+        );
+        if extension == "wav" || extension == "flac" {
+            assert_eq!(media.frame_count(), 4800);
+            assert_eq!(frames[0], [0.25, -0.5]);
+            assert_eq!(frames[24], [-0.25, 0.5]);
+            let mut tail = [[9.0; 2]; 4];
+            assert_eq!(media.read_frames(4799, &mut tail).unwrap(), 1);
+            assert_eq!(tail[1..], [[0.0; 2]; 3]);
+            assert_eq!(media.read_frames(0, &mut tail).unwrap(), 4);
+            assert_eq!(tail[0], [0.25, -0.5]);
+        }
+        drop(media);
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn budget_cancellation_corruption_and_invalid_audio_do_not_publish_partial_sounds() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("sound.wav");
+    let assets = root.path().join("assets");
+    let cache = root.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    wav(&source);
+    let asset = stage_media(&source, &assets).unwrap();
+    let cancelled = AtomicBool::new(true);
+    assert!(decode_media(&assets, &asset, &cache, budget(38400), &cancelled).is_err());
+    let active = AtomicBool::new(false);
+    assert!(decode_media(&assets, &asset, &cache, budget(38399), &active).is_err());
+    let media = decode_media(&assets, &asset, &cache, budget(38400), &active).unwrap();
+    assert_eq!(media.frame_count(), 4800);
+    drop(media);
+    fs::write(assets.join(&asset.id), b"corrupt").unwrap();
+    assert!(decode_media(&assets, &asset, &cache, budget(38400), &active).is_err());
+    fs::write(&source, b"this is not WAV audio").unwrap();
+    let invalid = stage_media(&source, &assets).unwrap();
+    assert!(decode_media(&assets, &invalid, &cache, budget(38400), &active).is_err());
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+}

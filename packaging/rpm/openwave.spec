@@ -31,6 +31,7 @@ Requires:       pipewire-utils
 Requires:       wireplumber
 Requires:       alsa-utils
 Requires:       pulseaudio-utils
+Requires:       /usr/bin/ffmpeg
 Requires:       ladspa-swh-plugins
 
 %description

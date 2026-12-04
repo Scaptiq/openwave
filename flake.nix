@@ -21,7 +21,7 @@
           inherit pkgs toolchain;
           rustPlatform = pkgs.makeRustPlatform { cargo = toolchain; rustc = toolchain; };
           libraries = with pkgs; [ gtk4 libadwaita libusb1 pipewire ];
-          runtimeTools = with pkgs; [ alsa-utils pipewire wireplumber pulseaudio ];
+          runtimeTools = with pkgs; [ alsa-utils pipewire wireplumber pulseaudio ffmpeg ];
           smokeTools = with pkgs; [
             bubblewrap xorg-server xauth dbus xdotool imagemagick
             flatpak flatpak-builder ostree podman jq curl git
@@ -84,7 +84,7 @@
             cargoBuildFlags = [ "--workspace" "--bins" ];
             cargoTestFlags = [ "--workspace" ];
             nativeBuildInputs = with pkgs; [ pkg-config makeWrapper wrapGAppsHook4 ];
-            nativeCheckInputs = with pkgs; [ dbus bubblewrap ];
+            nativeCheckInputs = with pkgs; [ dbus bubblewrap ffmpeg ];
             buildInputs = e.libraries;
             installPhase = ''
               runHook preInstall
