@@ -7,8 +7,24 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Installed run 47403027931 at `4f36d18` passed 20 GTK cases and all 23
+strict PCM reports, each checking 96,000 frames with 480-frame RMS windows.
+The simultaneous EQ-bypass intake, mix and output recordings passed. This
+accepts the fixture synchronization change and expanded diagnostics; the earlier
+intermittent dropout did not recur in this run and its cause remains unresolved.
+
+Nix source run 47404400683 at `9c56784` passed guarded calibration-gain
+admission, mixed-batch rejection, stale/locked/unsupported-input refusal and
+verified readback tests. This is software validation, not a physical gain test.
+
+Both Linux workflows at `7153954` failed compilation because gain-proposal
+rendering was placed in the setup method instead of the calibration method.
+Commit `3bc08a7` moves it to the correct scope and fixes the displayed gain
+transition character. Formatting and diff checks pass locally; replacement
+runs 47405970413 (Tests) and 47405970469 (Nix source) are pending.
+
 The calibration dialog now presents the MK.2 gain candidate and has a separate
-?Apply microphone gain? action alongside software effects when both are valid.
+`Apply microphone gain` action alongside software effects when both are valid.
 Clear quiet speech can review gain alone. Keeping current settings remains the
 default. Gain acceptance submits the captured reference through the verified
 USB queue, discards old measurements, leaves source effects unchanged and waits
@@ -18,11 +34,11 @@ not yet configure onboard DSP or prove physical calibration behavior.
 
 Nix source run 47402646509 at `e47d8bb` passed both the retained-description
 lease-release regression and the previously failing original-user lease retry.
-The full installed workflow is still pending. Auto Gain level analysis now
+The later full installed run at `4f36d18` also passed. Auto Gain level analysis now
 permits clear quiet speech to request more hardware gain while retaining
 signal-to-noise, clipping and measurement-validity checks. Host-effect analysis
 still refuses unusably quiet input. Twelve local calibration tests pass; UI and
-controlled hardware application of the gain candidate remain unfinished.
+physical application of the gain candidate remain unverified.
 
 The core now computes a one-time MK.2 gain candidate. OpenWave's documented
 policy targets -12 dBFS loud speech, caps the highest observed transient at
@@ -45,7 +61,7 @@ previously returned as soon as route state matched, before the initializing
 reconciliation completed. It now waits for the current revision's final
 observation before recording mutation counters; trim assertions are unchanged.
 The resulting poisoned-mutex destructor panic was secondary to that assertion.
-Acceptance of this synchronization correction is pending.
+The synchronization correction passed installed run 47403027931.
 
 The EQ-bypass smoke stage now retains simultaneous source-intake and mix PCM
 alongside published-output PCM, just as the baseline stage already does. Every
