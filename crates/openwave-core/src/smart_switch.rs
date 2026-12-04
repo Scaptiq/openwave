@@ -9,10 +9,21 @@ use serde::{Deserialize, Serialize};
 /// snapshot copied by an earlier click.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SmartSwitchEdit {
-    SetEnabled { mix: MixId, enabled: bool },
+    SetEnabled {
+        mix: MixId,
+        enabled: bool,
+    },
     Add(String),
     Remove(String),
-    Move { device: String, offset: i8 },
+    Move {
+        device: String,
+        offset: i8,
+    },
+    Place {
+        device: String,
+        target: String,
+        after: bool,
+    },
 }
 
 impl SmartSwitchEdit {
@@ -46,6 +57,25 @@ impl SmartSwitchEdit {
                     let destination = position as isize + *offset as isize;
                     if destination >= 0 && (destination as usize) < next.priority.len() {
                         next.priority.swap(position, destination as usize);
+                    }
+                }
+            }
+            Self::Place {
+                device,
+                target,
+                after,
+            } => {
+                // A stale drag must never resurrect a removed preference.
+                if device != target && next.priority.contains(target) {
+                    if let Some(position) = next.priority.iter().position(|name| name == device) {
+                        let name = next.priority.remove(position);
+                        let target_position = next
+                            .priority
+                            .iter()
+                            .position(|name| name == target)
+                            .expect("distinct target remains");
+                        next.priority
+                            .insert(target_position + usize::from(*after), name);
                     }
                 }
             }

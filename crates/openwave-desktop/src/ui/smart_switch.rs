@@ -73,7 +73,7 @@ impl SmartSwitchControls {
         });
         self.body.append(&enable);
         let hint = gtk::Label::builder()
-            .label("The first connected device plays this mix. Manual output selection turns this off. Add devices below, then set their priority.")
+            .label("The first connected device plays this mix. Manual output selection turns this off. Drag preferred devices to reorder, or use the arrow buttons.")
             .wrap(true).max_width_chars(34).xalign(0.0).build();
         hint.add_css_class("caption");
         self.body.append(&hint);
@@ -101,6 +101,7 @@ impl SmartSwitchControls {
                 .tooltip_text(&title)
                 .build();
             row.append(&label);
+            attach_priority_drag(&row, &label, name, self.submit.clone());
             for (icon, action, delta, sensitive) in [
                 ("go-up-symbolic", "Raise priority", -1isize, index > 0),
                 (
@@ -156,6 +157,56 @@ impl SmartSwitchControls {
         }
     }
 }
+fn attach_priority_drag(row: &gtk::Box, label: &gtk::Label, name: &str, submit: Submit) {
+    use gtk::gdk;
+    let drag = gtk::DragSource::builder()
+        .actions(gdk::DragAction::MOVE)
+        .build();
+    let payload = format!("openwave-output-priority:{name}");
+    drag.connect_prepare(move |_, _, _| Some(gdk::ContentProvider::for_value(&payload.to_value())));
+    label.add_controller(drag);
+    label.set_cursor_from_name(Some("grab"));
+    let drop = gtk::DropTarget::new(String::static_type(), gdk::DragAction::MOVE);
+    let weak = row.downgrade();
+    drop.connect_motion(move |_, _, _| {
+        if let Some(row) = weak.upgrade() {
+            row.add_css_class("openwave-drop-target");
+        }
+        gdk::DragAction::MOVE
+    });
+    let weak = row.downgrade();
+    drop.connect_leave(move |_| {
+        if let Some(row) = weak.upgrade() {
+            row.remove_css_class("openwave-drop-target");
+        }
+    });
+    let (weak, target) = (row.downgrade(), name.to_owned());
+    drop.connect_drop(move |_, value, _, y| {
+        let Some(row) = weak.upgrade() else {
+            return false;
+        };
+        row.remove_css_class("openwave-drop-target");
+        let Ok(payload) = value.get::<String>() else {
+            return false;
+        };
+        let Some(device) = payload.strip_prefix("openwave-output-priority:") else {
+            return false;
+        };
+        if device == target || device.is_empty() {
+            return false;
+        }
+        submit(AppCommand::EditSmartSwitch {
+            edit: SmartSwitchEdit::Place {
+                device: device.into(),
+                target: target.clone(),
+                after: y >= row.height() as f64 / 2.0,
+            },
+        });
+        true
+    });
+    row.add_controller(drop);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

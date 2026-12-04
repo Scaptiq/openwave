@@ -7,6 +7,10 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Nix source run 47412801097 at `3b75140` passed after the controller visibility
+correction. This builds the first Smart Switch controls and executes the initial
+controller hotplug regression; ignored GTK tests are not UI acceptance.
+
 Installed Tests run 47410585715 at `f5c8ee7` passed. Its artifact contains 24
 successful PCM reports, each checking 96,000 frames with 480-frame RMS windows,
 including the concurrent fanout mix/primary/secondary captures. The inspected EQ
@@ -41,7 +45,11 @@ outputs, retain disconnected preferences, move priority up/down, remove entries,
 and explicitly enable listening to that mix. Removing the last preference
 disables the policy. A GTK regression covers explicit enablement, reorder,
 removal and silent rendering. These controls still require installed Linux
-execution and visual acceptance; drag-to-reorder is not implemented.
+execution and visual acceptance. Preferred-device labels now support dragging
+before/after another row, retaining arrow buttons for keyboard use. The drop
+sends a relative placement action to the controller, preserving intervening
+edits; removed sources/targets are not resurrected by a stale drag. Six local
+policy tests pass. Actual pointer-driven drag acceptance remains pending.
 Controls now submit individual priority actions rather than whole policies from
 UI snapshots. The controller applies each action to its latest persisted state,
 so rapid adds/reorders cannot replace earlier unacknowledged edits. Five local

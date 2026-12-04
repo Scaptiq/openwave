@@ -219,3 +219,29 @@ fn sequential_edits_keep_rapid_changes_and_reject_invalid_actions_atomically() {
     assert!(!policy.enabled);
     assert!(policy.priority.is_empty());
 }
+
+#[test]
+fn drag_placement_uses_current_neighbors_and_never_resurrects_removed_devices() {
+    use openwave_core::smart_switch::SmartSwitchEdit as Edit;
+    let mut policy = SmartSwitch::disabled(MixId::new("personal").unwrap());
+    policy.priority = vec!["a".into(), "b".into(), "c".into(), "d".into()];
+    let place = |device: &str, target: &str, after| Edit::Place {
+        device: device.into(),
+        target: target.into(),
+        after,
+    };
+    place("a", "c", true).apply(&mut policy).unwrap();
+    assert_eq!(policy.priority, ["b", "c", "a", "d"]);
+    place("d", "b", false).apply(&mut policy).unwrap();
+    assert_eq!(policy.priority, ["d", "b", "c", "a"]);
+    Edit::Remove("c".into()).apply(&mut policy).unwrap();
+    let before = policy.clone();
+    for edit in [
+        place("c", "a", true),
+        place("a", "c", false),
+        place("a", "a", true),
+    ] {
+        edit.apply(&mut policy).unwrap();
+        assert_eq!(policy, before);
+    }
+}
