@@ -189,6 +189,24 @@ impl Fixture {
             }
         }
     }
+    fn assert_awaiting_device(&mut self, id: CommandId, token: &CalibrationToken) {
+        // Acceptance consumes the session. A subsequent command is a FIFO
+        // barrier: drain its outcome before delivering any device completion.
+        // A premature success/error for the device request would be retained by
+        // outcome(), so this assertion does not depend on sleeps or scheduling.
+        assert!(matches!(
+            self.submit(AppCommand::ReviewCalibrationDynamics {
+                token: token.clone()
+            }),
+            CommandOutcome::Rejected(_)
+        ));
+        assert!(
+            !self.completed.contains(&id),
+            "calibration completed before device readback"
+        );
+        assert!(!self.outcomes.contains_key(&id));
+    }
+
     fn submit(&mut self, command: AppCommand) -> CommandOutcome {
         let id = self.handle.submit(command).unwrap();
         self.outcome(id)
@@ -841,6 +859,7 @@ fn mk2_gain_needs_explicit_acceptance_and_completes_only_after_device_result() {
                 break job;
             }
         };
+        f.assert_awaiting_device(apply, &token);
         let result = if fail_write {
             Err(OperationError::unavailable("fixture readback mismatch"))
         } else {
@@ -985,6 +1004,7 @@ fn mk2_dynamics_requires_review_and_verified_completion_and_expires_on_change() 
                 break job;
             }
         };
+        f.assert_awaiting_device(apply, &token);
         let result = if failure == 1 {
             Err(OperationError::unavailable("fixture readback mismatch"))
         } else {

@@ -7,6 +7,14 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Nix source run 47407985864 at `0cf7285` passed the integrated dynamics
+controller review/acceptance/change-expiration test and all three device
+application/queue fault tests. The sidebar intent GTK case is compiled but
+ignored in this runner; installed GTK/audio and the later dialog-opening fix
+still await acceptance. Gain and dynamics controller tests now also submit a
+subsequent rejected command as an event-stream barrier before injecting the
+device result, asserting no premature completion. This added check awaits Linux.
+
 Installed run 47405970413 at `3bc08a7` passed 21 GTK tests and all 23 strict
 PCM reports (96,000 checked frames each, 480-frame RMS windows). The gain-review
 screenshot has readable current/proposed gain and separate actions, but also
