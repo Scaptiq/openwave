@@ -216,8 +216,11 @@ mod tests {
         grouped.soundboard = Observation::Known(Arc::new(library.clone()));
         view.render(Arc::new(grouped.clone()));
         let group_names = || {
+            // descendants traverses siblings with a LIFO stack; reverse its
+            // result to inspect the actual top-to-bottom presentation order.
             descendants::<adw::PreferencesGroup>(&view.window)
                 .into_iter()
+                .rev()
                 .filter(|group| group.widget_name().starts_with("soundboard-group-"))
                 .map(|group| group.title().to_string())
                 .collect::<Vec<_>>()
