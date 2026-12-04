@@ -11,6 +11,8 @@ fn remote_soundboard_state_distinguishes_unavailable_and_omits_managed_assets() 
     let unavailable: serde_json::Value =
         serde_json::from_str(&snapshot.action_soundboard().unwrap()).unwrap();
     assert_eq!(unavailable["available"], false);
+    assert_eq!(unavailable["can_undo"], false);
+    assert_eq!(unavailable["can_redo"], false);
     assert!(unavailable["error"].is_string());
     let mut library = Library::default();
     library.sounds.push(Sound {
@@ -33,6 +35,8 @@ fn remote_soundboard_state_distinguishes_unavailable_and_omits_managed_assets() 
     snapshot.soundboard = Observation::Known(std::sync::Arc::new(library));
     snapshot.soundboard_loading = Some("sound".into());
     snapshot.soundboard_voices = 2;
+    snapshot.soundboard_can_undo = true;
+    snapshot.soundboard_can_redo = true;
     snapshot.soundboard_progress =
         std::sync::Arc::new(vec![openwave_core::soundboard::VoiceProgress {
             sound: "sound".into(),
@@ -56,6 +60,8 @@ fn remote_soundboard_state_distinguishes_unavailable_and_omits_managed_assets() 
     assert_eq!(state["available"], true);
     assert_eq!(state["loading_sound"], "sound");
     assert_eq!(state["active_voices"], 2);
+    assert_eq!(state["can_undo"], true);
+    assert_eq!(state["can_redo"], true);
     assert_eq!(state["progress"][0]["position"], 24000);
     assert_eq!(state["progress"][0]["sound"], "sound");
     assert_eq!(state["sounds"][0]["id"], "sound");

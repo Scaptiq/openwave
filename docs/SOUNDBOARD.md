@@ -564,3 +564,11 @@ with playback-stop tooltips. Controller tests cover stale requests, durable
 undo/redo and history clearing on reload; GTK tests cover availability and exact
 command dispatch without mutation during rendering. Linux execution and visual
 acceptance of these additions are pending.
+
+Public `undo-soundboard` and `redo-soundboard` actions now use the current
+snapshot as their expected-library guard, and the Soundboard JSON exposes
+`can_undo`/`can_redo`. The installed audio test invokes undo during cached
+playback, requires restored master gain and zero voices/progress, measures silence,
+then redoes the gain edit and explicitly retriggers to measure the restored
+0.001 peak signal. These new PCM assertions await Linux execution; they do not
+establish physical-device behavior.

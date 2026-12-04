@@ -400,8 +400,8 @@ fn soundboard_app() -> Result {
             {
                 Ok(())
             } else {
-                // Command-admission errors are published on the general snapshot,
-                // not in the Soundboard's playback-only error projection.
+                // Retain routing state as well as Soundboard errors to diagnose
+                // an unavailable or replaced owned output during admission.
                 let controller = state("snapshot")?;
                 fs::write(
                     "/work/evidence/soundboard-shuffle-controller.json",
@@ -413,6 +413,64 @@ fn soundboard_app() -> Result {
         record(
             "openwave_capture_personal",
             "/work/evidence/soundboard-app-shuffle.f32",
+            0.001,
+        )?;
+        // The last committed edit was master gain 1.0 -> 0.5. Undo while
+        // actively playing must restore it and stop the actual output stream.
+        activate(APP_PATH, "undo-soundboard", None)?;
+        wait_for("Soundboard undo stops playback", || {
+            let snapshot = state("soundboard")?;
+            fs::write(
+                "/work/evidence/soundboard-undo.json",
+                serde_json::to_vec_pretty(&snapshot)?,
+            )?;
+            if snapshot["gain"] == 1.0
+                && snapshot["can_redo"] == true
+                && snapshot["active_voices"] == 0
+                && snapshot["loading_sound"].is_null()
+                && snapshot["progress"].as_array().is_some_and(Vec::is_empty)
+                && snapshot["errors"].as_array().is_some_and(Vec::is_empty)
+            {
+                Ok(())
+            } else {
+                Err(format!("Undo not applied: {snapshot}").into())
+            }
+        })?;
+        record(
+            "openwave_capture_personal",
+            "/work/evidence/soundboard-undo-silence.f32",
+            0.0,
+        )?;
+        activate(APP_PATH, "redo-soundboard", None)?;
+        wait_for("Soundboard redo remains stopped", || {
+            let snapshot = state("soundboard")?;
+            if snapshot["gain"] == 0.5
+                && snapshot["can_redo"] == false
+                && snapshot["active_voices"] == 0
+                && snapshot["output_available"] == true
+                && snapshot["errors"].as_array().is_some_and(Vec::is_empty)
+            {
+                Ok(())
+            } else {
+                Err(format!("Redo not applied: {snapshot}").into())
+            }
+        })?;
+        activate(
+            APP_PATH,
+            "play-sound",
+            Some(&sound.to_variant().print(true)),
+        )?;
+        wait_for("Soundboard playback after redo", || {
+            let snapshot = state("soundboard")?;
+            if snapshot["active_voices"] == 1 {
+                Ok(())
+            } else {
+                Err(format!("Restored sound not playing: {snapshot}").into())
+            }
+        })?;
+        record(
+            "openwave_capture_personal",
+            "/work/evidence/soundboard-redo-playback.f32",
             0.001,
         )
     })();

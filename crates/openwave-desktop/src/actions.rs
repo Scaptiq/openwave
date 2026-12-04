@@ -98,6 +98,22 @@ impl ActionRegistry {
             }
         });
         app.add_action(&stop);
+        for (name, redo) in [("undo-soundboard", false), ("redo-soundboard", true)] {
+            let action = gio::SimpleAction::new(name, None);
+            let runtime = handle.clone();
+            action.connect_activate(move |_, _| {
+                let snapshot = runtime.snapshot();
+                if let Some(library) = snapshot.soundboard.known() {
+                    if let Err(error) = runtime.submit(AppCommand::RestoreSoundboardHistory {
+                        expected: library.clone(),
+                        redo,
+                    }) {
+                        log::warn!("Remote {name}: {error}");
+                    }
+                }
+            });
+            app.add_action(&action);
+        }
         let groups = read_action(
             app,
             "source-groups",

@@ -927,6 +927,8 @@ impl AppSnapshot {
             "importing": self.soundboard_import.is_some(),
             "loading_sound": self.soundboard_loading, "active_voices": self.soundboard_voices,
             "progress": self.soundboard_progress,
+            "can_undo": self.soundboard_can_undo,
+            "can_redo": self.soundboard_can_redo,
             "errors": self.soundboard_issues().collect::<Vec<_>>(),
         }))?)
     }
