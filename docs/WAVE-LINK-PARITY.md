@@ -40,8 +40,30 @@ adds VOXARA-specific voice processing and lighting;
 [3.4](https://help.elgato.com/hc/en-us/articles/51888062551441-Elgato-Wave-Link-3-4-Windows-Release-Notes)
 adds Wave Go support. These broaden the hardware baseline; generic USB audio
 enumeration must not be presented as complete device-control parity. MK.2
-remains the first hardware validation priority. Older 3.1/3.2 and macOS release
-deltas still need reconciliation before the final scope audit.
+remains the first hardware validation priority.
+
+[Windows 3.1](https://help.elgato.com/hc/en-us/articles/45962094845329-Elgato-Wave-Link-3-1-Windows-Release-Notes)
+also requires effect renaming/copy/paste across channels, unused-device
+deactivation, Inline Boost Compatibility, categorized app selection and visible
+scan progress/failure reporting. Reordering and isolated inspection exist;
+those do not prove the other operations. The inline-booster setting needs its
+own firmware-scoped protocol evidence and physical acceptance, not an alias for
+phantom power. Double-monitoring warnings, sleep/wake recovery and preserving
+external applications' device references across upgrades need explicit tests.
+
+[Windows 3.2](https://help.elgato.com/hc/en-us/articles/47156413046289-Elgato-Wave-Link-3-2-Windows-Release-Notes)
+adds removing a connected Wave channel without unplugging hardware, firmware
+availability notification and device-communication errors. Verify removal
+without losing independent hardware controls or recreating the channel on
+refresh. A firmware notification must not silently perform a firmware update.
+
+[macOS 3.5](https://help.elgato.com/hc/en-us/articles/52925055811601-Elgato-Wave-Link-3-5-macOS-Release-Notes)
+confirms MK.2 Inline Boost Compatibility and highlights acceptance cases for
+stereo mix isolation, output sample-rate changes, mono gain and Sound Check
+output switching. Sound Check recording/playback and ducking remain distinct
+requirements; input calibration and a compressor do not substitute for them.
+Soundboard import also needs undo/redo. Earlier macOS releases and Windows
+3.1/3.2 patch releases remain to be reconciled before the final scope audit.
 
 ## Acceptance matrix
 
