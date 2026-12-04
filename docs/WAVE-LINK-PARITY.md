@@ -7,13 +7,22 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+The menu now offers "Preview configuration backup..." with a native open-file
+chooser. Export and preview share a chooser gate; only the matching inspection
+result opens the preview. It shows current/backup counts and changes to sources,
+mix definitions, routing/levels, preferences and scenes, with an explicit notice
+that restore is not yet available. Closing the preview does not apply anything.
+An installed GTK regression checks stale and duplicate events, matching results,
+the close-only dialog and completion feedback, and retains a preview screenshot.
+Build, GTK execution and visual acceptance of this new surface remain pending.
+
 The controller now accepts `InspectBackup`, rejects inspection while debounced
 control edits are pending, and emits `BackupInspected` with the originating
 command ID and the retained inspection. Failure follows the normal rejected
 command path without a preview event. A controller regression checks matching
 IDs and exact archived/current contents, unchanged configuration, no routing or
 device commands, and rejection of a corrupt archive. Linux execution is pending;
-the desktop currently has no action requesting or presenting this event.
+the desktop now requests and presents this event as described above.
 
 Runtime restore inspection now reads a selected archive through a bounded,
 nonblocking, no-follow regular-file reader, validates it, captures the saved

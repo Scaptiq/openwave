@@ -155,6 +155,7 @@ struct AppUi {
     prepare_command: Cell<Option<CommandId>>,
     uninstall_command: Cell<Option<CommandId>>,
     backup_command: Cell<Option<CommandId>>,
+    inspect_command: Cell<Option<CommandId>>,
     backup_chooser_open: Cell<bool>,
     uninstall_result: Cell<bool>,
     uninstall: RefCell<Option<Rc<UninstallDialog>>>,
@@ -307,6 +308,7 @@ impl AppUi {
                 geometry_restored: Cell::new(false),
                 uninstall_command: Cell::new(None),
                 backup_command: Cell::new(None),
+                inspect_command: Cell::new(None),
                 backup_chooser_open: Cell::new(false),
                 uninstall_result: Cell::new(false),
                 uninstall: RefCell::new(None),
@@ -365,7 +367,10 @@ impl AppUi {
             let Some(ui) = weak.upgrade().filter(|ui| !ui.shutdown_requested.get()) else {
                 return;
             };
-            if ui.backup_command.get().is_some() || ui.backup_chooser_open.replace(true) {
+            if ui.backup_command.get().is_some()
+                || ui.inspect_command.get().is_some()
+                || ui.backup_chooser_open.replace(true)
+            {
                 return;
             }
             let stamp = std::time::SystemTime::now()
@@ -407,6 +412,51 @@ impl AppUi {
             });
         });
         ui.window.add_action(&export);
+        let inspect = gio::SimpleAction::new("preview-backup", None);
+        let weak = Rc::downgrade(&ui);
+        inspect.connect_activate(move |_, _| {
+            let Some(ui) = weak.upgrade().filter(|ui| !ui.shutdown_requested.get()) else {
+                return;
+            };
+            if ui.backup_command.get().is_some()
+                || ui.inspect_command.get().is_some()
+                || ui.backup_chooser_open.replace(true)
+            {
+                return;
+            }
+            let chooser = gtk::FileDialog::builder()
+                .title("Preview configuration backup")
+                .build();
+            let weak = Rc::downgrade(&ui);
+            chooser.open(Some(&ui.window), gio::Cancellable::NONE, move |result| {
+                let Some(ui) = weak.upgrade().filter(|ui| !ui.shutdown_requested.get()) else {
+                    return;
+                };
+                ui.backup_chooser_open.set(false);
+                match result {
+                    Ok(file) => {
+                        let Some(archive) = file.path() else {
+                            ui.error("Backup unavailable", "Choose a local backup file.");
+                            return;
+                        };
+                        match ui.handle.submit(AppCommand::InspectBackup { archive }) {
+                            Ok(id) => {
+                                ui.inspect_command.set(Some(id));
+                                ui.set_status("Reading configuration backup...");
+                            }
+                            Err(error) => {
+                                ui.error("Backup preview unavailable", &error.to_string())
+                            }
+                        }
+                    }
+                    Err(error)
+                        if error.matches(gtk::DialogError::Dismissed)
+                            || error.matches(gtk::DialogError::Cancelled) => {}
+                    Err(error) => ui.error("Could not choose a backup file", &error.to_string()),
+                }
+            });
+        });
+        ui.window.add_action(&inspect);
         let reload = gio::SimpleAction::new("reload-interface", None);
         let weak = Rc::downgrade(&ui);
         reload.connect_activate(move |_, _| {
@@ -712,7 +762,20 @@ impl AppUi {
     fn event(self: &Rc<Self>, event: RuntimeEvent) {
         match event {
             RuntimeEvent::SnapshotChanged => self.refresh(self.handle.snapshot()),
-            RuntimeEvent::BackupInspected { .. } => {}
+            RuntimeEvent::BackupInspected { id, inspection } => {
+                if self.inspect_command.get() == Some(id) && !self.shutdown_requested.get() {
+                    self.inspect_command.set(None);
+                    self.set_status("Backup preview ready. Configuration unchanged.");
+                    let dialog = adw::AlertDialog::builder()
+                        .heading("Backup preview")
+                        .body(backup_preview_text(&inspection.preview))
+                        .build();
+                    dialog.add_response("close", "Close");
+                    dialog.set_default_response(Some("close"));
+                    dialog.set_close_response("close");
+                    dialog.present(Some(&self.window));
+                }
+            }
             RuntimeEvent::UninstallFinished(result) => {
                 self.uninstall_result.set(true);
                 if let Some(dialog) = self.uninstall.borrow().as_ref() {
@@ -720,7 +783,13 @@ impl AppUi {
                 }
             }
             RuntimeEvent::CommandFinished { id, result } => {
-                if self.backup_command.get() == Some(id) {
+                if self.inspect_command.get() == Some(id) {
+                    self.inspect_command.set(None);
+                    self.set_status("Backup preview unavailable. Configuration unchanged.");
+                    if let CommandOutcome::Rejected(error) = result {
+                        self.error("Backup preview failed", &error.to_string());
+                    }
+                } else if self.backup_command.get() == Some(id) {
                     self.backup_command.set(None);
                     match result {
                         CommandOutcome::Applied { .. } => {
@@ -1301,12 +1370,50 @@ impl AppUi {
     }
 }
 
+fn backup_preview_text(preview: &openwave_core::backup::RestorePreview) -> String {
+    use openwave_core::backup::RestoreAction;
+    let mut text = format!(
+        "Current configuration → Backup\nSources: {} → {}\nMixes: {} → {}\nScenes: {} → {}\nPlugins: {} → {}\n",
+        preview.before.sources,
+        preview.after.sources,
+        preview.before.mixes,
+        preview.after.mixes,
+        preview.before.scenes,
+        preview.after.scenes,
+        preview.before.plugins,
+        preview.after.plugins,
+    );
+    for file in &preview.files {
+        let label = match file.name {
+            "sources.json" => "Sources and effects",
+            "mixdefs.json" => "Mix definitions",
+            "mixes.json" => "Routing and levels",
+            "ui-state.json" => "Preferences",
+            "scenes.json" => "Scenes",
+            _ => file.name,
+        };
+        let action = match file.action {
+            RestoreAction::Unchanged => "Unchanged",
+            RestoreAction::Create => "Add saved configuration",
+            RestoreAction::Replace => "Replace with backup",
+            RestoreAction::Remove => "Remove saved configuration",
+        };
+        text.push_str(&format!("\n{label}: {action}"));
+    }
+    text.push_str("\n\nPreview only. Your configuration has not been changed.\nRestoring backups is not available yet.");
+    text
+}
+
 fn application_menu() -> gio::Menu {
     let menu = gio::Menu::new();
     menu.append(Some("Settings"), Some("win.settings"));
     menu.append(
         Some("Export configuration backup..."),
         Some("win.export-backup"),
+    );
+    menu.append(
+        Some("Preview configuration backup..."),
+        Some("win.preview-backup"),
     );
     menu.append(Some("Reload interface"), Some("win.reload-interface"));
     menu.append(Some("Uninstall OpenWave…"), Some("app.uninstall"));
@@ -1574,10 +1681,103 @@ mod tests {
             [
                 "win.settings",
                 "win.export-backup",
+                "win.preview-backup",
                 "win.reload-interface",
                 "app.uninstall"
             ]
         );
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn backup_preview_only_presents_the_requested_validated_result() {
+        use openwave_core::backup::{CONFIG_FILES, ConfigurationBackup};
+        let (_rig, ui) = fixture();
+        let current = ConfigurationBackup {
+            schema: 1,
+            application_version: "test".into(),
+            created_unix_seconds: 0,
+            files: CONFIG_FILES
+                .into_iter()
+                .map(|name| (name.into(), None))
+                .collect(),
+        };
+        let mut target = current.clone();
+        target.files.insert(
+            "sources.json".into(),
+            Some(serde_json::json!({"music":{"kind":"app","name":"Music"}})),
+        );
+        let inspection = Arc::new(openwave_runtime::backup::RestoreInspection {
+            preview: target.preview_against(&current).unwrap(),
+            current,
+            target,
+        });
+        ui.inspect_command.set(Some(CommandId(910)));
+        ui.event(RuntimeEvent::BackupInspected {
+            id: CommandId(909),
+            inspection: inspection.clone(),
+        });
+        assert_eq!(ui.inspect_command.get(), Some(CommandId(910)));
+        assert_eq!(ui.window.dialogs().n_items(), 0);
+        ui.event(RuntimeEvent::BackupInspected {
+            id: CommandId(910),
+            inspection: inspection.clone(),
+        });
+        assert_eq!(ui.inspect_command.get(), None);
+        assert_eq!(ui.window.dialogs().n_items(), 1);
+        let dialog = ui
+            .window
+            .dialogs()
+            .item(0)
+            .unwrap()
+            .downcast::<adw::AlertDialog>()
+            .unwrap();
+        assert_eq!(dialog.heading(), "Backup preview");
+        assert!(dialog.body().contains("Sources: 0 → 1"));
+        assert!(
+            dialog
+                .body()
+                .contains("Sources and effects: Add saved configuration")
+        );
+        assert!(dialog.body().contains("Routing and levels: Unchanged"));
+        assert_eq!(dialog.default_response().as_deref(), Some("close"));
+        assert!(!dialog.has_response("restore"));
+        ui.event(RuntimeEvent::CommandFinished {
+            id: CommandId(910),
+            result: CommandOutcome::Applied { revision: 1 },
+        });
+        assert_eq!(
+            ui.status.text(),
+            "Backup preview ready. Configuration unchanged."
+        );
+        ui.event(RuntimeEvent::BackupInspected {
+            id: CommandId(910),
+            inspection,
+        });
+        assert_eq!(ui.window.dialogs().n_items(), 1);
+        if std::env::var("OPENWAVE_SMOKE_SANDBOX").as_deref() == Ok("1") {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < deadline {
+                while glib::MainContext::default().pending() {
+                    glib::MainContext::default().iteration(false);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                std::process::Command::new("timeout")
+                    .args([
+                        "5",
+                        "import",
+                        "-window",
+                        "root",
+                        "/work/evidence/backup-preview.png"
+                    ])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        ui.window.destroy();
     }
 
     #[test]
