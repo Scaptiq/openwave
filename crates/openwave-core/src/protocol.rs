@@ -63,6 +63,7 @@ pub struct DeviceState {
     pub voice_tune_strength: Option<u16>,
     pub hardware_clipguard: Option<bool>,
     pub hardware_dynamics: Option<crate::hardware_dsp::Dynamics>,
+    pub hardware_eq: Option<crate::hardware_eq::Equalizer>,
     pub compressor: Option<bool>,
     pub monitor_mix: Option<u16>,
     pub knob_mode: KnobMode,
@@ -181,6 +182,10 @@ impl ConfigBuffer {
                 voice_tune: profile.has_wave_fx().then(|| self.bytes[1] & 0x40 != 0),
                 voice_tune_strength: profile.has_wave_fx().then(|| u16::from(self.bytes[10])),
                 hardware_clipguard: self.mk2_limiter_layout.then(|| self.bytes[2] & 0x10 == 0),
+                hardware_eq: self
+                    .mk2_limiter_layout
+                    .then(|| crate::hardware_eq::decode(&self.bytes))
+                    .flatten(),
                 hardware_dynamics: self
                     .mk2_limiter_layout
                     .then(|| crate::hardware_dsp::decode(&self.bytes))
@@ -208,6 +213,7 @@ impl ConfigBuffer {
             voice_tune_strength: None,
             hardware_clipguard: None,
             hardware_dynamics: None,
+            hardware_eq: None,
             compressor: None,
             monitor_mix: p
                 .off_monitor_mix
@@ -245,6 +251,24 @@ impl ConfigBuffer {
                     self.bytes[1] = (self.bytes[1] & !0x40) | (u8::from(value) << 6);
                 }
                 DeviceSetting::VoiceTuneStrength(value) => self.bytes[10] = value as u8,
+                DeviceSetting::HardwareEqEnabled(_) | DeviceSetting::HardwareEqBand(_, _) => {
+                    if !self.mk2_limiter_layout || crate::hardware_eq::decode(&self.bytes).is_none()
+                    {
+                        return Err(OperationError::new(
+                            ErrorCode::Unsupported,
+                            "Unknown MK.2 EQ layout or firmware",
+                        ));
+                    }
+                    match setting {
+                        DeviceSetting::HardwareEqEnabled(enabled) => {
+                            crate::hardware_eq::set_enabled(&mut self.bytes, enabled)
+                        }
+                        DeviceSetting::HardwareEqBand(index, band) => {
+                            band.write(&mut self.bytes, usize::from(index))?
+                        }
+                        _ => unreachable!(),
+                    }
+                }
                 DeviceSetting::HardwareDsp(parameter, value) => {
                     if !self.mk2_limiter_layout
                         || crate::hardware_dsp::decode(&self.bytes).is_none()
@@ -295,6 +319,8 @@ impl ConfigBuffer {
             | DeviceSetting::VoiceTuneStrength(_)
             | DeviceSetting::HardwareClipGuard(_)
             | DeviceSetting::HardwareDsp(_, _)
+            | DeviceSetting::HardwareEqEnabled(_)
+            | DeviceSetting::HardwareEqBand(_, _)
             | DeviceSetting::Compressor(_) => {
                 unreachable!("legacy profiles have no Wave FX controls")
             }
@@ -334,6 +360,18 @@ pub fn validate_setting(profile: ProfileId, setting: DeviceSetting) -> Result<De
         DeviceSetting::VoiceTune(_) if !p.has_wave_fx() => return Err(unsupported("voice tune")),
         DeviceSetting::HardwareDsp(_, _) if !p.has_wave_fx() => {
             return Err(unsupported("hardware dynamics"));
+        }
+        DeviceSetting::HardwareEqEnabled(_) | DeviceSetting::HardwareEqBand(_, _)
+            if !p.has_wave_fx() =>
+        {
+            return Err(unsupported("hardware EQ"));
+        }
+        DeviceSetting::HardwareEqBand(index, band) => {
+            if index >= 4 {
+                return Err(OperationError::invalid("EQ band index must be below four"));
+            }
+            band.validate()?;
+            DeviceSetting::HardwareEqBand(index, band)
         }
         DeviceSetting::HardwareDsp(parameter, value) => {
             DeviceSetting::HardwareDsp(parameter, parameter.normalize(value)?)

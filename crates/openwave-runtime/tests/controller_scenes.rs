@@ -255,6 +255,16 @@ impl Fixture {
                     DeviceSetting::LowCut(value) => state.low_cut = Some(*value),
                     DeviceSetting::Expander(value) => state.expander = Some(*value),
                     DeviceSetting::VoiceTune(value) => state.voice_tune = Some(*value),
+                    DeviceSetting::HardwareEqEnabled(value) => {
+                        if let Some(eq) = state.hardware_eq.as_mut() {
+                            eq.enabled = *value;
+                        }
+                    }
+                    DeviceSetting::HardwareEqBand(index, band) => {
+                        if let Some(eq) = state.hardware_eq.as_mut() {
+                            eq.bands[usize::from(*index)] = *band;
+                        }
+                    }
                     DeviceSetting::HardwareDsp(parameter, value) => {
                         state
                             .hardware_dynamics
@@ -791,4 +801,60 @@ fn recall_supersedes_only_its_pending_cell_and_device_fields() {
     assert_eq!(matrix["a.personal"]["muted"], false);
     assert_eq!(matrix["b.personal"]["volume"], 0.3);
     assert_eq!(matrix["b.personal"]["muted"], true);
+}
+
+#[test]
+fn eq_scene_recalls_four_bands_and_enable_and_cancels_pending_eq_edits() {
+    use openwave_core::hardware_eq::{Band, Equalizer, Filter};
+    let band = Band {
+        enabled: true,
+        filter: Filter::Bell,
+        gain_db: -3.0,
+        frequency_hz: 703.0,
+        q: 1.0,
+    };
+    let eq = Equalizer {
+        enabled: true,
+        bands: [band; 4],
+    };
+    let mut f = Fixture::new(
+        json!({"name":"Recall","hardware":{"wave_xlr_mk2:A":{"hardware_eq":eq}}}),
+        None,
+    );
+    let mut a = unit(ProfileId::WaveXlrMk2, 1, "A", false);
+    if let Observation::Known(state) = &mut a.state {
+        state.hardware_eq = Some(eq);
+    }
+    f.connect(&[a.clone()], false);
+    let saved = f.submit(AppCommand::SaveScene {
+        name: "EQ snapshot".into(),
+    });
+    assert!(matches!(f.outcome(saved), CommandOutcome::Applied { .. }));
+    assert_eq!(
+        f.read("scenes.json")["scenes"]["eq-snapshot"]["hardware"]["wave_xlr_mk2:A"]["hardware_eq"],
+        json!(eq)
+    );
+    let pending = f.submit(AppCommand::SetDeviceSetting {
+        unit: a.id,
+        setting: DeviceSetting::HardwareEqBand(
+            2,
+            Band {
+                gain_db: 12.0,
+                ..band
+            },
+        ),
+        timing: EditTiming::Debounced,
+    });
+    let scene = f.apply();
+    assert!(matches!(f.outcome(pending), CommandOutcome::Cancelled));
+    let job = f.job();
+    let mut expected: Vec<_> = (0..4)
+        .map(|index| DeviceSetting::HardwareEqBand(index, band))
+        .collect();
+    expected.push(DeviceSetting::HardwareEqEnabled(true));
+    assert_eq!(job.2, expected);
+    f.finish_job(&job, false);
+    let (skipped, failed) = scene_result(f.outcome(scene));
+    assert!(skipped.is_empty());
+    assert!(failed.is_empty());
 }

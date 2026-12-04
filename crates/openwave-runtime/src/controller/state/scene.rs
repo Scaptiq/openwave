@@ -76,6 +76,7 @@ impl Controller {
                         },
                         hardware_clipguard: state.hardware_clipguard,
                         hardware_dynamics: state.hardware_dynamics.clone(),
+                        hardware_eq: state.hardware_eq,
                         compressor: if profile.has_wave_fx() {
                             state.compressor
                         } else {
@@ -269,6 +270,15 @@ impl Controller {
 
         let mut superseded = HashSet::new();
         for entry in &resolved.selected {
+            if entry.patch.hardware_eq.is_some() {
+                superseded.insert(PendingKey::Device(
+                    entry.unit,
+                    SettingField::HardwareEqEnabled,
+                ));
+                superseded.extend((0..4).map(|index| {
+                    PendingKey::Device(entry.unit, SettingField::HardwareEqBand(index))
+                }));
+            }
             if let Some(dynamics) = &entry.patch.hardware_dynamics {
                 superseded.extend(dynamics.keys().map(|parameter| {
                     PendingKey::Device(entry.unit, SettingField::HardwareDsp(*parameter))
@@ -533,6 +543,25 @@ impl Controller {
                         "hardware dynamics",
                         "Unsupported or unknown firmware/layout",
                     );
+                }
+            }
+            if let Some(eq) = patch.hardware_eq {
+                if self
+                    .units
+                    .get(&unit)
+                    .and_then(|unit| unit.state.known())
+                    .and_then(|state| state.hardware_eq)
+                    .is_some()
+                {
+                    settings.extend(
+                        eq.bands
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, band)| DeviceSetting::HardwareEqBand(index as u8, band)),
+                    );
+                    settings.push(DeviceSetting::HardwareEqEnabled(eq.enabled));
+                } else {
+                    skip("hardware EQ", "Unsupported or unknown firmware/layout");
                 }
             }
             if let Some(enabled) = patch.hardware_clipguard {

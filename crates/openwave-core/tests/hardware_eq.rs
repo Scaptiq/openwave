@@ -1,4 +1,84 @@
 use openwave_core::hardware_eq::{self, Band, Filter};
+use openwave_core::{model::DeviceSetting, profiles::ProfileId, protocol::ConfigBuffer};
+
+#[test]
+fn device_commands_require_known_firmware_and_layout_and_preserve_other_blocks() {
+    let original = settings();
+    let band = Band {
+        gain_db: -3.0,
+        ..hardware_eq::decode(&original).unwrap().bands[2]
+    };
+    for (profile, firmware, bytes, admitted) in [
+        (ProfileId::WaveXlrMk2, "1.0.15", original, true),
+        (ProfileId::WaveXlrMk2, "1.0.14", original, false),
+        (ProfileId::WaveXlrMk2, "Unavailable", original, false),
+        (ProfileId::WaveXlrMk2, "2.0.0", original, false),
+        (ProfileId::WaveXlrMk2, "1.0.15", [0; 38], false),
+        (ProfileId::XlrDockMk2, "1.0.15", original, false),
+    ] {
+        let config = ConfigBuffer::decode_vendor(profile, &bytes, &[48, 3], &[100; 6])
+            .unwrap()
+            .with_firmware(firmware);
+        assert_eq!(config.state().hardware_eq.is_some(), admitted);
+        for setting in [
+            DeviceSetting::HardwareEqEnabled(false),
+            DeviceSetting::HardwareEqBand(2, band),
+        ] {
+            let mut changed = config.clone();
+            assert_eq!(changed.apply(setting).is_ok(), admitted);
+            if !admitted {
+                assert_eq!(changed, config);
+                continue;
+            }
+            let mut expected = original;
+            match setting {
+                DeviceSetting::HardwareEqEnabled(_) => expected[2] &= !1,
+                _ => expected[29] = 0xf4,
+            }
+            let blocks: Vec<_> = changed.blocks().collect();
+            assert_eq!(
+                blocks,
+                vec![
+                    (4, expected.as_slice()),
+                    (5, [48, 3].as_slice()),
+                    (1, [100; 6].as_slice())
+                ]
+            );
+        }
+        let mut unchanged = config.clone();
+        assert!(
+            unchanged
+                .apply(DeviceSetting::HardwareEqBand(4, band))
+                .is_err()
+        );
+        assert_eq!(unchanged, config);
+    }
+}
+
+#[test]
+fn scene_eq_round_trip_preserves_absence_and_refuses_malformed_bands() {
+    use openwave_core::scenes::HardwarePatch;
+    use serde_json::json;
+    let absent = HardwarePatch::from_value(json!({})).unwrap();
+    assert!(absent.hardware_eq.is_none());
+    let eq = hardware_eq::decode(&settings()).unwrap();
+    let patch = HardwarePatch::from_value(json!({"hardware_eq": eq})).unwrap();
+    assert_eq!(patch.hardware_eq, Some(eq));
+    assert_eq!(
+        serde_json::from_value::<HardwarePatch>(serde_json::to_value(&patch).unwrap()).unwrap(),
+        patch
+    );
+    let mut invalid = patch;
+    invalid.hardware_eq.as_mut().unwrap().bands[0].q = f64::NAN;
+    assert!(invalid.validate().is_err());
+    for value in [
+        json!(null),
+        json!({"enabled":true,"bands":[]}),
+        json!({"enabled":true,"bands":[{}, {}, {}, {}]}),
+    ] {
+        assert!(HardwarePatch::from_value(json!({"hardware_eq":value})).is_err());
+    }
+}
 
 fn settings() -> [u8; 38] {
     let mut bytes = [0xa5; 38];

@@ -268,6 +268,62 @@ mod device {
     }
 
     #[test]
+    fn mk2_eq_uses_fresh_settings_and_one_write_for_a_scene_batch() {
+        use openwave_core::hardware_eq::{Band, Filter};
+        let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+        backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+        let band = Band {
+            enabled: true,
+            filter: Filter::Bell,
+            gain_db: 0.0,
+            frequency_hz: 1000.0,
+            q: 1.0,
+        };
+        let mut bytes = [0xa5; 38];
+        for index in 0..4 {
+            band.write(&mut bytes, index).unwrap();
+        }
+        fixture_lock(&memory).blocks.insert(4, bytes.to_vec());
+        let polled = backend.poll().unwrap().0.hardware_eq.unwrap();
+        assert_eq!(polled.bands, [band; 4]);
+        let changed = Band {
+            gain_db: -3.0,
+            ..band
+        };
+        fixture_lock(&memory).blocks.get_mut(&4).unwrap()[0] = 45;
+        let mut commands: Vec<_> = (0..4)
+            .map(|index| DeviceSetting::HardwareEqBand(index, changed))
+            .collect();
+        commands.push(DeviceSetting::HardwareEqEnabled(false));
+        let state = backend.apply(&commands).unwrap();
+        assert_eq!(state.gain_raw, 45);
+        assert_eq!(state.hardware_eq.unwrap().bands, [changed; 4]);
+        let mut expected = bytes;
+        expected[0] = 45;
+        expected[2] &= !1;
+        for offset in [19, 24, 29, 34] {
+            expected[offset] = 0xf4;
+        }
+        {
+            let m = fixture_lock(&memory);
+            assert_eq!(m.writes, [4]);
+            assert_eq!(m.blocks[&4], expected);
+            assert_eq!(m.blocks[&5], [48, 0xf5]);
+            assert_eq!(m.blocks[&1], [100, 11, 22, 33, 44, 55]);
+        }
+        backend.apply(&commands).unwrap();
+        assert_eq!(fixture_lock(&memory).writes, [4]);
+        // A newly observed invalid layout must prevent the next write.
+        fixture_lock(&memory).blocks.get_mut(&4).unwrap()[18] = 0x0e;
+        assert!(
+            backend
+                .apply(&[DeviceSetting::HardwareEqEnabled(true)])
+                .is_err()
+        );
+        assert_eq!(fixture_lock(&memory).writes, [4]);
+    }
+
+    #[test]
     fn mk2_dsp_updates_preserve_other_controls_and_skip_unchanged_writes() {
         for (mask, setting) in [
             (0x10, DeviceSetting::LowCut as fn(bool) -> DeviceSetting),

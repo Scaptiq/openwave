@@ -16,6 +16,9 @@ use crate::{Submit, icons::Icons};
 
 use super::components::{device_slider::DeviceSlider, value_row};
 
+mod hardware_eq;
+use hardware_eq::HardwareEq;
+
 /// The sidebar renders controller state; it never owns device or preference state.
 pub struct Sidebar {
     pub widget: gtk::ScrolledWindow,
@@ -36,6 +39,7 @@ pub struct Sidebar {
     voice_tune_strength: DeviceSlider,
     hardware_clipguard: adw::SwitchRow,
     hardware_dynamics: Vec<(DspParameter, DeviceSlider)>,
+    hardware_eq: HardwareEq,
     compressor: adw::SwitchRow,
     knob: gtk::Label,
     knob_row: adw::ActionRow,
@@ -203,6 +207,8 @@ impl Sidebar {
         microphone.add(&knob_row);
 
         let headphones = adw::PreferencesGroup::builder().title("Headphones").build();
+        let hardware_eq = HardwareEq::new(interaction.clone(), submit.clone());
+        content.append(&hardware_eq.group);
         content.append(&headphones);
         let headphone = DeviceSlider::new(
             "Volume",
@@ -480,6 +486,7 @@ impl Sidebar {
             voice_tune_strength,
             hardware_clipguard,
             hardware_dynamics,
+            hardware_eq,
             compressor,
             knob,
             knob_row,
@@ -566,6 +573,10 @@ impl Sidebar {
         self.low_cut
             .set_visible(selected.is_some_and(|unit| unit.id.profile.profile().has_low_cut()));
         let has_wave_fx = selected.is_some_and(|unit| unit.id.profile.profile().has_wave_fx());
+        self.hardware_eq.group.set_visible(has_wave_fx);
+        self.hardware_eq
+            .group
+            .set_sensitive(controls_ready && selected.is_some());
         self.expander.set_visible(has_wave_fx);
         self.voice_tune.set_visible(has_wave_fx);
         self.hardware_clipguard.set_visible(has_wave_fx);
@@ -630,6 +641,7 @@ impl Sidebar {
         let mut voice_tune_strength = state.and_then(|state| state.voice_tune_strength);
         let mut hardware_clipguard = state.and_then(|state| state.hardware_clipguard);
         let mut hardware_dynamics = state.and_then(|state| state.hardware_dynamics.clone());
+        let mut hardware_eq = state.and_then(|state| state.hardware_eq);
         let mut compressor = state.and_then(|state| state.compressor);
         let mut monitor = state.and_then(|state| state.monitor_mix);
         if let Some(intents) = unit.and_then(|unit| snapshot.unit_intents.get(&unit.id)) {
@@ -652,10 +664,24 @@ impl Sidebar {
                     DeviceSetting::Compressor(value) => compressor = Some(value),
                     DeviceSetting::MonitorMix(value) => monitor = Some(value),
                     DeviceSetting::Mute(_) => {}
+                    DeviceSetting::HardwareEqEnabled(enabled) => {
+                        if let Some(eq) = hardware_eq.as_mut() {
+                            eq.enabled = enabled;
+                        }
+                    }
+                    DeviceSetting::HardwareEqBand(index, band) => {
+                        if let Some(eq) = hardware_eq.as_mut() {
+                            if let Some(target) = eq.bands.get_mut(usize::from(index)) {
+                                *target = band;
+                            }
+                        }
+                    }
                 }
             }
         }
         let muted = unit.and_then(UnitSnapshot::effective_mute);
+        self.hardware_eq
+            .render(unit.and_then(|unit| hardware_eq.map(|eq| (unit.id, eq))));
         self.mute.set_sensitive(muted.is_some());
         self.mute.set_active(muted.unwrap_or(false));
         if let Some(profile) = profile {

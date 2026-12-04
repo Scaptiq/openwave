@@ -159,6 +159,8 @@ pub enum DeviceSetting {
     VoiceTuneStrength(u16),
     HardwareClipGuard(bool),
     HardwareDsp(crate::hardware_dsp::DspParameter, f64),
+    HardwareEqEnabled(bool),
+    HardwareEqBand(u8, crate::hardware_eq::Band),
     Compressor(bool),
     MonitorMix(u16),
 }

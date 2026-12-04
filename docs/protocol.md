@@ -92,10 +92,12 @@ little-endian Hz and Q uses signed `round(64 * log10(Q))`. The MK.2 ranges are
 requested values are bounded before encoding. Tests cover all filter types,
 unrelated-bit preservation and every supported gain/Q wire pair.
 
-This codec is not yet connected to device commands, scene recall or the UI;
-hardware EQ is therefore not yet an available OpenWave control. Firmware gating
-must be applied by the device layer before integrating writes. No EQ hardware
-write or acoustic validation has been performed locally. The wire facts come from
+Device commands, scene save/recall and the sidebar's four expandable band editors
+use this codec. Writes require detected MK.2 firmware 1.0.15 or later in the 1.x
+family and a fully readable, valid EQ layout. The serialized device owner reads
+fresh settings and writes a scene's four bands and master switch in one block.
+Debounced edits are keyed per band; recall supersedes pending EQ edits for its unit.
+No EQ hardware write or acoustic validation has been performed locally. The wire facts come from
 [the recorded EQ layout](https://github.com/emaspa/openxlr/blob/7f2f512b312851a044bd08b6da607b4c218a64bf/docs/mk2-eq-findings.md);
 the codec is independently implemented.
 

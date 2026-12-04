@@ -408,6 +408,8 @@ fn dock_patches_preserve_reserved_bits_and_every_unrelated_block() {
                 | DeviceSetting::VoiceTune(_)
                 | DeviceSetting::HardwareClipGuard(_)
                 | DeviceSetting::HardwareDsp(_, _)
+                | DeviceSetting::HardwareEqEnabled(_)
+                | DeviceSetting::HardwareEqBand(_, _)
                 | DeviceSetting::VoiceTuneStrength(_)
                 | DeviceSetting::Compressor(_) => {
                     unreachable!("Dock MK.2 does not expose these Wave XLR MK.2 controls")

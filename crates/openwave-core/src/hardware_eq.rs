@@ -40,6 +40,7 @@ impl Filter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Band {
     pub enabled: bool,
     pub filter: Filter,
@@ -49,6 +50,10 @@ pub struct Band {
 }
 
 impl Band {
+    pub fn validate(self) -> Result<()> {
+        self.encoded().map(|_| ())
+    }
+
     fn encoded(self) -> Result<[u8; 5]> {
         if !self.gain_db.is_finite() || !self.frequency_hz.is_finite() || !self.q.is_finite() {
             return Err(OperationError::invalid("EQ values must be finite"));
@@ -80,6 +85,7 @@ impl Band {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Equalizer {
     pub enabled: bool,
     pub bands: [Band; 4],
