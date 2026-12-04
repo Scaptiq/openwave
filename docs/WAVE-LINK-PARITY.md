@@ -7,6 +7,17 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Nix source run 47409882452 at `f2ff701` passed exact-EQ validation/admission
+and all three EQ device transaction/queue regressions: preserved settings and
+verified readback, mixed-batch rejection, and stale/unknown/invalid-input refusal.
+The later EQ controller/dialog revision remains under test.
+
+A renewed read-only Windows check on 2026-12-04 found the attached MK.2 vendor
+interface present with Status OK and Wave Link's service running. The probe
+again failed at CreateFile with Win32 5, before opening WinUSB or submitting any
+control transfer. This supplies no new hardware-state or acoustic evidence and
+does not identify whether the service or access permissions caused the denial.
+
 Installed run 47407985882 at `0cf7285` passed all 22 GTK cases, including
 pending dynamics projection, then failed primary-output fanout PCM. The first
 reported 10 ms RMS window measured 0.00013693 instead of 0.00017678 (tolerance
