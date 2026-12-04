@@ -60,6 +60,7 @@ pub struct DeviceState {
     pub low_cut: Option<bool>,
     pub expander: Option<bool>,
     pub voice_tune: Option<bool>,
+    pub voice_tune_strength: Option<u16>,
     pub compressor: Option<bool>,
     pub monitor_mix: Option<u16>,
     pub knob_mode: KnobMode,
@@ -162,6 +163,7 @@ impl ConfigBuffer {
                 low_cut: profile.has_low_cut().then(|| self.bytes[1] & 0x10 != 0),
                 expander: profile.has_wave_fx().then(|| self.bytes[1] & 0x20 != 0),
                 voice_tune: profile.has_wave_fx().then(|| self.bytes[1] & 0x40 != 0),
+                voice_tune_strength: profile.has_wave_fx().then(|| u16::from(self.bytes[10])),
                 compressor: profile.has_wave_fx().then(|| self.bytes[1] & 0x80 != 0),
                 monitor_mix: Some(u16::from(self.monitor[0])),
                 knob_mode: KnobMode::None,
@@ -182,6 +184,7 @@ impl ConfigBuffer {
             low_cut: None,
             expander: None,
             voice_tune: None,
+            voice_tune_strength: None,
             compressor: None,
             monitor_mix: p
                 .off_monitor_mix
@@ -218,6 +221,7 @@ impl ConfigBuffer {
                 DeviceSetting::VoiceTune(value) => {
                     self.bytes[1] = (self.bytes[1] & !0x40) | (u8::from(value) << 6);
                 }
+                DeviceSetting::VoiceTuneStrength(value) => self.bytes[10] = value as u8,
                 DeviceSetting::Compressor(value) => {
                     self.bytes[1] = (self.bytes[1] & !0x80) | (u8::from(value) << 7);
                 }
@@ -245,6 +249,7 @@ impl ConfigBuffer {
             DeviceSetting::LowCut(_) => unreachable!("legacy profiles have no hardware low cut"),
             DeviceSetting::Expander(_)
             | DeviceSetting::VoiceTune(_)
+            | DeviceSetting::VoiceTuneStrength(_)
             | DeviceSetting::Compressor(_) => {
                 unreachable!("legacy profiles have no Wave FX controls")
             }
@@ -282,6 +287,10 @@ pub fn validate_setting(profile: ProfileId, setting: DeviceSetting) -> Result<De
         DeviceSetting::LowCut(_) if !p.has_low_cut() => return Err(unsupported("low cut")),
         DeviceSetting::Expander(_) if !p.has_wave_fx() => return Err(unsupported("expander")),
         DeviceSetting::VoiceTune(_) if !p.has_wave_fx() => return Err(unsupported("voice tune")),
+        DeviceSetting::VoiceTuneStrength(_) if !p.has_wave_fx() => {
+            return Err(unsupported("voice tune strength"));
+        }
+        DeviceSetting::VoiceTuneStrength(value) => DeviceSetting::VoiceTuneStrength(value.min(100)),
         DeviceSetting::Compressor(_) if !p.has_wave_fx() => return Err(unsupported("compressor")),
         DeviceSetting::MonitorMix(_) if !p.has_monitor_mix() => {
             return Err(unsupported("monitor mix"));

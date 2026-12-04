@@ -72,6 +72,8 @@ Connection reads all three blocks at `0x0103`, trying `0x0203` only after a stal
 
 Production controls read all three blocks, preserve every unmodified byte/bit, and write only blocks changed by the requested settings. No commit command is sent. A batch spanning blocks is serialized but not hardware-atomic: if a later transfer fails, earlier writes may have succeeded and the next poll observes the actual state.
 
+For Wave XLR MK.2 only, settings byte 1 additionally exposes Low Cut (`0x10`), Expander (`0x20`), Voice Tune (`0x40`) and Compressor (`0x80`). Byte 10 holds Voice Tune strength; writes are limited to 0–100 without changing its enable bit. This wire-field mapping is recorded in [OpenXLR's MK.2 implementation at revision 7f2f512](https://github.com/emaspa/openxlr/blob/7f2f512b312851a044bd08b6da607b4c218a64bf/src/OpenXLR.Core/Devices/WaveXlrMk2Device.cs). OpenWave independently implements the field and tests preservation of the rest of the block. Strength has not yet been tested on the local physical unit; the four enable bits have passed write/read-back/restoration checks, not acoustic validation.
+
 The serial comes from the USB string descriptor. Firmware/API versions and vendor meter layouts are not mapped; USB `bcdDevice` is not presented as a firmware version. UI metering still uses PCM. There is no physical knob. Unexposed onboard DSP flags remain unchanged by ordinary controls, and scenes never request phantom power.
 
 OpenWave's native implementation has passed device-free protocol, transport and GTK checks; it has not been physically exercised on a `00c7` unit here. Upstream records hardware verification at `0x0103`, with `0x0203` compatibility owner-reported.

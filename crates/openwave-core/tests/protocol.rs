@@ -284,6 +284,37 @@ fn wave_xlr_mk2_uses_the_vendor_blocks_not_the_legacy_xlr_layout() {
 }
 
 #[test]
+fn mk2_voice_tune_strength_preserves_all_other_settings_and_clamps_writes() {
+    let original = [0xa5; 38];
+    let mut config =
+        ConfigBuffer::decode_vendor(ProfileId::WaveXlrMk2, &original, &[48, 3], &[100; 6]).unwrap();
+    assert_eq!(config.state().voice_tune_strength, Some(165));
+    for (input, expected) in [(0, 0), (50, 50), (100, 100), (u16::MAX, 100)] {
+        config
+            .apply(DeviceSetting::VoiceTuneStrength(input))
+            .unwrap();
+        let mut bytes = original;
+        bytes[10] = expected;
+        assert_eq!(config.as_bytes(), bytes);
+        assert_eq!(
+            config.state().voice_tune_strength,
+            Some(u16::from(expected))
+        );
+        assert_eq!(config.state().hp_volume_db, -12.0);
+        assert_eq!(config.state().monitor_mix, Some(100));
+    }
+    for profile in [ProfileId::WaveXlr, ProfileId::Wave3, ProfileId::XlrDockMk2] {
+        assert!(
+            openwave_core::protocol::validate_setting(
+                profile,
+                DeviceSetting::VoiceTuneStrength(50)
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn dock_patches_preserve_reserved_bits_and_every_unrelated_block() {
     for flags in 0..=u8::MAX {
         let mut settings = [0xa5; 38];
@@ -327,6 +358,7 @@ fn dock_patches_preserve_reserved_bits_and_every_unrelated_block() {
                 DeviceSetting::LowCut(_)
                 | DeviceSetting::Expander(_)
                 | DeviceSetting::VoiceTune(_)
+                | DeviceSetting::VoiceTuneStrength(_)
                 | DeviceSetting::Compressor(_) => {
                     unreachable!("Dock MK.2 does not expose these Wave XLR MK.2 controls")
                 }

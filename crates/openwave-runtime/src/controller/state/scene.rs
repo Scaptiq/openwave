@@ -68,6 +68,11 @@ impl Controller {
                         } else {
                             None
                         },
+                        voice_tune_strength: if profile.has_wave_fx() {
+                            state.voice_tune_strength
+                        } else {
+                            None
+                        },
                         compressor: if profile.has_wave_fx() {
                             state.compressor
                         } else {
@@ -273,6 +278,10 @@ impl Controller {
                 (entry.patch.low_cut.is_some(), SettingField::LowCut),
                 (entry.patch.expander.is_some(), SettingField::Expander),
                 (entry.patch.voice_tune.is_some(), SettingField::VoiceTune),
+                (
+                    entry.patch.voice_tune_strength.is_some(),
+                    SettingField::VoiceTuneStrength,
+                ),
                 (entry.patch.compressor.is_some(), SettingField::Compressor),
                 (entry.patch.monitor_mix.is_some(), SettingField::Monitor),
             ] {
@@ -483,6 +492,13 @@ impl Controller {
                     settings.push(DeviceSetting::Compressor(compressor));
                 } else {
                     skip("compressor", "Unsupported by this profile");
+                }
+            }
+            if let Some(strength) = patch.voice_tune_strength {
+                if profile.has_wave_fx() {
+                    settings.push(DeviceSetting::VoiceTuneStrength(strength));
+                } else {
+                    skip("voice tune strength", "Unsupported by this profile");
                 }
             }
             if let Some(monitor) = patch.monitor_mix {

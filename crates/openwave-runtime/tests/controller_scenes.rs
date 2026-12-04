@@ -255,6 +255,9 @@ impl Fixture {
                     DeviceSetting::LowCut(value) => state.low_cut = Some(*value),
                     DeviceSetting::Expander(value) => state.expander = Some(*value),
                     DeviceSetting::VoiceTune(value) => state.voice_tune = Some(*value),
+                    DeviceSetting::VoiceTuneStrength(value) => {
+                        state.voice_tune_strength = Some(*value)
+                    }
                     DeviceSetting::Compressor(value) => state.compressor = Some(*value),
                     DeviceSetting::MonitorMix(value) => state.monitor_mix = Some(*value),
                     DeviceSetting::Phantom(_) => panic!("scene submitted phantom"),

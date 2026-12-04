@@ -32,6 +32,7 @@ pub struct Sidebar {
     low_cut: adw::SwitchRow,
     expander: adw::SwitchRow,
     voice_tune: adw::SwitchRow,
+    voice_tune_strength: DeviceSlider,
     compressor: adw::SwitchRow,
     knob: gtk::Label,
     knob_row: adw::ActionRow,
@@ -82,6 +83,7 @@ impl Interaction {
 
 #[derive(Clone, Copy)]
 enum Slider {
+    VoiceTuneStrength,
     Gain,
     Headphone,
     Monitor,
@@ -157,6 +159,14 @@ impl Sidebar {
             .subtitle("Hardware voice enhancement")
             .build();
         microphone.add(&voice_tune);
+        let voice_tune_strength = DeviceSlider::new(
+            "Voice Tune Strength",
+            8,
+            "Voice Tune strength",
+            &gtk::Adjustment::new(0.0, 0.0, 100.0, 1.0, 10.0, 0.0),
+            |_, value| format!("{value:.0}%"),
+        );
+        voice_tune_strength.add_to(&microphone);
         let compressor = adw::SwitchRow::builder()
             .title("Compressor")
             .subtitle("Hardware dynamic-range compression")
@@ -292,6 +302,7 @@ impl Sidebar {
             (&gain, Slider::Gain),
             (&headphone, Slider::Headphone),
             (&monitor, Slider::Monitor),
+            (&voice_tune_strength, Slider::VoiceTuneStrength),
         ] {
             let interaction = interaction.clone();
             let submit = submit.clone();
@@ -299,6 +310,16 @@ impl Sidebar {
                 let unit = interaction.selected()?;
                 let profile = unit.profile.profile();
                 let (setting, value) = match kind {
+                    Slider::VoiceTuneStrength => {
+                        if !profile.has_wave_fx() {
+                            return None;
+                        }
+                        let strength = value.round().clamp(0.0, 100.0) as u16;
+                        (
+                            DeviceSetting::VoiceTuneStrength(strength),
+                            f64::from(strength),
+                        )
+                    }
                     Slider::Gain => {
                         if interaction.snapshot.borrow().preferences.gain_locked {
                             return None;
@@ -413,6 +434,7 @@ impl Sidebar {
             low_cut,
             expander,
             voice_tune,
+            voice_tune_strength,
             compressor,
             knob,
             knob_row,
@@ -501,6 +523,7 @@ impl Sidebar {
         let has_wave_fx = selected.is_some_and(|unit| unit.id.profile.profile().has_wave_fx());
         self.expander.set_visible(has_wave_fx);
         self.voice_tune.set_visible(has_wave_fx);
+        self.voice_tune_strength.set_visible(has_wave_fx);
         self.compressor.set_visible(has_wave_fx);
         self.low_z
             .set_visible(selected.is_some_and(|unit| unit.id.profile.profile().has_low_z()));
@@ -555,6 +578,7 @@ impl Sidebar {
         let mut low_cut = state.and_then(|state| state.low_cut);
         let mut expander = state.and_then(|state| state.expander);
         let mut voice_tune = state.and_then(|state| state.voice_tune);
+        let mut voice_tune_strength = state.and_then(|state| state.voice_tune_strength);
         let mut compressor = state.and_then(|state| state.compressor);
         let mut monitor = state.and_then(|state| state.monitor_mix);
         if let Some(intents) = unit.and_then(|unit| snapshot.unit_intents.get(&unit.id)) {
@@ -567,6 +591,7 @@ impl Sidebar {
                     DeviceSetting::LowCut(value) => low_cut = Some(value),
                     DeviceSetting::Expander(value) => expander = Some(value),
                     DeviceSetting::VoiceTune(value) => voice_tune = Some(value),
+                    DeviceSetting::VoiceTuneStrength(value) => voice_tune_strength = Some(value),
                     DeviceSetting::Compressor(value) => compressor = Some(value),
                     DeviceSetting::MonitorMix(value) => monitor = Some(value),
                     DeviceSetting::Mute(_) => {}
@@ -609,6 +634,10 @@ impl Sidebar {
         self.expander.set_active(expander.unwrap_or(false));
         self.voice_tune.set_sensitive(voice_tune.is_some());
         self.voice_tune.set_active(voice_tune.unwrap_or(false));
+        self.voice_tune_strength.render(
+            unit.and_then(|unit| voice_tune_strength.map(|value| (unit.id, f64::from(value)))),
+            voice_tune == Some(true),
+        );
         self.compressor.set_sensitive(compressor.is_some());
         self.compressor.set_active(compressor.unwrap_or(false));
         self.monitor.render(
