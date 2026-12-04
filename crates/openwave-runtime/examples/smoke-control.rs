@@ -334,18 +334,20 @@ fn record(source: &str, file: &str, expected: f64) -> Result {
             return Err(format!("Insufficient complete stereo PCM: {} bytes", bytes.len()).into());
         }
         // A newly started filter can become audible after the fixed two-second
-        // warm-up. Locate onset, allow 100 ms for its biquad transient, and retain
+        // warm-up. Ignore the outgoing route's residual tone before that point.
+        // Locate onset, allow 100 ms for its biquad transient, and retain
         // a hard three-second start deadline rather than widening peak tolerance.
         let start = if expected > 0.0 {
             let onset = samples
                 .chunks_exact(2)
+                .skip(96000)
                 .position(|frame| {
                     frame
                         .iter()
                         .any(|sample| f64::from(sample.abs()) > expected * 0.01)
                 })
                 .ok_or("Expected test tone never arrived")?;
-            (onset + 4800).max(96000)
+            96000 + onset + 4800
         } else {
             96000
         };

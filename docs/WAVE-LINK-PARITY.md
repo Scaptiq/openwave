@@ -37,6 +37,14 @@ still required before a completion claim.
 
 ## Immediate sequence
 
+Effect switching is not gapless yet. The Linux smoke recording from
+[`47348907334`](https://github.com/Scaptiq/openwave/actions/runs/47348907334)
+contains residual EQ audio, then silence, then the correct dry level from about
+2.2 seconds after recall. The bounded steady-state PCM check must ignore the
+outgoing route's initial residual samples, but passing that check is **not**
+proof of seamless bypass. Preserve/hand over active audio routes during effect
+changes and verify interruption duration separately before claiming parity.
+
 1. Hardware EQ native/GTK acceptance passed at `bf1f7d4`. App-input effects
    and persisted output fan-out passed the full Linux workflow at `df4647f`
    ([run 47345914184](https://github.com/Scaptiq/openwave/actions/runs/47345914184)).
