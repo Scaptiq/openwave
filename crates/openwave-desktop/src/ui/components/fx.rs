@@ -20,6 +20,7 @@ pub(crate) struct FxControls {
 
 impl FxControls {
     pub(crate) fn new(
+        can_calibrate: bool,
         changed: impl Fn(FxSettings) + 'static,
         calibrate: impl Fn() + 'static,
     ) -> Self {
@@ -37,6 +38,7 @@ impl FxControls {
         scroll.set_child(Some(&body));
         popover.set_child(Some(&scroll));
         let calibration = gtk::Button::with_label("Auto-calibrate microphone");
+        calibration.set_visible(can_calibrate);
         calibration.add_css_class("flat");
         let popup = popover.downgrade();
         let calibrate: Rc<dyn Fn()> = Rc::new(calibrate);
@@ -259,7 +261,11 @@ mod tests {
         adw::init().expect("private GTK display");
         let changes = Rc::new(RefCell::new(Vec::new()));
         let captured = changes.clone();
-        let fx = FxControls::new(move |settings| captured.borrow_mut().push(settings), || {});
+        let fx = FxControls::new(
+            true,
+            move |settings| captured.borrow_mut().push(settings),
+            || {},
+        );
         let settings = FxSettings::default();
         fx.render(settings.clone());
         fx.delay.set_text("125");

@@ -1702,6 +1702,61 @@ fn enabled_filter_requires_owned_output_and_raw_input_link() {
 }
 
 #[test]
+fn app_effects_feed_all_mixes_and_never_fall_back_to_dry_on_filter_failure() {
+    let mut f = Fixture::new();
+    f.app("music", "Player");
+    f.desired.sources.get_mut(&sid("music")).unwrap().fx = Some(FxSettings {
+        eq_low: 3.0,
+        ..Default::default()
+    });
+    f.cell("music", "chat", 0.5);
+    f.cell("music", "personal", 0.75);
+    f.apply();
+    f.until(|w| {
+        w.route("openwave_fx_music", "openwave_chat_mix", Some((0.5, false)))
+            && w.route(
+                "openwave_fx_music",
+                "openwave_personal_mix",
+                Some((0.75, false)),
+            )
+    });
+    let intake = routing::source_sink_name(&sid("music"));
+    {
+        let mut w = f.world.lock().unwrap();
+        assert_eq!(w.filter_channels.last(), Some(&2));
+        assert!(!w.route(&intake, "openwave_chat_mix", None));
+        w.fail_filter = true;
+    }
+    f.desired
+        .sources
+        .get_mut(&sid("music"))
+        .unwrap()
+        .fx
+        .as_mut()
+        .unwrap()
+        .eq_low = 6.0;
+    f.apply();
+    f.observation(|o| o.errors.iter().any(|e| e.target == "fx:music"));
+    f.until(|w| {
+        !w.route("openwave_fx_music", "openwave_chat_mix", None)
+            && !w.route("openwave_fx_music", "openwave_personal_mix", None)
+    });
+    assert!(
+        !f.world
+            .lock()
+            .unwrap()
+            .route(&intake, "openwave_chat_mix", None)
+    );
+    // Explicit bypass restores dry audio; a failed filter never does so implicitly.
+    f.desired.sources.get_mut(&sid("music")).unwrap().fx = None;
+    f.apply();
+    f.until(|w| {
+        w.route(&intake, "openwave_chat_mix", Some((0.5, false)))
+            && w.route(&intake, "openwave_personal_mix", Some((0.75, false)))
+    });
+}
+
+#[test]
 fn explicit_mix_removal_checks_persistent_definition_generation() {
     let mut f = Fixture::new();
     let mix = f.desired.mixes[&mid("chat")].clone();

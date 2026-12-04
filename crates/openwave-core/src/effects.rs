@@ -180,9 +180,6 @@ impl FxSettings {
 
 /// Compute a candidate; the controller owns persistence and publication.
 pub fn toggle_fx(source: &Source, key: &str) -> Result<FxSettings> {
-    if source.kind != SourceKind::Device {
-        return Err(OperationError::invalid("effects require a device source"));
-    }
     let mut settings = source.fx.clone().unwrap_or_default();
     settings.toggle(key)?;
     Ok(settings)
@@ -225,7 +222,11 @@ pub fn render_fx_config(source: &Source, channels: u32, owner: &str) -> Result<O
     if !settings.active() {
         return Ok(None);
     }
-    validate_raw_node(&source.node_name)?;
+    let input_node = match source.kind {
+        SourceKind::Device => source.node_name.clone(),
+        SourceKind::App => crate::routing::source_sink_name(&source.id),
+    };
+    validate_raw_node(&input_node)?;
     if source.name.contains('\0') {
         return Err(OperationError::invalid("source name must not contain NUL"));
     }
@@ -370,7 +371,7 @@ pub fn render_fx_config(source: &Source, channels: u32, owner: &str) -> Result<O
         "filter.graph":{"nodes":nodes,"links":links,"inputs":inputs,"outputs":outputs},
         "capture.props":{
             "node.name":format!("{node_name}_cap"),"media.name":format!("{node_name}_cap"),
-            "target.object":source.node_name,"node.passive":true,"node.dont-reconnect":true,
+            "target.object":input_node,"node.passive":true,"node.dont-reconnect":true,
             "application.name":"OpenWave","node.dont-fallback":true,"node.dont-move":true,
             "node.description":format!("{description} (capture)"),"audio.channels":channels,
             "audio.position":capture_position,"openwave.owner":owner

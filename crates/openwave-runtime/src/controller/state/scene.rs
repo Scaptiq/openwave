@@ -106,7 +106,7 @@ impl Controller {
                             SourcePatch {
                                 level: Some(source.level),
                                 muted: Some(source.muted),
-                                fx: (source.kind == SourceKind::Device).then(|| source.fx.clone()),
+                                fx: Some(source.fx.clone()),
                             },
                         )
                     })
@@ -227,18 +227,11 @@ impl Controller {
                     }
                     if let Some(fx) = &patch.fx {
                         let record = sources.get_mut(&source).expect("existing source");
-                        if record.kind == SourceKind::Device {
-                            record.fx = fx
-                                .as_ref()
-                                .map(effects::FxSettings::validated)
-                                .transpose()?;
-                            candidate_fx.insert(source.clone());
-                        } else {
-                            skipped.push(OperationIssue {
-                                target: format!("source {key} effects"),
-                                message: "Effects require a capture source".into(),
-                            });
-                        }
+                        record.fx = fx
+                            .as_ref()
+                            .map(effects::FxSettings::validated)
+                            .transpose()?;
+                        candidate_fx.insert(source.clone());
                     }
                     if let Some(muted) = patch.muted {
                         routing::set_source_muted(&mut sources, &source, muted)?;

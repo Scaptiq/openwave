@@ -1799,22 +1799,36 @@ impl Reconciler {
         let mut effective = HashMap::new();
         let mut wanted = HashSet::new();
         for (id, source) in &desired.sources {
-            if source.kind != SourceKind::Device
-                || !source.fx.as_ref().is_some_and(|fx| fx.active())
-            {
+            if !source.fx.as_ref().is_some_and(|fx| fx.active()) {
                 continue;
             }
             effective.insert(id.clone(), None);
-            let captures: Vec<_> = graph
-                .captures
-                .iter()
-                .filter(|c| c.node_name == source.node_name)
-                .collect();
-            if captures.len() != 1 {
-                continue;
-            }
-            let capture = captures[0];
-            let channels = match effects::capture_channels(capture.channels) {
+            let (raw, observed_channels) = if source.kind == SourceKind::App {
+                let name = routing::source_sink_name(id);
+                let Some(handle) = self.sinks.get(&name) else {
+                    continue;
+                };
+                let Some(node) = graph.owned(&name, &handle.owner).filter(|node| {
+                    handle.cookie == graph.cookie
+                        && number(node.properties.get("pulse.module.id")) == Some(handle.module)
+                        && graph.sinks.contains_key(&name)
+                }) else {
+                    continue;
+                };
+                (node.identity.clone(), Some(2))
+            } else {
+                let captures: Vec<_> = graph
+                    .captures
+                    .iter()
+                    .filter(|c| c.node_name == source.node_name)
+                    .collect();
+                if captures.len() != 1 {
+                    continue;
+                }
+                let capture = captures[0];
+                (capture.identity.clone(), capture.channels)
+            };
+            let channels = match effects::capture_channels(observed_channels) {
                 Ok(channels) => channels,
                 Err(error) => {
                     errors.push(issue(format!("fx:{id}"), error));
@@ -1829,7 +1843,7 @@ impl Reconciler {
             effect_source.group.clear();
             effect_source.extra.clear();
             let spec = EffectSpec {
-                raw: capture.identity.clone(),
+                raw,
                 channels,
                 source: effect_source,
             };
@@ -2131,7 +2145,8 @@ impl Reconciler {
                         }
                     }
                 }
-                graph.node(&name).map(|n| n.identity.clone())
+                let raw = graph.node(&name).map(|n| n.identity.clone());
+                effective.get(id).cloned().unwrap_or(raw)
             } else {
                 let mut captures = graph
                     .captures

@@ -213,7 +213,13 @@ fn fixtures(directory: &Path) -> Result {
             "ui-state.json",
             json!({"width":1280,"height":720,"maximized":false,"offered_capture_nodes":["fixture_mic_a","fixture_mic_b"],"gain_locked":false,"tray_icon_color":"white"}),
         ),
-        ("scenes.json", json!({"scenes":{}})),
+        (
+            "scenes.json",
+            json!({"scenes":{
+                "app-eq":{"name":"App EQ fixture","sources":{"music":{"fx":{"eq_mid":-6.0}}}},
+                "app-dry":{"name":"App dry fixture","sources":{"music":{"fx":null}}}
+            }}),
+        ),
     ] {
         let mut file = fs::OpenOptions::new()
             .create_new(true)

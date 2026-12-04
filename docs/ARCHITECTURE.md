@@ -101,6 +101,12 @@ A current known observation can prove that a departing capture is absent and rel
 
 ## Scenes
 
+Input effects run before mix sends for both capture and application sources. An
+app filter reads its generated stereo intake bus only after owner, server-cookie
+and module-identity checks. While an enabled filter is unavailable, sends remain
+silent instead of falling back to dry audio. Explicit effect bypass restores the
+intake-to-mix route. App inputs expose FX controls but not microphone calibration.
+
 Scenes store source trims/mutes and capture-source software effects, send levels/mutes, per-mix output choices and masters, plus supported hardware settings: `gain_raw`, `mute`, `hp_volume_db`, `low_impedance`, `low_cut`, `expander`, `voice_tune`, `voice_tune_strength`, `hardware_clipguard`, `hardware_dynamics`, `hardware_eq`, `compressor` and `monitor_mix`. They do not redefine routing topology, create missing sources/mixes or capture phantom power. Hardware EQ includes the master switch and all four documented bands; recall requires known firmware and a valid observed layout. A source patch with no `fx` field preserves current effects (including legacy scenes); `fx: null` clears them, and an object replaces the full software effect configuration. Successful recall supersedes pending effect edits only for those sources. Saving uses committed software settings and the latest serialized device-poll cache, not synchronous GTK USB reads; a just-moved physical control may not appear until its next completed poll.
 
 Hardware matching uses exact serial identity. A legacy model-only scene entry can match only an unambiguous single connected unit of that model. Missing and ambiguous targets are reported rather than applied to another unit. Source/mix IDs must still exist for their scene entries to be usable.

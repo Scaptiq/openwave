@@ -681,6 +681,42 @@ fn scene_effects_restore_saved_settings_and_clear_without_overwriting_legacy_sta
 }
 
 #[test]
+fn app_effects_save_and_recall_through_the_same_source_pipeline() {
+    use openwave_core::effects::FxSettings;
+    let sources = r#"{"music":{"kind":"app","name":"Music","match_app_names":["Player"]}}"#;
+    let mut f = Fixture::new(
+        json!({"name":"Recall","sources":{"music":{"fx":null}}}),
+        Some(("sources.json", sources)),
+    );
+    let edit = f.submit(AppCommand::SetFx {
+        source: SourceId::new("music").unwrap(),
+        settings: FxSettings {
+            eq_mid: -6.0,
+            ..Default::default()
+        },
+        timing: EditTiming::Immediate,
+    });
+    assert!(matches!(f.outcome(edit), CommandOutcome::Applied { .. }));
+    let save = f.submit(AppCommand::SaveScene {
+        name: "App effects".into(),
+    });
+    assert!(matches!(f.outcome(save), CommandOutcome::Applied { .. }));
+    assert_eq!(
+        f.read("scenes.json")["scenes"]["app-effects"]["sources"]["music"]["fx"]["eq_mid"],
+        -6.0
+    );
+    let clear = f.apply();
+    let (skipped, failed) = scene_result(f.outcome(clear));
+    assert!(skipped.is_empty() && failed.is_empty());
+    let recall = f.submit(AppCommand::ApplyScene {
+        scene: SceneId::new("app-effects").unwrap(),
+    });
+    let (skipped, failed) = scene_result(f.outcome(recall));
+    assert!(skipped.is_empty() && failed.is_empty());
+    assert_eq!(f.read("sources.json")["music"]["fx"]["eq_mid"], -6.0);
+}
+
+#[test]
 fn duplicate_serial_and_ambiguous_legacy_entries_are_skipped_without_device_admission() {
     let mut f = Fixture::new(
         json!({"name":"Recall","hardware":{

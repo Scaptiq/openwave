@@ -66,6 +66,26 @@ fn hostile_labels_remain_data_and_rename_preserves_node_identity() {
 }
 
 #[test]
+fn app_effects_target_the_generated_stereo_intake_not_a_capture_binding() {
+    let mut record = source(json!({"eq_low":3.0}));
+    record.kind = SourceKind::App;
+    record.node_name = "unrelated-microphone".into();
+    let rendered = args(&record, 2);
+    assert_eq!(
+        rendered["capture.props"]["target.object"],
+        openwave_core::routing::source_sink_name(&record.id)
+    );
+    assert_eq!(
+        rendered["capture.props"]["audio.position"],
+        json!(["FL", "FR"])
+    );
+    assert_eq!(
+        rendered["playback.props"]["audio.position"],
+        json!(["FL", "FR"])
+    );
+}
+
+#[test]
 fn invalid_settings_fail_both_direct_and_serde_decoding() {
     for bad in [
         json!({"mono":"false"}),
@@ -295,7 +315,7 @@ fn observed_channels_override_persisted_metadata_and_targets_fail_closed() {
 }
 
 #[test]
-fn effect_toggles_are_atomic_and_device_only() {
+fn effect_toggles_are_atomic_for_device_and_app_sources() {
     let mut record = source(json!({"lowcut":120}));
     let settings = toggle_fx(&record, "lowcut").unwrap();
     assert_eq!(settings.lowcut, 0);
@@ -306,5 +326,5 @@ fn effect_toggles_are_atomic_and_device_only() {
     assert!(settings.toggle("gate_thresh").is_err());
     assert_eq!(settings, before);
     record.kind = SourceKind::App;
-    assert!(toggle_fx(&record, "gate").is_err());
+    assert!(toggle_fx(&record, "gate").unwrap().gate);
 }

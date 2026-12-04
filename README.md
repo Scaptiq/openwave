@@ -31,7 +31,7 @@ for implemented behavior, remaining gaps and required hardware validation.
 - **Hotplug and capture readiness** — Adding or removing a device preserves other connected units. The daemon maintains a keepalive per Wave input; the mixer requires raw capture readiness before Wave playback.
 - **Dynamic mixing** — Add application or hardware sources, independent mixes, per-send levels and outputs, with published capture inputs for OBS and voice applications.
 - **Scenes and remote controls** — Recall matrix levels and serial-bound hardware settings, or control the running app through typed session-bus actions. Scenes never include phantom power.
-- **Capture DSP** — Low cut, gate, compression, EQ, delay and optional mono, with cancellable raw-input calibration and explicit proposal acceptance.
+- **Input DSP** — Low cut, gate, compression, EQ, delay and optional mono on capture and app inputs. Capture inputs also offer cancellable raw-input calibration and explicit proposal acceptance.
 - **System tray and setup** — Keep OpenWave in the background, configure login preferences, and manage native USB/audio integration. Health monitoring is observation-only unless daemon recovery is explicitly enabled.
 
 ## Supported devices

@@ -422,10 +422,11 @@ impl MatrixState {
             .build();
         fx_button.add_css_class("flat");
         controls.append(&fx_button);
-        let fx = if source.kind == SourceKind::Device {
+        let fx = {
             let (sid, weak) = (source.id.clone(), Rc::downgrade(self));
             let (calibration_source, calibration_state) = (source.id.clone(), Rc::downgrade(self));
             let fx = FxControls::new(
+                source.kind == SourceKind::Device,
                 move |settings| {
                     if let Some(state) = weak.upgrade() {
                         (state.submit)(AppCommand::SetFx {
@@ -445,9 +446,6 @@ impl MatrixState {
             );
             fx_button.set_popover(Some(&fx.popover));
             Some(fx)
-        } else {
-            reserve(&fx_button, false);
-            None
         };
         let edit = button(&self.icons, "document-edit-symbolic", "Edit source");
         inner.append(&edit);

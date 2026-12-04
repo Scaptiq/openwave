@@ -503,14 +503,8 @@ impl Controller {
     }
     fn require_fx_source(&self, source: &SourceId) -> Result<()> {
         self.store.sources.require_writable()?;
-        if self
-            .store
-            .sources
-            .value()
-            .get(source)
-            .is_none_or(|source| source.kind != SourceKind::Device)
-        {
-            return Err(OperationError::invalid("Effects require a capture source"));
+        if self.store.sources.value().get(source).is_none() {
+            return Err(OperationError::invalid("Unknown effects source"));
         }
         Ok(())
     }
