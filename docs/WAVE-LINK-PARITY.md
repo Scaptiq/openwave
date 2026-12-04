@@ -7,6 +7,14 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Nix source run 47421552026 at `e727518` passed all three version-snapshot
+regressions: one archive per version transition with earlier archives retained,
+failed capture preserving the previous version marker, and refusal to replace
+unsafe/corrupt markers. This predates production startup integration in
+`72784c4`, whose execution remains pending. Installed run 47420370634 is still
+actively executing its isolated GTK/audio step; it has not produced a terminal
+result or a new downloadable preview artifact yet.
+
 A controller fault-injection regression changes saved sources from inside
 worker shutdown, after restore preflight but before commit. It verifies the
 post-drain recheck rejects the restore, preserves the external change, leaves
