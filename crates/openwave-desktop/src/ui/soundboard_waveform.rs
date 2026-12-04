@@ -24,10 +24,13 @@ pub(super) fn create(
     submit: crate::Submit,
     snapshots: SnapshotReader,
     range: Rc<dyn Fn() -> (f64, f64)>,
+    set_edge: Rc<dyn Fn(bool, f64)>,
 ) -> (adw::PreferencesGroup, gtk::DrawingArea) {
     let group = adw::PreferencesGroup::builder()
         .title("Waveform")
-        .description("The highlighted range will play. Adjust Start and End below.")
+        .description(
+            "The highlighted range will play. Drag either edge, or adjust Start and End below.",
+        )
         .build();
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let drawing = gtk::DrawingArea::builder()
@@ -59,6 +62,7 @@ pub(super) fn create(
         waveform: None,
     }));
     let rendered = state.clone();
+    let drawn_range = range.clone();
     drawing.set_draw_func(move |area, context, width, height| {
         let color = area.color();
         let (r, g, b) = (
@@ -78,7 +82,7 @@ pub(super) fn create(
             return;
         }
         let duration = waveform.frames as f64 / 48000.0;
-        let (start, end) = range();
+        let (start, end) = drawn_range();
         let (start, end) = (
             (start / duration).clamp(0.0, 1.0) * width,
             (end / duration).clamp(0.0, 1.0) * width,
@@ -105,7 +109,101 @@ pub(super) fn create(
             context.line_to(x, height);
         }
         let _ = context.stroke();
+        for x in [start, end] {
+            context.rectangle(
+                (x - 4.0).clamp(0.0, (width - 8.0).max(0.0)),
+                height / 2.0 - 10.0,
+                8.0,
+                20.0,
+            );
+        }
+        let _ = context.fill();
     });
+    let drag = gtk::GestureDrag::new();
+    drag.set_button(1);
+    let selected = Rc::new(Cell::new(None::<(bool, f64)>));
+    drag.connect_drag_begin({
+        let (drawing, state, selected, range) = (
+            drawing.downgrade(),
+            state.clone(),
+            selected.clone(),
+            range.clone(),
+        );
+        move |gesture, x, _| {
+            selected.set(None);
+            let Some(drawing) = drawing.upgrade() else {
+                return;
+            };
+            let state = state.borrow();
+            let Some(waveform) = &state.waveform else {
+                return;
+            };
+            let width = f64::from(drawing.width());
+            let duration = waveform.frames as f64 / 48000.0;
+            let (start, end) = range();
+            if width <= 0.0
+                || duration <= 0.0
+                || !x.is_finite()
+                || !start.is_finite()
+                || !end.is_finite()
+                || start < 0.0
+                || end > duration
+                || (start * 48000.0).round() >= (end * 48000.0).round()
+            {
+                gesture.set_state(gtk::EventSequenceState::Denied);
+                return;
+            }
+            let left = (x - start / duration * width).abs();
+            let right = (x - end / duration * width).abs();
+            if left.min(right) <= 12.0 {
+                let is_start = left <= right;
+                selected.set(Some((is_start, if is_start { start } else { end })));
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+            } else {
+                gesture.set_state(gtk::EventSequenceState::Denied);
+            }
+        }
+    });
+    drag.connect_drag_update({
+        let (drawing, state, selected) = (drawing.downgrade(), state.clone(), selected.clone());
+        move |_, dx, _| {
+            let (Some(drawing), Some((is_start, original))) = (drawing.upgrade(), selected.get())
+            else {
+                return;
+            };
+            let state = state.borrow();
+            let Some(waveform) = &state.waveform else {
+                return;
+            };
+            let width = f64::from(drawing.width());
+            if width <= 0.0 {
+                return;
+            }
+            let (start, end) = range();
+            let (start_frame, end_frame) = ((start * 48000.0).round(), (end * 48000.0).round());
+            if !dx.is_finite()
+                || !start_frame.is_finite()
+                || !end_frame.is_finite()
+                || start_frame < 0.0
+                || start_frame >= end_frame
+                || end_frame > waveform.frames as f64
+            {
+                return;
+            }
+            let position = original * 48000.0 + dx / width * waveform.frames as f64;
+            let frame = if is_start {
+                position.round().clamp(0.0, end_frame - 1.0)
+            } else {
+                position
+                    .round()
+                    .clamp(start_frame + 1.0, waveform.frames as f64)
+            };
+            set_edge(is_start, frame / 48000.0);
+            drawing.queue_draw();
+        }
+    });
+    drag.connect_drag_end(move |_, _, _| selected.set(None));
+    drawing.add_controller(drag);
     let active = Rc::new(Cell::new(true));
     let cancel: Rc<dyn Fn()> = Rc::new({
         let (state, active, submit) = (state.clone(), active.clone(), submit.clone());

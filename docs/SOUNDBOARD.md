@@ -522,8 +522,8 @@ numeric editing remains available; retries use fresh request identities, stale
 results are ignored, and dialog closure cancels only its own latest request.
 Closing a preview no longer clears unrelated Soundboard command failures (for
 example, a rejected save). The view uses the native foreground color and scales
-overshoots to fit; it does not claim calibrated dB metering. Direct dragging,
-zoom and audition controls are not yet implemented.
+overshoots to fit; it does not claim calibrated dB metering. Zoom and audition
+controls are not yet implemented.
 
 The new GTK case exercises wrong-request rejection, failure/retry, successful
 drawing and cancellation without saving/playing, and captures the actual editor
@@ -531,3 +531,12 @@ with the waveform. Compilation, installed execution and visual inspection of
 this UI change are pending. Backend revision `d21dd0a` passed Nix source run
 `47448052442`, including real-decoder waveform generation, identity rechecks,
 controller request handling and cancellation-before-cache-removal tests.
+
+Waveform edges now have visible handles and a 12-pixel hit region. Dragging edits
+only the local Start or End field, clamps to the source, and preserves at least
+one frame. Edited fields use five decimal places so saving a one-frame selection
+at 48 kHz cannot round it to zero. Numeric controls remain the keyboard alternative.
+The GTK regression additionally exercises gesture signals, interior-hit rejection,
+crossing both boundaries, and precision after SpinButton update; physical pointer
+delivery and installed execution of this addition remain pending. Preview revision
+`2d25af6` passed Nix source build `47448776246`; its installed test is still running.

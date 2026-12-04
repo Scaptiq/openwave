@@ -315,12 +315,24 @@ pub(super) fn edit(
                 .upgrade()
                 .map_or((0.0, 0.0), |form| (form.start.value(), form.end.value()))
         });
+        let weak_form = Rc::downgrade(&form);
+        let set_edge = Rc::new(move |is_start: bool, value: f64| {
+            if let Some(form) = weak_form.upgrade() {
+                let number = if is_start { &form.start } else { &form.end };
+                // Five decimal places survive SpinButton::update at 48 kHz,
+                // including a selection only one frame long.
+                number.widget.set_digits(5);
+                number.changed.set(true);
+                number.widget.set_value(value);
+            }
+        });
         let (preview, drawing) = super::soundboard_waveform::create(
             &dialog,
             &form.original,
             submit.clone(),
             snapshots,
             range,
+            set_edge,
         );
         body.insert_child_after(&preview, Some(&details));
         for number in [&form.start, &form.end] {
@@ -533,6 +545,57 @@ mod tests {
                     .success()
             );
         }
+        // Exercise the gesture callbacks on the mapped editor. This is a
+        // signal-level regression, not a physical pointer test.
+        let drawing = descendants::<gtk::DrawingArea>(&dialog)
+            .into_iter()
+            .find(|widget| widget.widget_name() == "soundboard-waveform")
+            .unwrap();
+        let controllers = drawing.observe_controllers();
+        let drag = (0..controllers.n_items())
+            .filter_map(|index| controllers.item(index)?.downcast::<gtk::GestureDrag>().ok())
+            .next()
+            .unwrap();
+        let spin = |name| {
+            descendants::<gtk::SpinButton>(&dialog)
+                .into_iter()
+                .find(|widget| widget.widget_name() == name)
+                .unwrap()
+        };
+        let start = spin("soundboard-edit-start");
+        let end = spin("soundboard-edit-end");
+        let width = f64::from(drawing.width());
+        assert!(width > 0.0);
+        let gesture = |x: f64, dx: f64| {
+            drag.emit_by_name::<()>("drag-begin", &[&x, &60.0f64]);
+            drag.emit_by_name::<()>("drag-update", &[&dx, &0.0f64]);
+            drag.emit_by_name::<()>("drag-end", &[&dx, &0.0f64]);
+        };
+        gesture(width * 0.5, width);
+        assert_eq!(start.value(), 0.25, "dragging away from edges does nothing");
+        gesture(width * 0.125, width * 0.125);
+        assert_eq!(start.value(), 0.5);
+        assert_eq!(end.value(), 1.5);
+        gesture(width * 0.25, width * 2.0);
+        start.update();
+        assert_eq!((start.value() * 48000.0).round() as usize, 71999);
+        gesture(start.value() / 2.0 * width, -width * 2.0);
+        assert_eq!(start.value(), 0.0);
+        gesture(width * 0.75, -width * 2.0);
+        end.update();
+        assert_eq!((end.value() * 48000.0).round() as usize, 1);
+        assert!(
+            descendants::<gtk::Button>(&dialog)
+                .into_iter()
+                .find(|button| button.widget_name() == "soundboard-save-edit")
+                .unwrap()
+                .is_sensitive(),
+            "one frame remains saveable"
+        );
+        assert!(
+            commands.borrow().is_empty(),
+            "dragging only edits the local form"
+        );
         descendants::<gtk::Button>(&dialog)
             .into_iter()
             .find(|button| button.label().as_deref() == Some("Cancel"))
