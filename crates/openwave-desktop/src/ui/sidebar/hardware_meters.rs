@@ -190,7 +190,7 @@ mod tests {
         assert_eq!(meters.values[0].label(), "Unavailable");
         assert_eq!(meters.values[6].label(), "Unavailable");
         assert_eq!(meters.dynamics[0].subtitle().as_deref().unwrap_or(""), "");
-        assert!(meters.row.subtitle().unwrap().contains("unavailable"));
+        assert!(meters.row.subtitle().contains("unavailable"));
         meters.render(false, Some(&state));
         assert!(!meters.row.is_visible());
         assert!(meters.row.tooltip_text().is_none());
@@ -199,7 +199,7 @@ mod tests {
         state.hardware_meters = Some(Observation::Known(hardware_meters::decode(&bytes).unwrap()));
         meters.render(true, Some(&state));
         assert_eq!(meters.values[0].label(), "L -12.00 dBFS\nR -12.25 dBFS");
-        assert_eq!(meters.row.subtitle().as_deref().unwrap_or(""), "");
+        assert_eq!(meters.row.subtitle(), "");
         assert!(meters.row.tooltip_text().is_none());
         window.close();
     }
