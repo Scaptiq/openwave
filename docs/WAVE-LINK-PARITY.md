@@ -7,6 +7,17 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Run 47394237804 at `49d1eec` failed during explicit VST3 bypass after its
+19 GTK cases passed. The retained PCM has the previous 0.0005 peak, then
+silence, with dry 0.002 audio first appearing at 3.4667 seconds; adding the
+required 100 ms settling interval exceeds the existing three-second deadline.
+The profiler's only nonzero ERR counter was 1 on `openwave_capture_record`,
+not evidence assigning this interruption to that node. The routing code now
+preserves live mix-send processes while a terminated plugin disappears from
+the graph snapshot, matching the existing built-in-DSP bypass behavior.
+A two-mix regression checks unchanged send identities and gains. Linux/PCM
+acceptance of this fix is pending; no timing or signal tolerance was relaxed.
+
 MK.2 status polling and sidebar rendering passed the full installed workflow
 [47388548376](https://github.com/Scaptiq/openwave/actions/runs/47388548376)
 at `22345d7`: 18 GTK cases and 21 strict PCM reports, each checking 96,000

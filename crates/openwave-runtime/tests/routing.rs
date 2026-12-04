@@ -2737,3 +2737,51 @@ fn retuned_revision_is_verified_by_a_later_full_pass() {
     let observed = f.observation(|o| o.revision == revision);
     assert!(observed.errors.is_empty());
 }
+
+#[test]
+fn explicit_plugin_bypass_preserves_live_send_identity_and_gain_for_all_mixes() {
+    let mut f = Fixture::new();
+    f.app("music", "Player");
+    f.desired.sources.get_mut(&sid("music")).unwrap().plugins = serde_json::from_value(json!([{
+        "id":"gain", "module":"/fixture.vst3", "class_id":"4F50454E574156454741494E00000001"
+    }]))
+    .unwrap();
+    f.cell("music", "chat", 0.5);
+    f.cell("music", "personal", 0.75);
+    f.apply();
+    let plugin = "openwave_fx_music_vst3";
+    f.until(|w| {
+        w.route(plugin, "openwave_chat_mix", Some((0.5, false)))
+            && w.route(plugin, "openwave_personal_mix", Some((0.75, false)))
+    });
+    let names = [
+        "openwave_loop_5_music_chat",
+        "openwave_loop_5_music_personal",
+    ];
+    let before: Vec<_> = {
+        let w = f.world.lock().unwrap();
+        names.iter().map(|name| w.node_id(name).unwrap()).collect()
+    };
+    f.desired.sources.get_mut(&sid("music")).unwrap().plugins[0].bypassed = true;
+    f.apply();
+    f.until(|w| {
+        w.route(
+            "openwave_src_music",
+            "openwave_chat_mix",
+            Some((0.5, false)),
+        ) && w.route(
+            "openwave_src_music",
+            "openwave_personal_mix",
+            Some((0.75, false)),
+        )
+    });
+    let w = f.world.lock().unwrap();
+    assert!(w.node_id(plugin).is_none());
+    for (name, id) in names.into_iter().zip(before) {
+        assert_eq!(
+            w.node_id(name),
+            Some(id),
+            "bypass must not restart a live mix send"
+        );
+    }
+}

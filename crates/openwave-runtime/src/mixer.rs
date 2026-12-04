@@ -1787,19 +1787,20 @@ impl Reconciler {
                 // and its gain/mute instead of restarting a loopback process.
                 route.spec = spec.clone();
             } else if let RouteKey::Cell(source, _) = &key
-                && !self.effects.contains_key(source)
-                && self
-                    .desired
-                    .sources
-                    .get(source)
-                    .is_some_and(|source| !source.fx.as_ref().is_some_and(|fx| fx.active()))
-                && graph
-                    .identity(&route.spec.source)
-                    .is_some_and(|node| node.name == effects::fx_node_name(source))
+                && self.desired.sources.get(source).is_some_and(|desired| {
+                    graph.identity(&route.spec.source).is_some_and(|node| {
+                        (!self.effects.contains_key(source)
+                            && !desired.fx.as_ref().is_some_and(|fx| fx.active())
+                            && node.name == effects::fx_node_name(source))
+                            || (!self.plugins.contains_key(source)
+                                && desired.plugins.iter().all(|entry| entry.bypassed)
+                                && node.name == plugins::node_name(source))
+                    })
+                })
             {
-                // Bypass just terminated the owned filter, but this snapshot
-                // predates termination. Wait for disappearance before linking
-                // dry audio, so the two sources are never summed in this send.
+                // Bypass terminated the owned processor, but this snapshot
+                // predates termination. Keep the send and wait for disappearance
+                // before linking dry audio; never sum the old and new sources.
                 return Ok(false);
             }
         }

@@ -14,7 +14,7 @@ pub(super) struct RunningChain {
     owner: String,
     started: Instant,
 }
-fn node_name(id: &SourceId) -> String {
+pub(super) fn node_name(id: &SourceId) -> String {
     format!("{}_vst3", effects::fx_node_name(id))
 }
 impl Reconciler {
