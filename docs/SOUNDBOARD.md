@@ -256,4 +256,8 @@ are rejected. Placement resolves the destination in the current order. Removing
 a category retains its sounds, media references and playback settings as
 uncategorized. A registered controller test covers interleaved gain changes,
 stale edits, invalid names/destinations, ordering and persisted retained sounds.
-Linux verification and category-management UI remain pending.
+Linux verification remains pending. The Soundboard now offers a New category
+dialog with name validation, and the sound editor offers category assignment
+including Uncategorized. Edits remain staged until confirmation. GTK regressions
+cover creation without premature commands and assigning a category while editing
+trim/gain. Category rename, removal and ordering controls still need UI integration.

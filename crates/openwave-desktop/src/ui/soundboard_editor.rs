@@ -3,7 +3,7 @@ use crate::Submit;
 use adw::prelude::*;
 use openwave_core::{
     model::{OperationError, Result},
-    soundboard::library::Sound,
+    soundboard::library::{Category, Sound},
 };
 use openwave_runtime::controller::AppCommand;
 use std::{cell::Cell, rc::Rc};
@@ -12,6 +12,48 @@ struct Number {
     widget: gtk::SpinButton,
     changed: Rc<Cell<bool>>,
     original: f64,
+}
+
+pub(super) fn create_category(parent: &impl IsA<gtk::Widget>, submit: Submit) -> adw::Dialog {
+    let (dialog, navigation) = navigation_dialog("New category", 420, 240);
+    let (page, header, body) = page("New category");
+    cancel(&header, &dialog);
+    let create = action(&header, "Create");
+    create.set_widget_name("soundboard-create-category");
+    create.set_sensitive(false);
+    let group = adw::PreferencesGroup::new();
+    let name = adw::EntryRow::builder().title("Name").build();
+    name.set_widget_name("soundboard-category-name");
+    group.add(&name);
+    body.append(&group);
+    let feedback = gtk::Label::builder().wrap(true).xalign(0.0).build();
+    feedback.set_visible(false);
+    body.append(&feedback);
+    let weak_create = create.downgrade();
+    name.connect_changed(move |entry| {
+        let text = entry.text();
+        let text = text.trim();
+        let valid = !text.is_empty() && text.len() <= 256 && !text.contains('\0');
+        if let Some(create) = weak_create.upgrade() {
+            create.set_sensitive(valid);
+        }
+        feedback.set_text("Shorten the category name.");
+        feedback.set_visible(text.len() > 256);
+    });
+    let weak = dialog.downgrade();
+    create.connect_clicked(move |_| {
+        let name = name.text().trim().to_owned();
+        if name.is_empty() || name.len() > 256 || name.contains('\0') {
+            return;
+        }
+        submit(AppCommand::CreateSoundCategory { name });
+        if let Some(dialog) = weak.upgrade() {
+            dialog.close();
+        }
+    });
+    navigation.push(&page);
+    dialog.present(Some(parent));
+    dialog
 }
 impl Number {
     fn value(&self) -> f64 {
@@ -25,6 +67,8 @@ impl Number {
 struct Form {
     original: Sound,
     name: adw::EntryRow,
+    category: adw::ComboRow,
+    category_ids: Vec<Option<String>>,
     start: Number,
     end: Number,
     fade_in: Number,
@@ -35,6 +79,11 @@ impl Form {
     fn read(&self) -> Result<Sound> {
         let mut sound = self.original.clone();
         sound.name = self.name.text().trim().to_owned();
+        sound.category = self
+            .category_ids
+            .get(self.category.selected() as usize)
+            .ok_or_else(|| OperationError::invalid("Choose a category"))?
+            .clone();
         if sound.name.is_empty() || sound.name.len() > 256 || sound.name.contains('\0') {
             return Err(OperationError::invalid(
                 "Enter a name. If the name is long, shorten it.",
@@ -88,7 +137,12 @@ fn number(
         original: value,
     }
 }
-pub(super) fn edit(parent: &impl IsA<gtk::Widget>, sound: Sound, submit: Submit) -> adw::Dialog {
+pub(super) fn edit(
+    parent: &impl IsA<gtk::Widget>,
+    sound: Sound,
+    categories: &[Category],
+    submit: Submit,
+) -> adw::Dialog {
     let (dialog, navigation) = navigation_dialog("Edit sound", 480, 620);
     let (page, header, body) = page("Edit sound");
     cancel(&header, &dialog);
@@ -101,6 +155,32 @@ pub(super) fn edit(parent: &impl IsA<gtk::Widget>, sound: Sound, submit: Submit)
         .build();
     name.set_widget_name("soundboard-edit-name");
     details.add(&name);
+    let mut category_ids = vec![None];
+    let mut labels = vec!["Uncategorized".to_owned()];
+    for category in categories {
+        category_ids.push(Some(category.id.clone()));
+        labels.push(category.name.clone());
+    }
+    // Preserve a stale assignment rather than silently clearing it. The
+    // controller validates it against the current library when Save is used.
+    if !category_ids.contains(&sound.category) {
+        category_ids.push(sound.category.clone());
+        labels.push("Unavailable category".into());
+    }
+    let category = adw::ComboRow::builder()
+        .title("Category")
+        .model(&gtk::StringList::new(
+            &labels.iter().map(String::as_str).collect::<Vec<_>>(),
+        ))
+        .selected(
+            category_ids
+                .iter()
+                .position(|id| id == &sound.category)
+                .unwrap() as u32,
+        )
+        .build();
+    category.set_widget_name("soundboard-edit-category");
+    details.add(&category);
     body.append(&details);
     let level = adw::PreferencesGroup::builder().title("Volume").build();
     let gain = number(
@@ -170,6 +250,8 @@ pub(super) fn edit(parent: &impl IsA<gtk::Widget>, sound: Sound, submit: Submit)
     let form = Rc::new(Form {
         original: sound,
         name,
+        category,
+        category_ids,
         start,
         end,
         fade_in,
@@ -269,6 +351,42 @@ mod tests {
     }
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]
+    fn category_creation_validates_name_and_submits_only_on_confirmation() {
+        adw::init().unwrap();
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let collected = commands.clone();
+        let parent = adw::Window::new();
+        parent.present();
+        let dialog = create_category(
+            &parent,
+            Rc::new(move |command| collected.borrow_mut().push(command)),
+        );
+        mapped(&dialog);
+        let create = descendants::<gtk::Button>(&dialog)
+            .into_iter()
+            .find(|button| button.widget_name() == "soundboard-create-category")
+            .unwrap();
+        let name = descendants::<adw::EntryRow>(&dialog)
+            .into_iter()
+            .find(|entry| entry.widget_name() == "soundboard-category-name")
+            .unwrap();
+        assert!(!create.is_sensitive());
+        name.set_text("  ");
+        assert!(!create.is_sensitive());
+        name.set_text(&"ä".repeat(129));
+        assert!(!create.is_sensitive());
+        name.set_text(" Effects ");
+        assert!(create.is_sensitive());
+        assert!(commands.borrow().is_empty());
+        create.emit_clicked();
+        assert!(
+            matches!(commands.borrow_mut().remove(0), AppCommand::CreateSoundCategory { name } if name == "Effects")
+        );
+        parent.close();
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
     fn editor_preserves_unedited_precision_and_checks_trim_before_saving() {
         adw::init().unwrap();
         let sound = Sound {
@@ -296,7 +414,11 @@ mod tests {
             .default_height(720)
             .build();
         window.present();
-        let dialog = edit(&window, sound.clone(), submit.clone());
+        let categories = vec![Category {
+            id: "effects".into(),
+            name: "Effects".into(),
+        }];
+        let dialog = edit(&window, sound.clone(), &categories, submit.clone());
         mapped(&dialog);
         let button = |dialog: &adw::Dialog| {
             descendants::<gtk::Button>(dialog)
@@ -318,8 +440,13 @@ mod tests {
             unchanged, sound,
             "formatting must not quantize untouched metadata"
         );
-        let dialog = edit(&window, sound.clone(), submit);
+        let dialog = edit(&window, sound.clone(), &categories, submit);
         mapped(&dialog);
+        descendants::<adw::ComboRow>(&dialog)
+            .into_iter()
+            .find(|row| row.widget_name() == "soundboard-edit-category")
+            .unwrap()
+            .set_selected(1);
         let spin = |name: &str| {
             descendants::<gtk::SpinButton>(&dialog)
                 .into_iter()
@@ -361,6 +488,7 @@ mod tests {
         let AppCommand::EditSound { sound: changed, .. } = commands.borrow_mut().remove(0) else {
             panic!("expected sound edit");
         };
+        assert_eq!(changed.category.as_deref(), Some("effects"));
         assert_eq!(
             (
                 changed.playback.start,

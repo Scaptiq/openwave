@@ -457,6 +457,16 @@ impl SoundboardWindow {
         });
         output_row.append(&output);
         self.body.append(&output_row);
+        let new_category = gtk::Button::with_label("New category");
+        new_category.set_halign(gtk::Align::Start);
+        new_category.set_widget_name("soundboard-new-category");
+        let (submit, parent) = (self.submit.clone(), self.window.downgrade());
+        new_category.connect_clicked(move |_| {
+            if let Some(parent) = parent.upgrade() {
+                super::soundboard_editor::create_category(&parent, submit.clone());
+            }
+        });
+        self.body.append(&new_category);
         if let Some(import) = snapshot.soundboard_import {
             let cancel = gtk::Button::with_label("Cancel import");
             let submit = self.submit.clone();
@@ -521,9 +531,15 @@ impl SoundboardWindow {
             edit.set_widget_name(&format!("soundboard-edit-{}", sound.id));
             let (submit, edit_sound, parent) =
                 (self.submit.clone(), sound.clone(), self.window.downgrade());
+            let categories = library.categories.clone();
             edit.connect_clicked(move |_| {
                 if let Some(parent) = parent.upgrade() {
-                    super::soundboard_editor::edit(&parent, edit_sound.clone(), submit.clone());
+                    super::soundboard_editor::edit(
+                        &parent,
+                        edit_sound.clone(),
+                        &categories,
+                        submit.clone(),
+                    );
                 }
             });
             row.add_suffix(&edit);
