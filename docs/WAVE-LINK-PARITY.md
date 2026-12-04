@@ -7,6 +7,21 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+The core now computes a one-time MK.2 gain candidate. OpenWave's documented
+policy targets -12 dBFS loud speech, caps the highest observed transient at
+-6 dBFS and projected median noise at -25 dBFS, rounds gain downward to integer
+dB, and respects 0..80 dB. It refuses clipped/invalid/noisy measurements and
+signals when the hardware range prevents reaching the target. Eleven local
+calibration tests pass, including transient reserve and hardware limits. This
+candidate is not yet presented or applied by the controller/UI; existing
+calibration acceptance still changes host effects only.
+
+[Elgato's Auto Gain explanation](https://www.elgato.com/ww/en/explorer/products/wave/automatic-gain-vs-manual-gain/)
+(updated 2026-10-30, checked 2026-12-04) describes a one-time voice-sample setup
+that then keeps gain fixed and mentions -12..-6 dBFS as a common speech peak
+range. It does not disclose its calculation; OpenWave's policy is an independent
+implementation, not a claim of identical vendor coefficients or acoustic results.
+
 Run 47402052075 at `596c78f` failed the trim-routing regression: its baseline
 counted 5 level operations while the later assertion saw 9. The retune fixture
 previously returned as soon as route state matched, before the initializing

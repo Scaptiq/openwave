@@ -45,6 +45,61 @@ pub struct MeasuredLevels {
     pub loud_voice_db: f64,
 }
 
+/// One-time MK.2 gain candidate. This is OpenWave policy, not Elgato's algorithm.
+/// No setting changes until a caller explicitly accepts and verifies the candidate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GainProposal {
+    pub current_db: u16,
+    pub proposed_db: u16,
+    pub measured_peak_dbfs: f64,
+    pub predicted_peak_dbfs: f64,
+    pub predicted_loud_voice_dbfs: f64,
+    pub hardware_limited: bool,
+}
+
+pub fn propose_mk2_gain(
+    floor_peaks_db: &[f64],
+    speech_peaks_db: &[f64],
+    current_db: u16,
+) -> Result<GainProposal> {
+    if current_db > 80 {
+        return Err(OperationError::invalid(
+            "MK.2 microphone gain must be 0..80 dB",
+        ));
+    }
+    let analysis = analyze(floor_peaks_db, speech_peaks_db)?;
+    let peak = speech_peaks_db
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    let mut floor_ordered = floor_peaks_db.to_vec();
+    floor_ordered.sort_unstable_by(f64::total_cmp);
+    let floor = percentile(&floor_ordered, 50);
+    // Aim for -12 dBFS loud speech, but retain at least 6 dB for the loudest
+    // observed transient and do not boost the measured noise above -25 dBFS.
+    // Floor integer gain so quantization cannot consume the requested reserve.
+    let change = (-12.0 - analysis.measured.loud_voice_db)
+        .min(-6.0 - peak)
+        .min(-25.0 - floor);
+    let desired = (f64::from(current_db) + change).floor();
+    let proposed_db = desired.clamp(0.0, 80.0) as u16;
+    let actual_change = f64::from(proposed_db) - f64::from(current_db);
+    let predicted_peak_dbfs = peak + actual_change;
+    if predicted_peak_dbfs > -6.0 {
+        return Err(OperationError::invalid(
+            "The microphone is too loud even at minimum gain; move farther away and repeat calibration",
+        ));
+    }
+    Ok(GainProposal {
+        current_db,
+        proposed_db,
+        measured_peak_dbfs: peak,
+        predicted_peak_dbfs,
+        predicted_loud_voice_dbfs: analysis.measured.loud_voice_db + actual_change,
+        hardware_limited: !(0.0..=80.0).contains(&desired),
+    })
+}
+
 /// Only the proposed controls, so accepting calibration preserves other effects.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DynamicsProposal {

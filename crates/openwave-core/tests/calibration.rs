@@ -193,3 +193,47 @@ fn accepting_candidate_preserves_controls_not_proposed() {
     assert!(candidate.gate && candidate.comp);
     assert_eq!(candidate.eq_high, 2.0);
 }
+
+#[test]
+fn mk2_gain_candidate_targets_speech_without_sacrificing_transient_headroom() {
+    use openwave_core::calibration::propose_mk2_gain;
+    let floor = vec![-60.0; 60];
+    let ordinary = propose_mk2_gain(&floor, &vec![-30.0; 60], 30).unwrap();
+    assert_eq!(ordinary.proposed_db, 48);
+    assert_eq!(ordinary.predicted_loud_voice_dbfs, -12.0);
+    assert!(!ordinary.hardware_limited);
+    let mut speech = vec![-30.0; 60];
+    speech[0] = -8.2;
+    let transient = propose_mk2_gain(&floor, &speech, 30).unwrap();
+    assert_eq!(transient.proposed_db, 32);
+    assert!(transient.predicted_peak_dbfs <= -6.0);
+    assert_eq!(speech[0], -8.2, "proposal must not alter measurements");
+    for gain in 0..=80 {
+        let proposal = propose_mk2_gain(&floor, &speech, gain).unwrap();
+        assert!(proposal.proposed_db <= 80);
+        assert!(proposal.predicted_peak_dbfs <= -6.0);
+    }
+}
+
+#[test]
+fn mk2_gain_candidate_reports_limits_and_refuses_unrecoverable_measurements() {
+    use openwave_core::calibration::propose_mk2_gain;
+    let floor = vec![-60.0; 60];
+    let upper = propose_mk2_gain(&floor, &vec![-30.0; 60], 75).unwrap();
+    assert_eq!(upper.proposed_db, 80);
+    assert!(upper.hardware_limited);
+    assert_eq!(upper.predicted_loud_voice_dbfs, -25.0);
+    let loud = propose_mk2_gain(&floor, &vec![-3.0; 60], 30).unwrap();
+    assert_eq!(loud.proposed_db, 21);
+    assert!(propose_mk2_gain(&floor, &vec![-3.0; 60], 0).is_err());
+    assert!(propose_mk2_gain(&floor, &vec![-30.0; 60], 81).is_err());
+    for invalid in [
+        vec![0.0; 60],
+        vec![f64::NAN; 60],
+        vec![-30.0; 2],
+        vec![-140.0; 60],
+    ] {
+        assert!(propose_mk2_gain(&floor, &invalid, 30).is_err());
+    }
+    assert!(propose_mk2_gain(&vec![-20.0; 60], &vec![-3.0; 60], 30).is_err());
+}
