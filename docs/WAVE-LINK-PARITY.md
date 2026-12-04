@@ -25,9 +25,12 @@ between input editors using an application-session clipboard. Copies preserve
 the name, bypass state, parameters and stored plugin state, receive fresh
 instance IDs, and remain drafts until Apply. The new GTK regression covers an
 already-open destination, copy snapshot independence, no live changes before
-Apply, and the 32-plugin limit. Linux execution and the updated editor's visual
-acceptance are pending; live capture of opaque plugin state remains a separate
-gap.
+Apply, and the 32-plugin limit. This passed in
+[run 47383338900](https://github.com/Scaptiq/openwave/actions/runs/47383338900)
+at `415e7c1`, with 17 GTK cases and 21 strict PCM reports. The updated editor
+screenshot was inspected: both row copy buttons, the paste action, name fields
+and existing controls are visible without overlap. Live capture of opaque
+plugin state remains a separate gap; copying preserves the configured state.
 
 [Run 47379812553](https://github.com/Scaptiq/openwave/actions/runs/47379812553)
 at `b1e118e` also completed successfully: 16 GTK cases and 21 PCM reports,
