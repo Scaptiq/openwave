@@ -159,6 +159,20 @@ int main(void) {
     assert(!worker.pending_outputs[0]);
 
     worker = setup();
+    ports[2].available = 0;
+    process(&worker, &position);
+    assert(worker.pending_outputs[1] == &ports[3].buffer);
+    // Fail on the first input before visiting the retained second output.
+    // The failure path still has to return that output without stale audio.
+    ports[0].acquired = ports[0].returned = 0;
+    ports[0].data.maxsize = sizeof(float);
+    process(&worker, &position);
+    assert(quits == 1 && worker.status == 3 && calls == 0);
+    assert(ports[3].returned == 1 && ports[3].chunk.size == 0);
+    assert(!worker.pending_outputs[1]);
+    check_returns();
+
+    worker = setup();
     ports[2].data.maxsize = sizeof(float);
     process(&worker, &position);
     assert(calls == 0 && quits == 1 && worker.status == 3);

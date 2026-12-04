@@ -80,7 +80,11 @@ static void process(void *opaque, struct spa_io_position *position) {
     const float *input[2] = {NULL, NULL};
     float *output[2] = {NULL, NULL};
     struct pw_buffer *in_buffers[2] = {NULL, NULL};
-    struct pw_buffer *out_buffers[2] = {NULL, NULL};
+    /* Include every retained channel in cleanup even if validation fails before
+     * the loop reaches that channel. */
+    struct pw_buffer *out_buffers[2] = {
+        worker->pending_outputs[0], worker->pending_outputs[1]
+    };
     /* get_dsp_buffer() immediately requeues its buffer. That helper is suitable
      * for synchronous RT callbacks, but our main-loop callback runs alongside
      * PipeWire's data loop. Retain ownership until every read/write is done. */
