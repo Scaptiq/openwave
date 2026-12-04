@@ -254,16 +254,24 @@ impl VendorDevice {
             ));
         }
         let length = if self.unit.profile == ProfileId::WaveXlrMk2
-            && selector == openwave_core::hardware_status::BLOCK
-        {
+            && matches!(
+                selector,
+                openwave_core::hardware_status::BLOCK | openwave_core::hardware_meters::BLOCK
+            ) {
             let firmware = self.read_info()?.firmware;
             if !openwave_core::hardware_status::supported(self.unit.profile, &firmware) {
                 return Err(OperationError::new(
                     ErrorCode::Unsupported,
-                    "Status requires verified MK.2 firmware 1.0.15 or newer in the 1.x family",
+                    "Telemetry requires verified MK.2 firmware 1.0.15 or newer in the 1.x family",
                 ));
             }
-            bytes.len().min(openwave_core::hardware_status::LENGTH)
+            bytes
+                .len()
+                .min(if selector == openwave_core::hardware_status::BLOCK {
+                    openwave_core::hardware_status::LENGTH
+                } else {
+                    openwave_core::hardware_meters::LENGTH
+                })
         } else if matches!(
             self.unit.profile,
             ProfileId::WaveXlrMk2 | ProfileId::XlrDockMk2

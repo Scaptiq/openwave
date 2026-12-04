@@ -100,6 +100,89 @@ fn mk2_status_is_read_only_firmware_gated_and_omits_serials() {
         }
     }
 }
+#[test]
+fn mk2_meters_is_read_only_firmware_gated_and_omits_serials() {
+    struct MetersDevice {
+        profile: ProfileId,
+        version: [u8; 3],
+        calls: Vec<u16>,
+        short: Option<u16>,
+    }
+    impl ProbeDevice for MetersDevice {
+        fn profile(&self) -> ProfileId {
+            self.profile
+        }
+        fn read_raw(&mut self, selector: u16, bytes: &mut [u8]) -> Result<usize> {
+            self.calls.push(selector);
+            bytes.fill(0);
+            match selector {
+                0 => {
+                    assert_eq!(bytes.len(), 117);
+                    bytes[5..8].copy_from_slice(&self.version);
+                    bytes[35..41].copy_from_slice(b"SECRET");
+                }
+                2 => {
+                    assert_eq!(bytes.len(), 21);
+                    bytes.fill(240);
+                    bytes[0] = 48;
+                    bytes[1] = 49;
+                    bytes[8] = 96;
+                    bytes[11] = 3;
+                }
+                _ => panic!("unexpected block"),
+            }
+            Ok(bytes.len() - usize::from(self.short == Some(selector)))
+        }
+        fn write_config(&mut self, _: &[u8]) -> Result<()> {
+            panic!("meters must never write")
+        }
+    }
+    assert!(Args::try_parse_from(["probe", "meters"]).is_ok());
+    for (profile, version, short, expected_calls, success) in [
+        (ProfileId::WaveXlrMk2, [1, 0, 15], None, vec![0, 2], true),
+        (ProfileId::WaveXlrMk2, [1, 0, 14], None, vec![0], false),
+        (ProfileId::WaveXlrMk2, [2, 0, 0], None, vec![0], false),
+        (ProfileId::XlrDockMk2, [1, 0, 15], None, vec![], false),
+        (ProfileId::WaveXlrMk2, [1, 0, 15], Some(0), vec![0], false),
+        (
+            ProfileId::WaveXlrMk2,
+            [1, 0, 15],
+            Some(2),
+            vec![0, 2],
+            false,
+        ),
+    ] {
+        let mut device = MetersDevice {
+            profile,
+            version,
+            short,
+            calls: vec![],
+        };
+        let mut output = Vec::new();
+        let result = execute(
+            &mut device,
+            &ProbeCommand::Meters,
+            &mut Cursor::new(""),
+            &mut output,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(result.is_ok(), success);
+        assert_eq!(device.calls, expected_calls);
+        let output = String::from_utf8(output).unwrap();
+        assert!(!output.contains("SECRET"));
+        if success {
+            assert!(output.contains("Input: L -12.00 dBFS, R -12.25 dBFS"));
+            assert!(output.contains("Headphones: L floor, R floor"));
+            assert!(output.contains("Expander: reduction 24.00 dB, detector floor, output floor"));
+            assert!(output.contains("Compressor: reduction 0.75 dB"));
+        } else {
+            assert!(
+                output.is_empty(),
+                "failed reads must not report false state"
+            );
+        }
+    }
+}
 impl Device {
     fn new() -> Self {
         Self {

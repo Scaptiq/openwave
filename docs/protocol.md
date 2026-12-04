@@ -91,7 +91,43 @@ OpenWave's native implementation has passed device-free protocol, transport and 
 
 ## Engineer-only probe
 
-### MK.2 status block: reference for the next telemetry implementation
+### MK.2 hardware meter diagnostics
+
+`openwave-probe meters` reads one hardware sample, after a supported identity
+read, without writes or serial output. The same production transport gate as
+status restricts block `0x0002` to MK.2 firmware 1.0.15 or newer in the 1.x
+family and caps transfers at exactly 21 bytes. Incomplete reads produce an
+error, not zero levels. This is an engineer-only command using the exclusive
+vendor lease, not an additional background poller or a replacement for PCM
+meters in the app.
+
+Wire facts come from the pinned
+[MK.2 observations](https://github.com/emaspa/openxlr/blob/7f2f512b312851a044bd08b6da607b4c218a64bf/src/OpenXLR.Core/Devices/Mk2Meters.cs)
+and its referenced
+[level encoding](https://github.com/emaspa/openxlr/blob/7f2f512b312851a044bd08b6da607b4c218a64bf/src/OpenXLR.Core/Devices/ProMeters.cs).
+No external implementation is imported. Level bytes below 240 represent
+negative quarter-dBFS steps; 240 and above mean the measurement floor.
+Reduction bytes represent positive quarter-dB attenuation across the full
+byte range. Unknown bytes 6, 7 and 14 are ignored.
+
+| Bytes | Meaning |
+|---|---|
+| 0, 1 | Input left/right before hardware processing |
+| 2, 3 | Headphone output left/right |
+| 4, 5 | USB capture left/right |
+| 8, 9, 10 | Expander reduction, detector level, output level |
+| 11, 12, 13 | Compressor reduction, detector level, output level |
+| 15, 16 | Processed left/right |
+| 17, 18 | After insert left/right |
+| 19, 20 | Monitor mix left/right |
+
+Core tests cover independent channels, all byte values, floor/reduction
+semantics, reserved-byte independence and invalid lengths. Linux probe and
+production-boundary regressions cover model/firmware gating, transfer lengths,
+privacy and absence of writes; their acceptance is pending. Actual device
+readback, acoustic correlation and UI dynamics meters remain outstanding.
+
+### MK.2 status block
 
 The pinned [OpenXLR status observations](https://github.com/emaspa/openxlr/blob/7f2f512b312851a044bd08b6da607b4c218a64bf/src/OpenXLR.Core/Devices/Mk2Status.cs)
 describe read-only block `0x0006`, exactly 17 bytes, on Wave XLR MK.2 firmware

@@ -74,6 +74,8 @@ pub struct Args {
 pub enum ProbeCommand {
     /// Read firmware-gated MK.2 connection/storage status; no writes or serial output.
     Status,
+    /// Read one firmware-gated MK.2 hardware meter sample; no writes or serial output.
+    Meters,
     /// Read blocks and report actual lengths; dumps may contain serials.
     Dump {
         #[arg(long, value_parser = integer)]
@@ -102,9 +104,9 @@ impl ProbeCommand {
     /// Validate again for non-CLI callers, before any config read or write.
     pub fn validate(&self, profile: ProfileId) -> Result<()> {
         match self {
-            Self::Status if profile != ProfileId::WaveXlrMk2 => Err(OperationError::invalid(
-                "Status decoding is only available for Wave XLR MK.2",
-            )),
+            Self::Status | Self::Meters if profile != ProfileId::WaveXlrMk2 => Err(
+                OperationError::invalid("Telemetry decoding is only available for Wave XLR MK.2"),
+            ),
             Self::Dump { len: 0, .. } => Err(OperationError::invalid(
                 "USB read length must be in 1..65535",
             )),
@@ -181,7 +183,7 @@ pub fn execute(
     let mut primary = [0; MAX_CONFIG_LEN];
     let primary = &mut primary[..config_block(device.profile()).1];
     match command {
-        ProbeCommand::Status => {
+        ProbeCommand::Status | ProbeCommand::Meters => {
             use openwave_core::{hardware_status, protocol::decode_wave_xlr_mk2_info};
             let mut identity = [0; 117];
             let count = device.read_raw(0, &mut identity)?;
@@ -191,8 +193,50 @@ pub fn execute(
             let info = decode_wave_xlr_mk2_info(&identity)?;
             if !hardware_status::supported(device.profile(), &info.firmware) {
                 return Err(OperationError::invalid(
-                    "Status requires MK.2 firmware 1.0.15 or newer in the 1.x family",
+                    "Telemetry requires MK.2 firmware 1.0.15 or newer in the 1.x family",
                 ));
+            }
+            if matches!(command, ProbeCommand::Meters) {
+                use openwave_core::hardware_meters;
+                let mut bytes = [0; hardware_meters::LENGTH];
+                let count = device.read_raw(hardware_meters::BLOCK, &mut bytes)?;
+                if count != bytes.len() {
+                    return Err(OperationError::unavailable("Incomplete MK.2 meter read"));
+                }
+                let meters = hardware_meters::decode(&bytes)?;
+                let level = |value: Option<f32>| {
+                    value.map_or_else(|| "floor".to_owned(), |db| format!("{db:.2} dBFS"))
+                };
+                writeln!(output, "Firmware: {}", info.firmware)?;
+                for (name, pair) in [
+                    ("Input", meters.input),
+                    ("Headphones", meters.headphones),
+                    ("USB", meters.usb),
+                    ("Processed", meters.processed),
+                    ("After insert", meters.after_insert),
+                    ("Monitor", meters.monitor),
+                ] {
+                    writeln!(
+                        output,
+                        "{name}: L {}, R {}",
+                        level(pair.left_dbfs),
+                        level(pair.right_dbfs)
+                    )?;
+                }
+                for (name, dynamics) in [
+                    ("Expander", meters.expander),
+                    ("Compressor", meters.compressor),
+                ] {
+                    writeln!(
+                        output,
+                        "{name}: reduction {:.2} dB, detector {}, output {}",
+                        dynamics.reduction_db,
+                        level(dynamics.detector_dbfs),
+                        level(dynamics.output_dbfs)
+                    )?;
+                }
+                output.flush()?;
+                return Ok(());
             }
             let mut bytes = [0; hardware_status::LENGTH];
             let count = device.read_raw(hardware_status::BLOCK, &mut bytes)?;
