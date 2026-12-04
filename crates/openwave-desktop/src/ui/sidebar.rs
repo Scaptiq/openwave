@@ -20,6 +20,8 @@ mod hardware_eq;
 use hardware_eq::HardwareEq;
 mod hardware_meters;
 use hardware_meters::HardwareMeters;
+mod hardware_led;
+use hardware_led::HardwareLed;
 
 /// The sidebar renders controller state; it never owns device or preference state.
 pub struct Sidebar {
@@ -55,6 +57,7 @@ pub struct Sidebar {
     info: adw::ExpanderRow,
     hardware_status: adw::ExpanderRow,
     hardware_meters: HardwareMeters,
+    hardware_led: HardwareLed,
     status_microphone: gtk::Label,
     status_headphones: gtk::Label,
     status_rate: gtk::Label,
@@ -224,6 +227,8 @@ impl Sidebar {
         let hardware_eq = HardwareEq::new(interaction.clone(), submit.clone());
         content.append(&hardware_eq.group);
         content.append(&headphones);
+        let hardware_led = HardwareLed::new(interaction.clone(), submit.clone());
+        content.append(&hardware_led.group);
         let headphone = DeviceSlider::new(
             "Volume",
             10,
@@ -533,6 +538,7 @@ impl Sidebar {
             info,
             hardware_status,
             hardware_meters,
+            hardware_led,
             status_microphone,
             status_headphones,
             status_rate,
@@ -684,6 +690,10 @@ impl Sidebar {
         let mut hardware_gain_lock = state.and_then(|state| state.hardware_gain_lock);
         let mut hardware_dynamics = state.and_then(|state| state.hardware_dynamics.clone());
         let mut hardware_eq = state.and_then(|state| state.hardware_eq);
+        let mut hardware_led = state
+            .and_then(|state| state.hardware_led.as_ref())
+            .and_then(|observation| observation.known())
+            .cloned();
         let mut compressor = state.and_then(|state| state.compressor);
         let mut monitor = state.and_then(|state| state.monitor_mix);
         if let Some(intents) = unit.and_then(|unit| snapshot.unit_intents.get(&unit.id)) {
@@ -707,7 +717,11 @@ impl Sidebar {
                     DeviceSetting::Compressor(value) => compressor = Some(value),
                     DeviceSetting::MonitorMix(value) => monitor = Some(value),
                     DeviceSetting::Mute(_) => {}
-                    DeviceSetting::HardwareLed(_) => {}
+                    DeviceSetting::HardwareLed(change) => {
+                        if let Some(led) = hardware_led.as_mut() {
+                            let _ = led.apply(&[change]);
+                        }
+                    }
                     DeviceSetting::HardwareEqEnabled(enabled) => {
                         if let Some(eq) = hardware_eq.as_mut() {
                             eq.enabled = enabled;
@@ -726,6 +740,12 @@ impl Sidebar {
         let muted = unit.and_then(UnitSnapshot::effective_mute);
         self.hardware_eq
             .render(unit.and_then(|unit| hardware_eq.map(|eq| (unit.id, eq))));
+        self.hardware_led.render(
+            unit.is_some_and(|u| {
+                openwave_core::hardware_status::supported(u.id.profile, &u.info.firmware)
+            }),
+            unit.and_then(|u| hardware_led.map(|led| (u.id, led))),
+        );
         self.mute.set_sensitive(muted.is_some());
         self.mute.set_active(muted.unwrap_or(false));
         if let Some(profile) = profile {

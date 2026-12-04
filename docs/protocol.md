@@ -257,8 +257,15 @@ Mixed LED/audio batches are refused before I/O, so one operation cannot partly
 change audio before an LED failure. Supported devices report LED observations
 through normal polling; LED read failure leaves audio controls and other
 telemetry usable. Audio configuration and scenes do not synthesize LED state.
-This queue integration awaits Linux regression acceptance; the UI is not yet
-connected. No physical LED operation has been performed.
+This queue integration awaits Linux regression acceptance. The sidebar now
+provides ring/meter brightness controls and native color dialogs for gain,
+headphones and monitor-mix modes. Rendering never writes; unavailable readings
+disable lighting edits. Out-of-range observed brightness remains unmodified.
+Color dialogs capture the unit incarnation and refuse late results after a
+selection/reconnection change. Pending LED intents are projected into the UI.
+The GTK regression covers read-only rendering, local slider feedback and stale
+dialog rejection, and captures the lighting group for visual inspection.
+Linux/visual acceptance is pending. No physical LED operation has been performed.
 Actual color, brightness,
 mode changes and reconnection behavior still require physical acceptance.
 
