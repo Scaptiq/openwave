@@ -698,8 +698,9 @@ impl Controller {
                 .values()
                 .any(|owner| owner.node_name == row.node_name)
             && !self
-                .view
+                .store
                 .preferences
+                .value()
                 .offered_capture_nodes
                 .contains(&row.node_name)
         {

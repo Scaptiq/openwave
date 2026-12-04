@@ -231,6 +231,7 @@ mod tests {
             Rc::new(move |command| collected.borrow_mut().push(command)),
         );
         controls.render(&latest.borrow());
+        controls.widget.set_expanded(true);
         assert!(commands.borrow().is_empty());
         assert!(
             descendants::<gtk::Label>(&controls.widget)

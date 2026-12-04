@@ -927,3 +927,95 @@ mod tests {
         window.destroy();
     }
 }
+
+#[cfg(test)]
+mod connected_capture_tests {
+    use super::*;
+    use crate::ui::test_support::{Rig, descendants, icons};
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn connected_capture_removal_confirms_and_manual_picker_offers_it_again() {
+        adw::init().expect("private GTK display");
+        let rig = Rig::new(serde_json::json!({}), vec![]);
+        let mut snapshot = (*rig.snapshot()).clone();
+        let mut source = Source::new("Connected microphone".into(), SourceKind::Device);
+        source.node_name = "fixture_connected_capture".into();
+        source.protected = true;
+        let id = source.id.clone();
+        Arc::make_mut(&mut snapshot.desired)
+            .sources
+            .insert(id.clone(), source.clone());
+        snapshot.captures = Arc::new(vec![CaptureSnapshot {
+            identity: NodeIdentity {
+                server_cookie: 1,
+                object_serial: "capture".into(),
+            },
+            node_id: 1,
+            node_name: source.node_name.clone(),
+            name: source.name.clone(),
+            muted: Observation::Known(false),
+            channels: Some(1),
+            properties: Default::default(),
+        }]);
+        Arc::make_mut(&mut snapshot.preferences)
+            .offered_capture_nodes
+            .push(source.node_name.clone());
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let collected = commands.clone();
+        let submit: Submit = Rc::new(move |command| collected.borrow_mut().push(command));
+        let window = adw::Window::new();
+        window.present();
+        remove_source(
+            window.upcast_ref(),
+            &id,
+            Arc::new(snapshot.clone()),
+            submit.clone(),
+        );
+        let dialog = window
+            .visible_dialog()
+            .unwrap()
+            .downcast::<adw::AlertDialog>()
+            .unwrap();
+        assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
+        assert!(dialog.has_response("confirm"));
+        assert!(dialog.body().contains("stays removed"));
+        assert!(commands.borrow().is_empty());
+        dialog.emit_by_name::<()>("response", &[&"confirm"]);
+        assert!(
+            matches!(&commands.borrow()[0], AppCommand::RemoveSource { source } if source == &id)
+        );
+        window.destroy();
+
+        Arc::make_mut(&mut snapshot.desired)
+            .sources
+            .shift_remove(&id);
+        let window = adw::Window::new();
+        window.present();
+        add_source(window.upcast_ref(), Arc::new(snapshot), icons(), submit);
+        let dialog = window.visible_dialog().unwrap();
+        let nav = dialog
+            .child()
+            .unwrap()
+            .downcast::<adw::NavigationView>()
+            .unwrap();
+        let page = nav.visible_page().unwrap();
+        descendants::<adw::ActionRow>(&page)
+            .into_iter()
+            .find(|row| row.title() == "Capture Device")
+            .unwrap()
+            .emit_by_name::<()>("activated", &[]);
+        let page = nav.visible_page().unwrap();
+        assert!(
+            descendants::<adw::ActionRow>(&page)
+                .iter()
+                .any(|row| row.title() == "Connected microphone")
+        );
+        assert_eq!(
+            commands.borrow().len(),
+            1,
+            "opening the picker must not restore a source"
+        );
+        window.destroy();
+    }
+}

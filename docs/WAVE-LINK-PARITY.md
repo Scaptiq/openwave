@@ -7,6 +7,15 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Installed run 47412800819 at `3b75140` failed the Smart Switch widget test:
+it traversed the expander's widget descendants while collapsed. The fixture now
+expands it before checking its rows. This is a pending test correction, not a
+passing installed/UI acceptance. The device-removal GTK case also now checks
+explicit confirmation and that the still-connected capture remains selectable
+in Add Source. Removal checks persisted offered-node markers, not merely their
+volatile UI mirror, so a corrupt preference store cannot silently lose the
+user's dismissal across restart.
+
 Connected automatically discovered inputs can now be removed from the mixer.
 Removal retains the persisted offered-node marker so later observations and
 reconnects do not recreate the row; Add Source still offers that capture for an
