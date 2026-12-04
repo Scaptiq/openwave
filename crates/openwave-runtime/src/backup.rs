@@ -1,4 +1,5 @@
 //! Read a persisted configuration snapshot without following file symlinks.
+pub mod restore;
 use openwave_core::{
     backup::{CONFIG_FILES, ConfigurationBackup, MAX_ARCHIVE_BYTES, RestorePreview},
     model::{OperationError, Result},

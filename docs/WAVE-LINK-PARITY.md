@@ -7,6 +7,29 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Run 47417534949 at `d950c97` passed all 27 installed GTK cases, including real
+pointer drag, Smart Switch controls and backup export feedback. Continuous
+pointer movement resolved the drag fixture's `NoTarget` failure in this run;
+no production drag change was needed. The overall run failed later at
+`smart-switch-preferred.f32`: the configured secondary output is selected, but
+the retained recording contains a roughly 2.2-second silent interval between
+correct stereo sine segments. The recorder could not obtain a complete settled
+measurement. This is not a Smart Switch audio acceptance and its cause remains
+unresolved. Evidence is retained in `target/evidence-continuous-drag-47417534949`.
+
+Nix source run 47418650838 at `dab4e92` passed both new archive reader/inspection
+tests, including FIFO/symlink/oversize rejection and preservation of configuration.
+
+A runtime restore transaction primitive now retains a synced pre-restore backup
+and publishes a synced target journal before replacing or removing stores. It
+rechecks the preview against current configuration and can roll forward an
+unfinished journal idempotently. Tests inject interruptions after journal
+publication and each of the five store operations, and cover stale previews,
+corrupt journals, completed restores and symlinked destinations. These Linux
+tests are pending. This primitive is deliberately not called by the controller
+yet: exclusive configuration ownership, startup recovery, consumer shutdown and
+the explicit restore UI action still need integration before restoration ships.
+
 The menu now offers "Preview configuration backup..." with a native open-file
 chooser. Export and preview share a chooser gate; only the matching inspection
 result opens the preview. It shows current/backup counts and changes to sources,
