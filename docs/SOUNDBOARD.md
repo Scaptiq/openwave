@@ -281,3 +281,11 @@ the installed runner. The `aa12098` Soundboard screenshot from run `47436791393`
 was inspected: master volume, simultaneous-playback option, output selector and
 sound row remain legible at 620 by 520 without clipping. That capture predates
 the targeted-stop and category controls, so it does not verify their layout.
+
+Installed run `47437899977` passed revision `029fbbc`: all 31 GTK cases, the
+decoded-WAV/session loop and stop, Smart Switch replug and the remaining mixer
+PCM checks through restart. The sound-editor precision regression now passes.
+Its captured 480-by-620 dialog was inspected: name, volume, trim and both fade
+controls are legible, with the final explanatory text below the scroll viewport.
+This revision predates the controller-driven Soundboard PCM case and categories;
+those still require their own installed results.
