@@ -16,6 +16,14 @@ not publish a library entry; unreferenced staged blobs can remain until future
 garbage collection. Restart loading rechecks the original hash and decoded
 length. Metadata edits cannot forge a media identity or frame count.
 
+Playback loading is also split: `plan_playback` captures the selected media
+identity without disk IO, and its movable plan decodes on a worker.
+`resolve_playback` rechecks the result against the current library before
+triggering, rejects removal/replacement or cancellation, and returns the current
+trim, gain and playback mode. It never writes metadata. A threaded regression
+covers edits during loading, removed sounds and cancelled-result cleanup; Linux
+validation is pending. The controller still needs to own and connect this job.
+
 Missing metadata is not seeded on read. Corrupt, oversized and nonregular files
 are rejected, and an external byte change detected before saving prevents
 replacement. That check is not an atomic compare-and-swap against processes

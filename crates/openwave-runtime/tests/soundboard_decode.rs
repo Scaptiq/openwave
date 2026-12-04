@@ -172,6 +172,74 @@ fn imported_library_survives_restart_and_failed_import_does_not_change_metadata(
 }
 
 #[test]
+fn background_playback_uses_current_edits_and_rejects_removed_or_cancelled_sounds() {
+    use openwave_core::soundboard::Player;
+    use openwave_runtime::soundboard::LibraryStore;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("selected.wav");
+    let cache = root.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    wav(&source);
+    let active = AtomicBool::new(false);
+    let mut store = LibraryStore::open(root.path()).unwrap();
+    let clip = store
+        .import(
+            &source,
+            "Sound".into(),
+            None,
+            &cache,
+            budget(100000),
+            &active,
+        )
+        .unwrap();
+    let id = clip.id().to_owned();
+    drop(clip);
+    fs::remove_file(source).unwrap();
+    let plan = store.plan_playback(&id).unwrap();
+    let directory = cache.clone();
+    let worker = std::thread::spawn(move || {
+        plan.prepare(&directory, budget(100000), &AtomicBool::new(false))
+    });
+    let mut edited = store.current().clone();
+    edited.sounds[0].playback.start = 24;
+    edited.sounds[0].playback.end = 25;
+    edited.sounds[0].playback.gain = 0.5;
+    store.save_metadata(edited).unwrap();
+    let prepared = worker.join().unwrap().unwrap();
+    let (clip, playback) = store.resolve_playback(prepared, &active).unwrap();
+    let mut player = Player::default();
+    player.trigger(clip, playback).unwrap();
+    let mut samples = [[0.0; 2]; 2];
+    player.render(&mut samples).unwrap();
+    assert_eq!(samples, [[-0.125, 0.25], [0.0, 0.0]]);
+    drop(player);
+
+    let prepared = store
+        .plan_playback(&id)
+        .unwrap()
+        .prepare(&cache, budget(100000), &active)
+        .unwrap();
+    assert!(
+        store
+            .resolve_playback(prepared, &AtomicBool::new(true))
+            .is_err()
+    );
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+
+    let prepared = store
+        .plan_playback(&id)
+        .unwrap()
+        .prepare(&cache, budget(100000), &active)
+        .unwrap();
+    let mut removed = store.current().clone();
+    removed.sounds.clear();
+    store.save_metadata(removed).unwrap();
+    assert!(store.resolve_playback(prepared, &active).is_err());
+    assert!(store.plan_playback(&id).is_err());
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+}
+
+#[test]
 fn background_preparation_preserves_intervening_edits_and_rechecks_commit() {
     use openwave_core::soundboard::library::Category;
     use openwave_runtime::soundboard::LibraryStore;

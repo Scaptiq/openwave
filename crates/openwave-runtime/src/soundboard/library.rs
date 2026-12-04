@@ -195,30 +195,46 @@ impl LibraryStore {
         budget: DecodeBudget,
         cancel: &AtomicBool,
     ) -> Result<Arc<Clip>> {
+        let prepared = self.plan_playback(id)?.prepare(cache, budget, cancel)?;
+        Ok(self.resolve_playback(prepared, cancel)?.0)
+    }
+
+    /// Capture media identity without IO so decoding can run off the controller.
+    pub fn plan_playback(&self, id: &str) -> Result<PlaybackPlan> {
         let sound = self
             .library
             .sounds
             .iter()
             .find(|sound| sound.id == id)
             .ok_or_else(|| OperationError::invalid("Unknown sound"))?;
-        let assets = self.root.join("soundboard-assets");
-        let bytes = regular(&assets.join(&sound.asset))?.metadata()?.len();
-        let decoded = decode_media(
-            &assets,
-            &StagedAsset {
-                id: sound.asset.clone(),
-                bytes,
-            },
-            cache,
-            budget,
-            cancel,
-        )?;
-        if decoded.frame_count() != sound.frames as u64 {
-            return Err(OperationError::invalid(
-                "Decoded sound length differs from its saved library entry",
-            ));
-        }
-        Ok(Arc::new(decoded.into_clip(sound.id.clone())?))
+        Ok(PlaybackPlan {
+            root: self.root.clone(),
+            sound: sound.clone(),
+        })
+    }
+
+    /// Recheck a background load against current metadata before triggering.
+    /// Use current trims/gain/mode; removal or replacement invalidates the load.
+    pub fn resolve_playback(
+        &self,
+        prepared: PreparedPlayback,
+        cancel: &AtomicBool,
+    ) -> Result<(Arc<Clip>, Playback)> {
+        check_cancel(cancel)?;
+        let sound = self
+            .library
+            .sounds
+            .iter()
+            .find(|sound| {
+                sound.id == prepared.sound.id
+                    && sound.asset == prepared.sound.asset
+                    && sound.frames == prepared.sound.frames
+            })
+            .filter(|_| self.root == prepared.root)
+            .ok_or_else(|| {
+                OperationError::unavailable("Sound changed or was removed while loading")
+            })?;
+        Ok((prepared.clip, sound.playback))
     }
 }
 
@@ -233,11 +249,55 @@ pub struct PreparedImport {
     sound: Sound,
     clip: Arc<Clip>,
 }
+pub struct PlaybackPlan {
+    root: PathBuf,
+    sound: Sound,
+}
+pub struct PreparedPlayback {
+    root: PathBuf,
+    sound: Sound,
+    clip: Arc<Clip>,
+}
+impl PlaybackPlan {
+    /// Decode only the managed original; retain the directory until the clip drops.
+    pub fn prepare(
+        self,
+        cache: &Path,
+        budget: DecodeBudget,
+        cancel: &AtomicBool,
+    ) -> Result<PreparedPlayback> {
+        check_cancel(cancel)?;
+        let assets = self.root.join("soundboard-assets");
+        let bytes = regular(&assets.join(&self.sound.asset))?.metadata()?.len();
+        let decoded = decode_media(
+            &assets,
+            &StagedAsset {
+                id: self.sound.asset.clone(),
+                bytes,
+            },
+            cache,
+            budget,
+            cancel,
+        )?;
+        if decoded.frame_count() != self.sound.frames as u64 {
+            return Err(OperationError::invalid(
+                "Decoded sound length differs from its saved library entry",
+            ));
+        }
+        let clip = Arc::new(decoded.into_clip(self.sound.id.clone())?);
+        check_cancel(cancel)?;
+        Ok(PreparedPlayback {
+            root: self.root,
+            sound: self.sound,
+            clip,
+        })
+    }
+}
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Acquire) {
         return Err(OperationError::new(
             ErrorCode::Cancelled,
-            "Sound import cancelled",
+            "Sound operation cancelled",
         ));
     }
     Ok(())

@@ -6,7 +6,7 @@ mod output;
 mod session;
 mod worker;
 pub use decode::{DecodeBudget, DecodedMedia, decode_media, decode_media_in};
-pub use library::{ImportPlan, LibraryStore, PreparedImport};
+pub use library::{ImportPlan, LibraryStore, PlaybackPlan, PreparedImport, PreparedPlayback};
 use openwave_core::model::{OperationError, Result};
 pub use output::PlaybackOutput;
 use rustix::fs::{Mode, OFlags, open};
