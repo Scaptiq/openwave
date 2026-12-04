@@ -8,7 +8,7 @@ use std::{
 };
 use vst3_host::{Plugin, Vst3Host, plugin::PluginPreset};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EffectRequest {
     pub module: PathBuf,

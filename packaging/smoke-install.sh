@@ -389,6 +389,14 @@ PLUGIN
     pw-dump > /work/evidence/plugin-live-graph.json
     jq -e 'any(.[]; .type == "PipeWire:Interface:Node" and .info.props["node.name"] == "openwave_plugin_fixture" and .info.props["openwave.owner"] == "smoke-plugin")' /work/evidence/plugin-live-graph.json >/dev/null
     stop plugin_pid
+    cat > /work/evidence/plugin-chain-request.json <<'CHAIN'
+{"sample_rate":48000,"channels":2,"block_size":4096,"effects":[{"id":"first","module":"/plugin-gain.so","class_id":"4F50454E574156454741494E00000001","parameters":{"0":0.5}},{"id":"second","module":"/plugin-gain.so","class_id":"4F50454E574156454741494E00000001","parameters":{"0":0.5}}]}
+CHAIN
+    start plugin_pid plugin-chain.log /plugin-worker --request /work/evidence/plugin-chain-request.json --node openwave_plugin_chain_fixture --owner smoke-plugin-chain
+    /smoke-control wait-node openwave_plugin_chain_fixture
+    /smoke-control link-fixture fixture_output openwave_plugin_chain_fixture
+    /smoke-control record openwave_plugin_chain_fixture /work/evidence/plugin-live-chain.f32 0.0625
+    stop plugin_pid
     stop tone_pid
     printf '%s\n' OPENWAVE_SMOKE_LIVE_VST3_PASSED
 fi

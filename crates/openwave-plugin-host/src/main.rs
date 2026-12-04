@@ -1,7 +1,7 @@
 //! Standalone VST3 worker. Never load third-party code in the controller/GTK process.
 //! This first transport is offline PCM; live PipeWire integration is separate.
 use clap::Parser;
-use openwave_plugin_host::effect::EffectRequest;
+use openwave_plugin_host::chain::ChainRequest;
 use serde::Serialize;
 use std::{
     fs::File,
@@ -114,45 +114,55 @@ fn sibling_temp(path: &Path) -> Result<tempfile::NamedTempFile> {
 }
 
 fn run(args: Args) -> Result<()> {
-    let request = EffectRequest::read(&args.request)?;
+    let request = ChainRequest::read(&args.request)?;
     if args.output == args.report || args.output.exists() || args.report.exists() {
         return Err("output and report must be distinct new files".into());
     }
     let mut input = File::open(&args.input)?;
     let mut output = sibling_temp(&args.output)?;
     let mut report_file = sibling_temp(&args.report)?;
-    let (_host, mut plugin) = request.load()?;
+    let mut chain = request.load()?;
     let mut buffers = AudioBuffers::new(
         request.channels,
         request.channels,
         request.block_size,
         request.sample_rate as f64,
     );
-    plugin.start_processing()?;
+    chain.start()?;
     let rendered = render(&mut input, &mut output, &mut buffers, |buffers| {
-        plugin.process_audio(buffers)?;
+        chain.process(buffers)?;
         Ok(())
     });
-    let stopped = plugin.stop_processing();
+    let stopped = chain.stop();
     let frames = rendered?;
     stopped?;
-    let state = PluginPreset {
-        uid: plugin.info().uid.clone(),
-        plugin_name: plugin.info().name.clone(),
-        state: plugin.save_state()?,
-    };
-    serde_json::to_writer_pretty(
-        &mut report_file,
-        &Report {
-            plugin: plugin.info(),
-            sample_rate: request.sample_rate,
-            channels: request.channels,
-            frames,
-            latency_samples: plugin.latency_samples(),
-            tail_samples: plugin.tail_samples(),
-            state,
-        },
-    )?;
+    let mut saved = chain.snapshot()?;
+    if request.legacy {
+        let state = saved.effects[0]
+            .state
+            .take()
+            .ok_or("Missing single-plugin state")?;
+        serde_json::to_writer_pretty(
+            &mut report_file,
+            &Report {
+                plugin: chain.first_info().ok_or("Missing single-plugin metadata")?,
+                sample_rate: request.sample_rate,
+                channels: request.channels,
+                frames,
+                latency_samples: chain.latency_samples()?,
+                tail_samples: chain.tail_samples(),
+                state,
+            },
+        )?;
+    } else {
+        serde_json::to_writer_pretty(
+            &mut report_file,
+            &serde_json::json!({
+                "request": saved, "frames": frames, "latency_samples": chain.latency_samples()?,
+                "tail_samples": chain.tail_samples(),
+            }),
+        )?;
+    }
     output.flush()?;
     report_file.flush()?;
     output.persist_noclobber(&args.output)?;

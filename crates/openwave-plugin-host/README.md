@@ -79,9 +79,32 @@ class IDs and processor/controller gain persistence. Linux CI builds/runs this
 test independently of the passing local Windows test. This verifies the worker's
 state transport, not scene integration or arbitrary third-party compatibility.
 
-Remaining integration: mixer discovery UI/cache, ordered per-source chains,
+Remaining integration: mixer discovery UI/cache and per-source chain ownership,
 live PipeWire transport, bypass and crash recovery, parameter/editor UI,
 scene persistence, latency handling, installation and end-to-end live audio.
+
+## Ordered chains
+
+Both worker transports accept a chain request as well as the original single
+effect request. A chain declares `sample_rate`, `channels`, `block_size` and an
+ordered `effects` array. Each entry contains a unique `id`, `module`, `class_id`,
+optional `bypassed` (default false), `parameters` and `state`. The common format
+is validated for every entry; 1–32 entries are accepted. Multiple instances of
+the same plugin class retain separate IDs and opaque states.
+
+Processing follows array order without allocating new audio buffers between
+plugins. Explicitly bypassed entries retain settings/state without loading the
+module; an all-bypassed chain passes dry audio. An active missing/failed plugin
+fails the chain instead. Active plugin latency is summed with overflow checks;
+dynamic latency changes are still unsupported. An offline chain result's
+`request` field can be submitted directly for recall. Saved opaque state is
+authoritative: old parameter overrides are cleared in the saved request.
+
+The stateful fixture has gain and bias parameters. The worker integration test
+checks gain-then-bias versus bias-then-gain, two instances' state recall, per-entry
+bypass including an unavailable module, all-bypassed dry audio, duplicate IDs and
+active-module failure. This has passed locally on Windows; Linux chain and live
+chain acceptance remain pending. The app does not expose these chains yet.
 
 ## Live worker under development
 

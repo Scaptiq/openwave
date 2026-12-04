@@ -1,12 +1,12 @@
 #[cfg(target_os = "linux")]
 mod linux {
     use clap::Parser;
-    use openwave_plugin_host::effect::EffectRequest;
+    use openwave_plugin_host::chain::{Chain, ChainRequest};
     use std::{
         ffi::{CString, c_char, c_void},
         path::PathBuf,
     };
-    use vst3_host::{AudioBuffers, Plugin};
+    use vst3_host::AudioBuffers;
 
     #[derive(Parser)]
     #[command(about = "Run one VST3 effect as an explicitly linked PipeWire DSP node")]
@@ -20,7 +20,7 @@ mod linux {
     }
 
     struct Processor {
-        plugin: Plugin,
+        chain: Chain,
         buffers: AudioBuffers,
     }
 
@@ -65,11 +65,7 @@ mod linux {
                 }
                 processor.buffers.outputs[channel][..frames].fill(0.0);
             }
-            if processor
-                .plugin
-                .process_audio(&mut processor.buffers)
-                .is_err()
-            {
+            if processor.chain.process(&mut processor.buffers).is_err() {
                 return false;
             }
             if processor
@@ -97,11 +93,11 @@ mod linux {
         }
         let name = CString::new(args.node)?;
         let owner = CString::new(args.owner)?;
-        let request = EffectRequest::read(&args.request)?;
-        let (_host, plugin) = request.load()?;
-        let latency = plugin.latency_samples();
+        let request = ChainRequest::read(&args.request)?;
+        let chain = request.load()?;
+        let latency = chain.latency_samples()?;
         let mut processor = Processor {
-            plugin,
+            chain,
             buffers: AudioBuffers::new(
                 request.channels,
                 request.channels,
@@ -109,7 +105,7 @@ mod linux {
                 request.sample_rate as f64,
             ),
         };
-        processor.plugin.start_processing()?;
+        processor.chain.start()?;
         // All referenced data outlives the blocking C loop and filter teardown.
         let status = unsafe {
             openwave_plugin_filter(
@@ -123,7 +119,7 @@ mod linux {
                 (&mut processor as *mut Processor).cast(),
             )
         };
-        processor.plugin.stop_processing()?;
+        processor.chain.stop()?;
         if status != 0 {
             return Err(format!("PipeWire plugin worker failed ({status})").into());
         }

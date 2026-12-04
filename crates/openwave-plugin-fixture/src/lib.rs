@@ -1,6 +1,6 @@
 // Test fixture derived from vst3 0.3.0 examples/gain.rs (coupler-rs/vst3-rs).
 // MIT license retained in LICENSE-MIT. OpenWave changes: independent class IDs,
-// processor/controller gain state persistence, and fixture display name.
+// processor/controller state persistence, bias for order tests, and display name.
 #![allow(non_upper_case_globals)]
 #![allow(non_camel_case_types)]
 #![allow(non_snake_case)]
@@ -56,6 +56,7 @@ const PLUGIN_NAME: &'static str = "OpenWave Test Gain";
 
 struct GainProcessor {
     gain: AtomicU64,
+    bias: AtomicU64,
 }
 
 impl Class for GainProcessor {
@@ -68,6 +69,7 @@ impl GainProcessor {
     fn new() -> GainProcessor {
         GainProcessor {
             gain: AtomicU64::new(1.0f64.to_bits()),
+            bias: AtomicU64::new(0.5f64.to_bits()),
         }
     }
 }
@@ -174,8 +176,9 @@ impl IComponentTrait for GainProcessor {
 
     unsafe fn setState(&self, state: *mut IBStream) -> tresult {
         match read_gain(state) {
-            Some(gain) => {
+            Some((gain, bias)) => {
                 self.gain.store(gain.to_bits(), Ordering::Relaxed);
+                self.bias.store(bias.to_bits(), Ordering::Relaxed);
                 kResultOk
             }
             None => kResultFalse,
@@ -183,7 +186,11 @@ impl IComponentTrait for GainProcessor {
     }
 
     unsafe fn getState(&self, state: *mut IBStream) -> tresult {
-        write_gain(state, f64::from_bits(self.gain.load(Ordering::Relaxed)))
+        write_gain(
+            state,
+            f64::from_bits(self.gain.load(Ordering::Relaxed)),
+            f64::from_bits(self.bias.load(Ordering::Relaxed)),
+        )
     }
 }
 
@@ -266,7 +273,7 @@ impl IAudioProcessorTrait for GainProcessor {
                     let point_count = param_queue.getPointCount();
 
                     match param_id {
-                        0 => {
+                        0 | 1 => {
                             let mut sample_offset = 0;
                             let mut value = 0.0;
                             let result = param_queue.getPoint(
@@ -276,7 +283,12 @@ impl IAudioProcessorTrait for GainProcessor {
                             );
 
                             if result == kResultTrue {
-                                self.gain.store(value.to_bits(), Ordering::Relaxed);
+                                let parameter = if param_id == 0 {
+                                    &self.gain
+                                } else {
+                                    &self.bias
+                                };
+                                parameter.store(value.to_bits(), Ordering::Relaxed);
                             }
                         }
                         _ => {}
@@ -286,6 +298,7 @@ impl IAudioProcessorTrait for GainProcessor {
         }
 
         let gain = f64::from_bits(self.gain.load(Ordering::Relaxed)) as f32;
+        let bias = (f64::from_bits(self.bias.load(Ordering::Relaxed)) - 0.5) as f32;
 
         let num_samples = process_data.numSamples as usize;
 
@@ -317,8 +330,8 @@ impl IAudioProcessorTrait for GainProcessor {
         let output_r = slice::from_raw_parts_mut(output_channels[1], num_samples);
 
         for i in 0..num_samples {
-            output_l[i] = gain * input_l[i];
-            output_r[i] = gain * input_r[i];
+            output_l[i] = gain * input_l[i] + bias;
+            output_r[i] = gain * input_r[i] + bias;
         }
 
         kResultOk
@@ -337,6 +350,7 @@ impl IProcessContextRequirementsTrait for GainProcessor {
 
 struct GainController {
     gain: Cell<f64>,
+    bias: Cell<f64>,
 }
 
 impl Class for GainController {
@@ -349,6 +363,7 @@ impl GainController {
     fn new() -> GainController {
         GainController {
             gain: Cell::new(1.0),
+            bias: Cell::new(0.5),
         }
     }
 }
@@ -370,8 +385,9 @@ impl IEditControllerTrait for GainController {
 
     unsafe fn setState(&self, state: *mut IBStream) -> tresult {
         match read_gain(state) {
-            Some(gain) => {
+            Some((gain, bias)) => {
                 self.gain.set(gain);
+                self.bias.set(bias);
                 kResultOk
             }
             None => kResultFalse,
@@ -379,24 +395,25 @@ impl IEditControllerTrait for GainController {
     }
 
     unsafe fn getState(&self, state: *mut IBStream) -> tresult {
-        write_gain(state, self.gain.get())
+        write_gain(state, self.gain.get(), self.bias.get())
     }
 
     unsafe fn getParameterCount(&self) -> i32 {
-        1
+        2
     }
 
     unsafe fn getParameterInfo(&self, param_index: i32, info: *mut ParameterInfo) -> tresult {
         match param_index {
-            0 => {
+            0 | 1 => {
                 let info = &mut *info;
 
-                info.id = 0;
-                copy_wstring("Gain", &mut info.title);
-                copy_wstring("Gain", &mut info.shortTitle);
+                info.id = param_index as u32;
+                let name = if param_index == 0 { "Gain" } else { "Bias" };
+                copy_wstring(name, &mut info.title);
+                copy_wstring(name, &mut info.shortTitle);
                 copy_wstring("", &mut info.units);
                 info.stepCount = 0;
-                info.defaultNormalizedValue = 1.0;
+                info.defaultNormalizedValue = if param_index == 0 { 1.0 } else { 0.5 };
                 info.unitId = 0;
                 info.flags = ParameterInfo_::ParameterFlags_::kCanAutomate as i32;
 
@@ -464,12 +481,17 @@ impl IEditControllerTrait for GainController {
     unsafe fn getParamNormalized(&self, id: u32) -> f64 {
         match id {
             0 => self.gain.get(),
+            1 => self.bias.get(),
             _ => 0.0,
         }
     }
 
     unsafe fn setParamNormalized(&self, id: u32, value: f64) -> tresult {
         match id {
+            1 => {
+                self.bias.set(value);
+                kResultOk
+            }
             0 => {
                 self.gain.set(value);
                 kResultOk
@@ -606,24 +628,30 @@ extern "system" fn GetPluginFactory() -> *mut IPluginFactory {
         .into_raw()
 }
 
-unsafe fn read_gain(state: *mut IBStream) -> Option<f64> {
+unsafe fn read_gain(state: *mut IBStream) -> Option<(f64, f64)> {
     let stream = ComRef::from_raw(state)?;
-    let mut bytes = [0u8; 8];
+    let mut bytes = [0u8; 16];
     let mut count = 0;
-    if stream.read(bytes.as_mut_ptr().cast(), 8, &mut count) != kResultOk || count != 8 {
+    if stream.read(bytes.as_mut_ptr().cast(), 16, &mut count) != kResultOk || count != 16 {
         return None;
     }
-    let gain = f64::from_le_bytes(bytes);
-    (gain.is_finite() && (0.0..=1.0).contains(&gain)).then_some(gain)
+    let gain = f64::from_le_bytes(bytes[..8].try_into().ok()?);
+    let bias = f64::from_le_bytes(bytes[8..].try_into().ok()?);
+    [gain, bias]
+        .iter()
+        .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+        .then_some((gain, bias))
 }
 
-unsafe fn write_gain(state: *mut IBStream, gain: f64) -> tresult {
+unsafe fn write_gain(state: *mut IBStream, gain: f64, bias: f64) -> tresult {
     let Some(stream) = ComRef::from_raw(state) else {
         return kInvalidArgument;
     };
-    let mut bytes = gain.to_le_bytes();
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&gain.to_le_bytes());
+    bytes[8..].copy_from_slice(&bias.to_le_bytes());
     let mut count = 0;
-    if stream.write(bytes.as_mut_ptr().cast(), 8, &mut count) == kResultOk && count == 8 {
+    if stream.write(bytes.as_mut_ptr().cast(), 16, &mut count) == kResultOk && count == 16 {
         kResultOk
     } else {
         kResultFalse

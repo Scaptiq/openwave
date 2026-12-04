@@ -139,4 +139,75 @@ fn real_vst3_gain_processes_stereo_and_rejects_mismatched_state() {
     request["state"] = report["state"].clone();
     assert!(!worker(root.path(), &request, "gain").status.success());
     assert_eq!(fs::read(root.path().join("output-gain.f32")).unwrap(), pcm);
+
+    let entry = |id: &str, parameters: Value| {
+        json!({
+            "id": id, "module": module, "class_id": "4F50454E574156454741494E00000001",
+            "parameters": parameters
+        })
+    };
+    let chain = json!({"sample_rate":48000,"channels":2,"block_size":256,
+        "effects":[entry("attenuate", json!({"0":0.5})), entry("offset", json!({"1":0.6}))]});
+    let assert_audio = |suffix: &str, gain: f32, bias: f32| {
+        let bytes = fs::read(root.path().join(format!("output-{suffix}.f32"))).unwrap();
+        assert_eq!(bytes.len(), samples.len() * 4);
+        for (frame, input) in bytes.as_chunks::<4>().0.iter().zip(&samples) {
+            let actual = f32::from_le_bytes(*frame);
+            assert!(
+                (actual - (input * gain + bias)).abs() < 1e-6,
+                "{suffix}: {actual}"
+            );
+        }
+    };
+    let outcome = worker(root.path(), &chain, "chain");
+    assert!(
+        outcome.status.success(),
+        "{}",
+        String::from_utf8_lossy(&outcome.stderr)
+    );
+    assert_audio("chain", 0.5, 0.1);
+    let report: Value =
+        serde_json::from_slice(&fs::read(root.path().join("report-chain.json")).unwrap()).unwrap();
+    let mut recalled = report["request"].clone();
+    assert_eq!(recalled["effects"][0]["id"], "attenuate");
+    assert_eq!(recalled["effects"][1]["id"], "offset");
+    assert_eq!(recalled["effects"][0]["parameters"], json!({}));
+    assert!(
+        worker(root.path(), &recalled, "chain-recall")
+            .status
+            .success()
+    );
+    assert_audio("chain-recall", 0.5, 0.1);
+    recalled["effects"].as_array_mut().unwrap().reverse();
+    assert!(
+        worker(root.path(), &recalled, "chain-reverse")
+            .status
+            .success()
+    );
+    assert_audio("chain-reverse", 0.5, 0.05);
+    recalled["effects"][0]["bypassed"] = json!(true);
+    recalled["effects"][0]["module"] = json!(root.path().join("missing.vst3"));
+    assert!(
+        worker(root.path(), &recalled, "chain-bypass")
+            .status
+            .success()
+    );
+    assert_audio("chain-bypass", 0.5, 0.0);
+    recalled["effects"][0]["bypassed"] = json!(false);
+    assert!(
+        !worker(root.path(), &recalled, "chain-failed")
+            .status
+            .success()
+    );
+    assert!(!root.path().join("output-chain-failed.f32").exists());
+    recalled["effects"][0]["bypassed"] = json!(true);
+    recalled["effects"][1]["bypassed"] = json!(true);
+    assert!(worker(root.path(), &recalled, "chain-dry").status.success());
+    assert_audio("chain-dry", 1.0, 0.0);
+    recalled["effects"][1]["id"] = recalled["effects"][0]["id"].clone();
+    assert!(
+        !worker(root.path(), &recalled, "chain-duplicate")
+            .status
+            .success()
+    );
 }

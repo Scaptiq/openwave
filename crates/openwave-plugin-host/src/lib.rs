@@ -10,6 +10,7 @@ use std::{
 };
 use vst3_host::discovery::DetailedPluginInfo;
 
+pub mod chain;
 pub mod discovery;
 pub mod effect;
 
