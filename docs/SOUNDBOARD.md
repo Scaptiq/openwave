@@ -41,6 +41,10 @@ passes in the Windows harness; Linux/controller verification is pending.
 The initial GTK Soundboard window is available from the application menu. It
 offers native file import/cancellation, app-channel selection, the four playback
 modes, trigger buttons, master volume, simultaneous-playback policy and Stop all.
+The view identifies the current playback load, disables further starts until
+it finishes and keeps Stop all available. The controller publishes the active
+voice count from the output session; this is transport state, not acoustic proof.
+Stop clears both loading and active-count state before completing pending commands.
 Volume commands coalesce for 150 ms before saving; gain and policy edits apply
 to current metadata instead of overwriting unrelated pending changes. The
 snapshot exposes the pending volume, and persistent controls avoid rolling back
@@ -50,7 +54,7 @@ retain the controller's stale-library guard. Playback is disabled without a
 current output target. A registered GTK regression checks command dispatch and
 captures `soundboard.png`; compilation, interaction and visual acceptance of
 this new window are pending. Trim/fade editing, categories, per-sound editing,
-active-sound display and installed controller playback acceptance remain open.
+per-sound progress display and installed controller playback acceptance remain open.
 
 Missing metadata is not seeded on read. Corrupt, oversized and nonregular files
 are rejected, and an external byte change detected before saving prevents

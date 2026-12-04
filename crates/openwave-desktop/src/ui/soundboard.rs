@@ -153,6 +153,24 @@ mod tests {
             commands.borrow_mut().remove(0),
             AppCommand::StopSoundboard
         ));
+        let mut loading = (*view.latest.borrow().clone()).clone();
+        loading.soundboard_loading = Some("applause".into());
+        view.render(Arc::new(loading.clone()));
+        assert!(view.status.text().contains("Loading Applause"));
+        assert!(!play().is_sensitive());
+        assert!(
+            descendants::<gtk::Button>(&view.window)
+                .into_iter()
+                .find(|button| button.widget_name() == "soundboard-stop-all")
+                .unwrap()
+                .is_sensitive()
+        );
+        loading.soundboard_loading = None;
+        loading.soundboard_voices = 2;
+        view.render(Arc::new(loading));
+        assert!(play().is_sensitive());
+        assert!(view.status.text().contains("Active sounds: 2"));
+        assert!(commands.borrow().is_empty());
         view.window.destroy();
     }
 }
@@ -365,14 +383,33 @@ impl SoundboardWindow {
             snapshot.errors.iter().rev().find(|issue| {
                 issue.target == "soundboard-playback" || issue.target == "soundboard"
             });
-        self.status.set_text(if let Some(issue) = issue { &issue.message }
-            else if snapshot.soundboard_import.is_some() { "Importing sound…" }
-            else if !available { "Choose an available app channel for playback. Add an app source in the mixer if needed." }
-            else { "Sounds play through the selected channel. Use the mixer to choose which mixes hear them." });
+        let message = if let Some(id) = &snapshot.soundboard_loading {
+            let name = library
+                .sounds
+                .iter()
+                .find(|sound| &sound.id == id)
+                .map_or("sound", |sound| sound.name.as_str());
+            format!("Loading {name}? Stop all cancels this load.")
+        } else if let Some(issue) = issue {
+            issue.message.clone()
+        } else if snapshot.soundboard_import.is_some() {
+            "Importing sound?".into()
+        } else if !available {
+            "Choose an available app channel for playback. Add an app source in the mixer if needed.".into()
+        } else if snapshot.soundboard_voices > 0 {
+            format!(
+                "Active sounds: {}. Use the mixer to choose which mixes hear them.",
+                snapshot.soundboard_voices
+            )
+        } else {
+            "Sounds play through the selected channel. Use the mixer to choose which mixes hear them.".into()
+        };
+        self.status.set_text(&message);
+        let can_play = available && snapshot.soundboard_loading.is_none();
         let key = (
             library.clone(),
             sources.clone(),
-            available,
+            can_play,
             snapshot.soundboard_import,
         );
         if self.key.borrow().as_ref() == Some(&key) {
@@ -467,7 +504,7 @@ impl SoundboardWindow {
             let play = gtk::Button::builder()
                 .icon_name("media-playback-start-symbolic")
                 .valign(gtk::Align::Center)
-                .sensitive(available)
+                .sensitive(can_play)
                 .tooltip_text(format!("Play {}", sound.name))
                 .build();
             play.set_widget_name(&format!("soundboard-play-{}", sound.id));

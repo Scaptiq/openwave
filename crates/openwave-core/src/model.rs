@@ -807,6 +807,8 @@ pub enum SetupPhase {
 pub struct AppSnapshot {
     pub soundboard: Observation<Arc<crate::soundboard::library::Library>>,
     pub soundboard_import: Option<CommandId>,
+    pub soundboard_loading: Option<String>,
+    pub soundboard_voices: usize,
     pub pending_soundboard_gain: Option<f32>,
     pub soundboard_output: Option<NodeIdentity>,
     pub revision: u64,
@@ -838,6 +840,8 @@ impl Default for AppSnapshot {
         Self {
             revision: 0,
             soundboard_import: None,
+            soundboard_loading: None,
+            soundboard_voices: 0,
             pending_soundboard_gain: None,
             soundboard_output: None,
             soundboard: Observation::Unknown(OperationError::unavailable(

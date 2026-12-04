@@ -159,6 +159,7 @@ impl Controller {
             thread: Some(thread),
             directory: Some(directory),
         });
+        self.sync_sound_playback_view();
         self.requests
             .get_mut(&id)
             .expect("accepted playback")
@@ -260,6 +261,7 @@ impl Controller {
                 .as_ref()
                 .is_some_and(|thread| thread.is_finished())
         }) {
+            self.sync_sound_playback_view();
             return;
         }
         let mut job = self.sound_load.take().unwrap();
@@ -324,6 +326,7 @@ impl Controller {
         });
         let id = job.id;
         drop(job);
+        self.sync_sound_playback_view();
         if let Err(error) = result {
             self.finish_sound_playback(id, Err(error));
         }
@@ -387,19 +390,40 @@ impl Controller {
     }
 
     pub(super) fn stop_sound_playback(&mut self) -> Result<()> {
+        let mut cancelled = Vec::new();
         if let Some(job) = self.sound_load.take() {
             let id = job.id;
             drop(job);
-            self.finish(id, CommandOutcome::Cancelled);
+            cancelled.push(id);
         }
-        if let Some(mut player) = self.sound_player.take() {
+        let result = if let Some(mut player) = self.sound_player.take() {
             let stopped = player.session.stop();
             for (id, _) in player.pending.drain(..) {
-                self.finish(id, CommandOutcome::Cancelled);
+                cancelled.push(id);
             }
             drop(player);
-            stopped?;
+            stopped
+        } else {
+            Ok(())
+        };
+        self.sync_sound_playback_view();
+        for id in cancelled {
+            self.finish(id, CommandOutcome::Cancelled);
         }
-        Ok(())
+        result
+    }
+
+    fn sync_sound_playback_view(&mut self) {
+        let loading = self.sound_load.as_ref().map(|job| job.sound.clone());
+        let voices = self
+            .sound_player
+            .as_ref()
+            .map_or(0, |player| player.session.active_voices());
+        if self.view.soundboard_loading != loading || self.view.soundboard_voices != voices {
+            self.view.soundboard_loading = loading;
+            self.view.soundboard_voices = voices;
+            self.view.revision = self.view.revision.saturating_add(1);
+            self.dirty = true;
+        }
     }
 }

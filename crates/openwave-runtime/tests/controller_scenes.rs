@@ -1627,6 +1627,8 @@ fn controller_import_publishes_only_after_decode_and_keeps_saved_settings() {
     );
     let stop = f.submit(AppCommand::StopSoundboard);
     assert!(matches!(f.outcome(stop), CommandOutcome::Applied { .. }));
+    assert!(f.handle.snapshot().soundboard_loading.is_none());
+    assert_eq!(f.handle.snapshot().soundboard_voices, 0);
     assert!(!std::fs::read_dir(f.root.path()).unwrap().any(|entry| {
         entry
             .unwrap()
