@@ -22,8 +22,13 @@ Manual selection and scene output recall disable the policy for its listening
 mix; deleting that mix disables it and selects a remaining mix. Unknown or stale
 observations preserve routing. Four local Smart Switch tests and four existing
 output tests pass. A controller regression covers hotplug, stale/unknown graph
-events, recall and removal, but still requires Linux execution. User controls
-are still unimplemented, so this is not yet a usable automatic-output feature.
+events, recall and removal, but still requires Linux execution. Each mix's
+output menu now includes an expandable Smart Switch section: add connected
+outputs, retain disconnected preferences, move priority up/down, remove entries,
+and explicitly enable listening to that mix. Removing the last preference
+disables the policy. A GTK regression covers explicit enablement, reorder,
+removal and silent rendering. These controls still require installed Linux
+execution and visual acceptance; drag-to-reorder is not implemented.
 The behavior baseline is
 [Elgato's Wave Link 3.5 description](https://www.elgato.com/us/en/explorer/products/wave/whats-new-in-wave-link-3-5/).
 

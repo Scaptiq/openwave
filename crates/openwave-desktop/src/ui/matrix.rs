@@ -54,6 +54,7 @@ struct SourceRow {
     meter_key: String,
 }
 struct MixHeader {
+    smart_switch: super::smart_switch::SmartSwitchControls,
     icon: gtk::Box,
     title: gtk::Label,
     subtitle: gtk::Label,
@@ -596,7 +597,14 @@ impl MatrixState {
         let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
         padding(&body, 8, 8);
         body.set_size_request(272, -1);
-        pop.set_child(Some(&body));
+        let menu_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .propagate_natural_width(true)
+            .max_content_height(520)
+            .child(&body)
+            .build();
+        pop.set_child(Some(&menu_scroll));
         menu.set_popover(Some(&pop));
         body.append(&label("Output", 20, "heading"));
         let scroll = gtk::ScrolledWindow::builder()
@@ -610,6 +618,12 @@ impl MatrixState {
             .build();
         output_list.add_css_class("boxed-list");
         scroll.set_child(Some(&output_list));
+        let smart_switch = super::smart_switch::SmartSwitchControls::new(
+            mix.id.clone(),
+            self.latest.clone(),
+            self.submit.clone(),
+        );
+        body.append(&smart_switch.widget);
         let output_names: Rc<RefCell<Vec<String>>> = Rc::default();
         body.append(&label(
             "Select one or more devices. Each device plays one mix.",
@@ -686,6 +700,7 @@ impl MatrixState {
         (
             widget,
             MixHeader {
+                smart_switch,
                 icon,
                 title,
                 subtitle,
@@ -788,6 +803,7 @@ impl MatrixState {
             }
         }
         for (id, header) in self.headers.borrow().iter() {
+            header.smart_switch.render(snapshot);
             if let Some(mix) = snapshot.desired.mixes.get(id) {
                 header.title.set_label(&mix.name);
                 header.title.set_tooltip_text(Some(&mix.name));
