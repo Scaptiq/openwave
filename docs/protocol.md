@@ -257,7 +257,10 @@ Mixed LED/audio batches are refused before I/O, so one operation cannot partly
 change audio before an LED failure. Supported devices report LED observations
 through normal polling; LED read failure leaves audio controls and other
 telemetry usable. Audio configuration and scenes do not synthesize LED state.
-This queue integration awaits Linux regression acceptance. The sidebar now
+The queue integration passed Nix source run
+[47395072242](https://github.com/Scaptiq/openwave/actions/runs/47395072242)
+at `29af07e`: all five debounce targets, mixed-batch refusal, independent
+read-error recovery and transport verification passed. The sidebar now
 provides ring/meter brightness controls and native color dialogs for gain,
 headphones and monitor-mix modes. Rendering never writes; unavailable readings
 disable lighting edits. Out-of-range observed brightness remains unmodified.
