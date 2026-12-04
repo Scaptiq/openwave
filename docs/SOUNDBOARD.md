@@ -158,7 +158,7 @@ worker and output adapter and records the sink monitor. FFmpeg is included in
 the isolated smoke tool set; this does not establish Flatpak codec packaging.
 It requires the existing 96,000-frame stereo peak and 10 ms RMS continuity
 checks at gain 0.5, then checks silence after an acknowledged stop and output
-teardown. This case is registered but has not yet passed Linux CI. It verifies
+teardown. This case passed installed runs `47434260654` and `47434560909`. It verifies
 the transport components, not user-facing import or application mix routing.
 
 The decoder-only revision `5a12c33` passed the Nix source build and both real
@@ -168,14 +168,15 @@ positional-source/failure tests. Revision `39e9e35` passed Nix source run
 `47427558880`, including the worker tests and all three output helper-process
 tests. Revision `878140a` passed Nix source run `47428451929`, including library
 round-trip, external-edit/symlink refusal and import/restart verification. The
-new split-import concurrency test still awaits Linux CI. The worker's exact
+split-import concurrency test also passed subsequent Nix source builds. The worker's exact
 source and two integration tests also pass in an isolated Windows Rust harness:
 ordered controls/dropped acknowledgements, off-thread disk reads, bounded queue
 admission and recovery after a source failure. This does not test PipeWire.
 
 Revision `5d608a8` passed Nix source run `47429903043`, including controller
 import publication and cache lifetime during cancellation/join. The newer
-source-input ownership and controller target-revision regressions await CI.
+source-input ownership and controller target-revision regressions passed later
+Nix source builds, including `47436791407`.
 
 `PlaybackSession` now owns the render worker and output pump together. Controls
 are submitted without writing PCM on the caller thread; cancellation joins both
@@ -214,12 +215,27 @@ controller playback into PipeWire.
 Local GApplication actions now expose sound import, trigger/stop, output,
 gain/policy and a sanitized read-only soundboard state. See ARCHITECTURE.md for
 signatures. Core state projection tests pass locally; new action parsing and
-controller target-selection checks await Linux CI. These enable installed-app
-controller playback testing but do not yet prove it or Stream Deck integration.
+controller target-selection checks passed Nix source run `47436791407`.
+These do not establish Stream Deck integration.
+
+Installed run `47434560909` passed the complete suite, including decoded-WAV
+session playback and Smart Switch replug. Later run `47436197949` passed the
+Soundboard master controls/loading/voice GTK case but caught a one-ULP gain
+change when saving an untouched sound editor. Untouched gain now retains its
+original value; edited percentages divide before converting back to f32.
+The existing precision regression remains unchanged and awaits the corrected run.
+
+The installed harness additionally registers `soundboard-app`: it imports a
+minute-long float WAV via public GApplication actions, deletes the original,
+selects Music, cold-loads and plays through the actual controller and mix path.
+With no external fixture tone running, it records the published Personal mix
+at peak 0.002, changes the live Soundboard gain to 0.5 and requires peak 0.001,
+then stops and requires silence. All three recordings use the existing peak
+and continuity thresholds. This new controller acceptance case awaits Linux CI.
 
 Still required: controller playback acceptance and remaining UI integration,
 channel routing and controls; abandoned-cache and unreferenced-asset cleanup;
-isolated PipeWire playback/continuity tests; images and shortcuts;
+broader PipeWire playback/continuity coverage; images and shortcuts;
 Stream Deck integration; library/media backup; Flatpak decoder packaging; and
 end-to-end playback acceptance. Native/Nix dependency declarations include
 FFmpeg, but this does not establish codec coverage on every distribution.

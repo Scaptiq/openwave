@@ -254,6 +254,121 @@ fn tone() -> Result {
         }
     }
 }
+fn soundboard_app() -> Result {
+    // Exercise the installed controller only through its public actions. The
+    // finite minute-long file outlasts both recordings without a loop shortcut.
+    let source = "/work/controller-sound.wav";
+    let frames = 48000u32 * 60;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend_from_slice(&(36 + frames * 8).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&3u16.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&48000u32.to_le_bytes());
+    wav.extend_from_slice(&384000u32.to_le_bytes());
+    wav.extend_from_slice(&8u16.to_le_bytes());
+    wav.extend_from_slice(&32u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(frames * 8).to_le_bytes());
+    for i in 0..frames {
+        let sample = (0.25 * (std::f64::consts::TAU * (i % 48) as f64 / 48.0).sin()) as f32;
+        wav.extend_from_slice(&sample.to_le_bytes());
+        wav.extend_from_slice(&sample.to_le_bytes());
+    }
+    fs::write(source, wav)?;
+    activate(
+        APP_PATH,
+        "import-sound",
+        Some("('/work/controller-sound.wav', 'Controller fixture')"),
+    )?;
+    let sound = wait_for("controller sound import", || {
+        let snapshot = state("soundboard")?;
+        fs::write(
+            "/work/evidence/soundboard-import.json",
+            serde_json::to_vec_pretty(&snapshot)?,
+        )?;
+        snapshot["sounds"]
+            .as_array()
+            .and_then(|sounds| {
+                sounds
+                    .iter()
+                    .find(|sound| sound["name"] == "Controller fixture")
+            })
+            .and_then(|sound| sound["id"].as_str())
+            .map(str::to_owned)
+            .ok_or_else(|| format!("Import not published: {snapshot}").into())
+    })?;
+    fs::remove_file(source)?;
+    activate(APP_PATH, "set-soundboard-output", Some("'music'"))?;
+    wait_for("owned Soundboard intake", || {
+        let snapshot = state("soundboard")?;
+        if snapshot["output_available"] == true {
+            Ok(())
+        } else {
+            Err(format!("Output not ready: {snapshot}").into())
+        }
+    })?;
+    // Source and send gains use the normal cubic faders: .25 * .5^3 * .4^3.
+    let outcome = (|| -> Result {
+        activate(
+            APP_PATH,
+            "play-sound",
+            Some(&sound.to_variant().print(true)),
+        )?;
+        wait_for("active controller voice", || {
+            let snapshot = state("soundboard")?;
+            if snapshot["active_voices"] == 1 {
+                Ok(())
+            } else {
+                Err(format!("Playback not active: {snapshot}").into())
+            }
+        })?;
+        record(
+            "openwave_capture_personal",
+            "/work/evidence/soundboard-app.f32",
+            0.002,
+        )?;
+        activate(APP_PATH, "set-soundboard-volume", Some("0.5"))?;
+        wait_for("live Soundboard gain", || {
+            let snapshot = state("soundboard")?;
+            if snapshot["gain"] == 0.5 && snapshot["active_voices"] == 1 {
+                Ok(())
+            } else {
+                Err(format!("Gain not applied: {snapshot}").into())
+            }
+        })?;
+        record(
+            "openwave_capture_personal",
+            "/work/evidence/soundboard-app-gain.f32",
+            0.001,
+        )
+    })();
+    let stop = activate(APP_PATH, "stop-soundboard", None);
+    fs::write(
+        "/work/evidence/soundboard-after-playback.json",
+        serde_json::to_vec_pretty(&state("soundboard")?)?,
+    )?;
+    outcome?;
+    stop?;
+    wait_for("controller Soundboard stop", || {
+        let snapshot = state("soundboard")?;
+        if snapshot["active_voices"] == 0 && snapshot["loading_sound"].is_null() {
+            Ok(())
+        } else {
+            Err(format!("Stop not applied: {snapshot}").into())
+        }
+    })?;
+    record(
+        "openwave_capture_personal",
+        "/work/evidence/soundboard-app-stopped.f32",
+        0.0,
+    )?;
+    activate(APP_PATH, "set-soundboard-volume", Some("1.0"))?;
+    activate(APP_PATH, "set-soundboard-output", Some("''"))?;
+    println!("OPENWAVE_SMOKE_SOUNDBOARD_APP_PASSED");
+    Ok(())
+}
 fn soundboard_output() -> Result {
     use openwave_core::{
         model::NodeIdentity,
@@ -1257,6 +1372,7 @@ fn run() -> Result {
         },
         "tone" => tone(),
         "soundboard-output" => soundboard_output(),
+        "soundboard-app" => soundboard_app(),
         "state" => { println!("{}",state(arg(1)?)?); Ok(()) },
         "action" => activate(APP_PATH,arg(1)?,args.get(2).map(String::as_str)),
         "window-action" => activate(&format!("{APP_PATH}/window/{}",arg(1)?),arg(2)?,args.get(3).map(String::as_str)),
