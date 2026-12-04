@@ -18,6 +18,93 @@ struct Device {
 }
 
 #[test]
+fn mk2_capture_tap_is_read_only_firmware_gated_and_omits_serials() {
+    struct TapDevice {
+        profile: ProfileId,
+        version: [u8; 3],
+        tap: u8,
+        calls: Vec<u16>,
+        short: Option<u16>,
+    }
+    impl ProbeDevice for TapDevice {
+        fn profile(&self) -> ProfileId {
+            self.profile
+        }
+        fn read_raw(&mut self, selector: u16, bytes: &mut [u8]) -> Result<usize> {
+            self.calls.push(selector);
+            bytes.fill(0);
+            match selector {
+                0 => {
+                    assert_eq!(bytes.len(), 117);
+                    bytes[5..8].copy_from_slice(&self.version);
+                    bytes[35..41].copy_from_slice(b"SECRET");
+                }
+                1 => {
+                    assert_eq!(bytes.len(), 6);
+                    bytes.fill(0xa5);
+                    bytes[4] = 0xfc | self.tap;
+                }
+                _ => panic!("unexpected block"),
+            }
+            Ok(bytes.len() - usize::from(self.short == Some(selector)))
+        }
+        fn write_config(&mut self, _: &[u8]) -> Result<()> {
+            panic!("capture tap must never write")
+        }
+    }
+    assert!(Args::try_parse_from(["probe", "capture-tap"]).is_ok());
+    for tap in 0..4 {
+        for (profile, version, short, expected_calls, success) in [
+            (ProfileId::WaveXlrMk2, [1, 0, 15], None, vec![0, 1], true),
+            (ProfileId::WaveXlrMk2, [1, 0, 14], None, vec![0], false),
+            (ProfileId::WaveXlrMk2, [2, 0, 0], None, vec![0], false),
+            (ProfileId::XlrDockMk2, [1, 0, 15], None, vec![], false),
+            (ProfileId::WaveXlrMk2, [1, 0, 15], Some(0), vec![0], false),
+            (
+                ProfileId::WaveXlrMk2,
+                [1, 0, 15],
+                Some(1),
+                vec![0, 1],
+                false,
+            ),
+        ] {
+            let mut device = TapDevice {
+                profile,
+                version,
+                tap,
+                short,
+                calls: vec![],
+            };
+            let mut output = Vec::new();
+            let result = execute(
+                &mut device,
+                &ProbeCommand::CaptureTap,
+                &mut Cursor::new(""),
+                &mut output,
+                &AtomicBool::new(false),
+            );
+            assert_eq!(result.is_ok(), success);
+            assert_eq!(device.calls, expected_calls);
+            let output = String::from_utf8(output).unwrap();
+            assert!(!output.contains("SECRET"));
+            if success {
+                let expected = match tap {
+                    0 => "USB capture tap: before hardware DSP (0)",
+                    1 => "USB capture tap: after hardware DSP (1)",
+                    2 => "USB capture tap: after hardware DSP (2)",
+                    _ => "USB capture tap: unknown (3)",
+                };
+                assert!(output.contains(expected));
+            } else {
+                assert!(
+                    output.is_empty(),
+                    "failed reads must not report false state"
+                );
+            }
+        }
+    }
+}
+#[test]
 fn mk2_status_is_read_only_firmware_gated_and_omits_serials() {
     struct StatusDevice {
         profile: ProfileId,

@@ -76,6 +76,8 @@ pub enum ProbeCommand {
     Status,
     /// Read one firmware-gated MK.2 hardware meter sample; no writes or serial output.
     Meters,
+    /// Read the firmware-gated MK.2 USB capture tap; does not switch the signal path.
+    CaptureTap,
     /// Read blocks and report actual lengths; dumps may contain serials.
     Dump {
         #[arg(long, value_parser = integer)]
@@ -104,9 +106,11 @@ impl ProbeCommand {
     /// Validate again for non-CLI callers, before any config read or write.
     pub fn validate(&self, profile: ProfileId) -> Result<()> {
         match self {
-            Self::Status | Self::Meters if profile != ProfileId::WaveXlrMk2 => Err(
-                OperationError::invalid("Telemetry decoding is only available for Wave XLR MK.2"),
-            ),
+            Self::Status | Self::Meters | Self::CaptureTap if profile != ProfileId::WaveXlrMk2 => {
+                Err(OperationError::invalid(
+                    "Telemetry decoding is only available for Wave XLR MK.2",
+                ))
+            }
             Self::Dump { len: 0, .. } => Err(OperationError::invalid(
                 "USB read length must be in 1..65535",
             )),
@@ -183,7 +187,7 @@ pub fn execute(
     let mut primary = [0; MAX_CONFIG_LEN];
     let primary = &mut primary[..config_block(device.profile()).1];
     match command {
-        ProbeCommand::Status | ProbeCommand::Meters => {
+        ProbeCommand::Status | ProbeCommand::Meters | ProbeCommand::CaptureTap => {
             use openwave_core::{hardware_status, protocol::decode_wave_xlr_mk2_info};
             let mut identity = [0; 117];
             let count = device.read_raw(0, &mut identity)?;
@@ -196,7 +200,27 @@ pub fn execute(
                     "Telemetry requires MK.2 firmware 1.0.15 or newer in the 1.x family",
                 ));
             }
-            if matches!(command, ProbeCommand::Meters) {
+            if matches!(command, ProbeCommand::CaptureTap) {
+                use openwave_core::capture_tap::{self, CaptureTap};
+                let mut bytes = [0; capture_tap::LENGTH];
+                let count = device.read_raw(capture_tap::BLOCK, &mut bytes)?;
+                if count != bytes.len() {
+                    return Err(OperationError::unavailable(
+                        "Incomplete MK.2 capture tap read",
+                    ));
+                }
+                let tap = capture_tap::decode(&bytes)?;
+                writeln!(output, "Firmware: {}", info.firmware)?;
+                match tap {
+                    CaptureTap::BeforeDsp => {
+                        writeln!(output, "USB capture tap: before hardware DSP (0)")?
+                    }
+                    CaptureTap::AfterDsp { selector } => {
+                        writeln!(output, "USB capture tap: after hardware DSP ({selector})")?
+                    }
+                    CaptureTap::Unknown => writeln!(output, "USB capture tap: unknown (3)")?,
+                }
+            } else if matches!(command, ProbeCommand::Meters) {
                 use openwave_core::hardware_meters;
                 let mut bytes = [0; hardware_meters::LENGTH];
                 let count = device.read_raw(hardware_meters::BLOCK, &mut bytes)?;

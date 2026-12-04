@@ -21,6 +21,22 @@ Writes are whole-block read-modify-write operations: read the profile's config, 
 
 ## Blocks and encodings
 
+### MK.2 USB capture tap diagnostic
+
+`openwave-probe capture-tap` reads the Wave XLR MK.2 identity and then the
+six-byte monitor block (`0x0001`). Decoding is limited to firmware 1.0.15 or
+newer in the 1.x family. Byte 4 bits 0..1 select capture before hardware DSP
+(`0`), after hardware DSP (`1` or `2`), or an unknown selection (`3`). These
+wire facts follow the [pinned OpenXLR measurement notes](https://github.com/emaspa/openxlr/blob/7f2f512b312851a044bd08b6da607b4c218a64bf/src/OpenXLR.Core/Devices/WaveXlrMk2Device.cs).
+The probe makes no writes, omits serials and produces no state on incomplete
+reads. Other profiles are rejected before USB access. It does not interpret
+the other bits or change the monitor mix.
+
+This diagnostic does not establish a raw Auto Gain session: selecting a
+PipeWire hardware node alone does not bypass the onboard DSP. Temporary tap
+selection still needs serialized ownership, verified restoration on success
+and cancellation, and physical audio validation. No tap setter is exposed.
+
 All multibyte fields below are little-endian.
 
 | Block | `wValue` | `007d` length | `0070` length |

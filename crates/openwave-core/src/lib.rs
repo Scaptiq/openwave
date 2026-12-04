@@ -1,4 +1,5 @@
 pub mod calibration;
+pub mod capture_tap;
 pub mod effects;
 pub mod hardware_dsp;
 pub mod hardware_eq;
