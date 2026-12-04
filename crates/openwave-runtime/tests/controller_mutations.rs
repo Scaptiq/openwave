@@ -182,6 +182,7 @@ impl Rig {
                 default_sink: None,
                 meter_targets: vec![],
                 mix_identities: mixes,
+                source_inputs: IndexMap::new(),
                 errors: vec![],
                 silent_sources: HashMap::new(),
                 revision: self.handle.snapshot().revision,
@@ -825,6 +826,7 @@ fn stale_graph_cannot_restart_a_meter_for_a_previous_capture_binding() {
         }],
         errors: vec![],
         mix_identities: IndexMap::new(),
+        source_inputs: IndexMap::new(),
         silent_sources: HashMap::new(),
         revision,
     };
@@ -1593,6 +1595,7 @@ fn mixed_group_rejects_stale_revision_and_replacement_silence_acknowledgements()
             default_sink: None,
             meter_targets: vec![],
             mix_identities: IndexMap::new(),
+            source_inputs: IndexMap::new(),
             errors: vec![],
             silent_sources: HashMap::new(),
             revision: stale_revision,

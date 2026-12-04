@@ -34,6 +34,53 @@ fn budget(bytes: u64) -> DecodeBudget {
 }
 
 #[test]
+fn one_millisecond_float_wav_decodes_exactly_at_cache_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("tone.wav");
+    let assets = root.path().join("assets");
+    let cache = root.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    let frames: Vec<[f32; 2]> = (0..48)
+        .map(|i| {
+            let sample = (0.25 * (std::f64::consts::TAU * i as f64 / 48.0).sin()) as f32;
+            [sample; 2]
+        })
+        .collect();
+    let mut wav = b"RIFF".to_vec();
+    wav.extend_from_slice(&(36u32 + 48 * 8).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&3u16.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&48000u32.to_le_bytes());
+    wav.extend_from_slice(&384000u32.to_le_bytes());
+    wav.extend_from_slice(&8u16.to_le_bytes());
+    wav.extend_from_slice(&32u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(48u32 * 8).to_le_bytes());
+    for sample in frames.iter().flatten() {
+        wav.extend_from_slice(&sample.to_le_bytes());
+    }
+    fs::write(&source, wav).unwrap();
+    let asset = stage_media(&source, &assets).unwrap();
+    fs::remove_file(source).unwrap();
+    let decoded = decode_media(
+        &assets,
+        &asset,
+        &cache,
+        budget(48 * 8),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(decoded.frame_count(), 48);
+    let mut actual = [[0.0; 2]; 48];
+    assert_eq!(decoded.read_frames(0, &mut actual).unwrap(), 48);
+    assert_eq!(actual.as_slice(), frames.as_slice());
+    drop(decoded);
+    assert_eq!(fs::read_dir(cache).unwrap().count(), 0);
+}
+
+#[test]
 fn imported_library_survives_restart_and_failed_import_does_not_change_metadata() {
     use openwave_runtime::soundboard::LibraryStore;
     let root = tempfile::tempdir().unwrap();

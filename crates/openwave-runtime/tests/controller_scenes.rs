@@ -225,6 +225,7 @@ impl Fixture {
                     observation: Observation::Known(()),
                     captures,
                     streams: vec![],
+                    source_inputs: Default::default(),
                     outputs: vec![],
                     default_sink: None,
                     meter_targets: vec![],

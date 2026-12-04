@@ -132,6 +132,33 @@ fn nonzero_status_is_error_unless_explicitly_requested() {
 }
 
 #[test]
+fn owned_child_returns_bounded_failure_diagnostics_once() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let mut child = OwnedChild::spawn(
+        "sh",
+        &shell("i=0; while [ $i -lt 9000 ]; do printf diagnostic >&2; i=$((i+1)); done; exit 7"),
+        Stdio::null(),
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(status.code(), Some(7));
+    let diagnostics = child.terminate_with_diagnostics().unwrap();
+    assert_eq!(diagnostics.len(), 65536);
+    assert!(diagnostics.starts_with(b"diagnostic"));
+    assert!(child.terminate_with_diagnostics().unwrap().is_empty());
+    wait_dead(child.id());
+}
+
+#[test]
 fn child_stdout_and_drop_have_owned_lifetimes() {
     if rustix::process::geteuid().is_root() {
         return;

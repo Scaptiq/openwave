@@ -130,6 +130,7 @@ impl Fixture {
                 observation: Observation::Known(()),
                 captures: vec![capture],
                 streams: Vec::new(),
+                source_inputs: Default::default(),
                 outputs: Vec::new(),
                 default_sink: None,
                 meter_targets: Vec::new(),
