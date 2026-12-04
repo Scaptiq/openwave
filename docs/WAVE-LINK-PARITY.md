@@ -15,7 +15,12 @@ output removal/reconnect, mute restoration, scenes, repaired links and restart.
 The routing regression also checks that changing only an effect's display name
 preserves its live worker and both mix routes. This supersedes older pending
 acceptance statements for those cases at that commit, not for later edits.
-The subsequent inline name editor still awaits its own completed run.
+The subsequent inline name editor passed the full workflow in
+[run 47377480793](https://github.com/Scaptiq/openwave/actions/runs/47377480793)
+at `415b371`. Its GTK regression verifies draft-only renaming, invalid-name
+rejection and preservation through reorder/removal before Apply. The captured
+editor screenshot was inspected: both name fields and row controls are visible
+without overlap. Copy/paste across channels remains outstanding.
 
 This is not a reliability or hardware-completion claim. Run 47376854537 at
 `ec44f32` failed app-EQ PCM with a brief dropout followed by a transient peak;
