@@ -7,6 +7,21 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Runtime restore inspection now reads a selected archive through a bounded,
+nonblocking, no-follow regular-file reader, validates it, captures the saved
+configuration and returns both decoded archives with their comparison. The
+selected contents remain in memory even if the path is later replaced. Nothing
+is written, no plugin is loaded, and no device is accessed. A future commit step
+must recheck the current configuration and use the inspected target contents.
+Linux tests cover changed routing, unchanged configuration bytes, replacement of
+the selected path, corrupt current/target data, oversize archives, symlinks,
+directories and FIFOs; execution is pending. The four core backup tests still
+pass locally. The inspection is not yet exposed by a controller command or UI.
+
+Installed run 47416800289 at `1260001` again failed the existing pointer-drag
+case with `NoTarget` and zero placement commands. It predates the continuous
+pointer-motion diagnostic in `d950c97`; that run remains in progress.
+
 Restore preview now compares two validated archives without filesystem writes,
 plugin loading or device access. It reports create/replace/remove/unchanged for
 each owned store, plus before/after source, mix, scene and plugin counts. Missing

@@ -1,6 +1,6 @@
 //! Read a persisted configuration snapshot without following file symlinks.
 use openwave_core::{
-    backup::{CONFIG_FILES, ConfigurationBackup, MAX_ARCHIVE_BYTES},
+    backup::{CONFIG_FILES, ConfigurationBackup, MAX_ARCHIVE_BYTES, RestorePreview},
     model::{OperationError, Result},
 };
 use rustix::fs::{Mode, OFlags, open, openat};
@@ -10,6 +10,58 @@ use std::{
     io::{Read, Write},
     path::Path,
 };
+
+/// Validated in-memory contents of the selected archive and the configuration
+/// observed for its preview. This is not authorization to overwrite either one.
+#[derive(Debug)]
+pub struct RestoreInspection {
+    pub current: ConfigurationBackup,
+    pub target: ConfigurationBackup,
+    pub preview: RestorePreview,
+}
+
+/// Read a selected regular archive with a bounded allocation. Never open a
+/// symlink, device or blocking FIFO as a configuration archive.
+pub fn read_archive(path: &Path) -> Result<ConfigurationBackup> {
+    let file = File::from(
+        open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io_error)?,
+    );
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(OperationError::invalid(
+            "Select a regular configuration backup file",
+        ));
+    }
+    if metadata.len() > MAX_ARCHIVE_BYTES as u64 {
+        return Err(OperationError::invalid(
+            "Configuration backup exceeds 64 MiB",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_ARCHIVE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    ConfigurationBackup::decode(&bytes)
+}
+
+/// Serialize this operation with application configuration edits. The returned
+/// target is the exact archive decoded for the preview; a future restore must
+/// use that value rather than reopen the selected path, and must recheck current
+/// configuration before committing. This operation only reads files.
+pub fn inspect_restore(root: &Path, archive: &Path) -> Result<RestoreInspection> {
+    let target = read_archive(archive)?;
+    let current = capture_configuration(root, 0)?;
+    let preview = target.preview_against(&current)?;
+    Ok(RestoreInspection {
+        current,
+        target,
+        preview,
+    })
+}
 
 /// Publish a new archive atomically; existing files are never overwritten.
 pub fn export_configuration(
@@ -133,6 +185,72 @@ pub fn capture_configuration(
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
+    #[test]
+    fn restore_inspection_retains_selected_contents_without_modifying_configuration() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = tempfile::NamedTempFile::new().unwrap();
+        let config_path = root.path().join("mixes.json");
+        let before = br#"{"outputs":{"personal":"speakers"},"future":1}"#;
+        fs::write(&config_path, before).unwrap();
+        // Build a target with a different output while preserving extension data.
+        let mut target = capture_configuration(root.path(), 42).unwrap();
+        target
+            .files
+            .get_mut("mixes.json")
+            .unwrap()
+            .as_mut()
+            .unwrap()["outputs"]["personal"] = serde_json::json!("headphones");
+        fs::write(archive.path(), target.encode().unwrap()).unwrap();
+        let inspection = inspect_restore(root.path(), archive.path()).unwrap();
+        assert_eq!(inspection.target, target);
+        assert_eq!(
+            inspection
+                .preview
+                .files
+                .iter()
+                .find(|file| file.name == "mixes.json")
+                .unwrap()
+                .action,
+            openwave_core::backup::RestoreAction::Replace
+        );
+        assert_eq!(fs::read(&config_path).unwrap(), before);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        // Replacing the chosen file cannot change the contents already inspected.
+        fs::write(archive.path(), b"{corrupt replacement").unwrap();
+        assert_eq!(inspection.target, target);
+        assert!(inspect_restore(root.path(), archive.path()).is_err());
+        assert_eq!(fs::read(&config_path).unwrap(), before);
+        fs::write(archive.path(), target.encode().unwrap()).unwrap();
+        fs::write(&config_path, b"{corrupt current configuration").unwrap();
+        assert!(inspect_restore(root.path(), archive.path()).is_err());
+        assert_eq!(
+            fs::read(&config_path).unwrap(),
+            b"{corrupt current configuration"
+        );
+    }
+
+    #[test]
+    fn archive_reader_rejects_oversize_corrupt_symlink_directory_and_fifo() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("archive.json");
+        fs::write(&path, b"{broken").unwrap();
+        assert!(read_archive(&path).is_err());
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(MAX_ARCHIVE_BYTES as u64 + 1)
+            .unwrap();
+        assert!(read_archive(&path).is_err());
+        fs::remove_file(&path).unwrap();
+        symlink("missing-target", &path).unwrap();
+        assert!(read_archive(&path).is_err());
+        fs::remove_file(&path).unwrap();
+        assert!(read_archive(directory.path()).is_err());
+        rustix::fs::mkfifoat(rustix::fs::CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
+        assert!(read_archive(&path).is_err());
+    }
+
     #[test]
     fn capture_preserves_missing_files_and_unknown_fields_without_writes() {
         let root = tempfile::tempdir().unwrap();
