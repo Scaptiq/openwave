@@ -7,6 +7,22 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+The calibration UI now offers a separate device-dynamics review when measured
+speech and observed MK.2 controls support a candidate. That review lists all ten
+parameters, explains that expander/compressor are enabled without changing gain
+or host effects, and defaults to keeping current settings. The controller
+requires this review before acceptance, expires the proposal on observed
+input/dynamics changes, sends the guarded queue operation and waits for device
+completion. Controller tests cover premature acceptance, success, readback
+failure and changed enable flags; the private GTK case also checks the review
+buttons/text and captures `mk2-calibration-dynamics.png`. These new integration
+checks await Linux. No physical DSP/acoustic acceptance is claimed.
+
+Nix source run 47406715676 at `7659b7f` passed both direct dynamics application
+regressions: stale/incomplete proposals are refused and fresh unrelated settings
+survive verified writes, including the failed/short/ignored-write paths.
+This precedes the queue and UI integration revisions.
+
 Nix source run 47405970469 at `3bc08a7` passed, including explicit gain
 acceptance and success/error completion in the controller. The GTK gain-review
 case is ignored in that runner; installed run 47405970413 is still pending.

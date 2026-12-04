@@ -874,3 +874,144 @@ fn mk2_gain_needs_explicit_acceptance_and_completes_only_after_device_result() {
         ));
     }
 }
+
+#[test]
+fn mk2_dynamics_requires_review_and_verified_completion_and_expires_on_change() {
+    use openwave_core::calibration::{
+        Mk2DynamicsReference, Mk2DynamicsSettings, propose_mk2_dynamics,
+    };
+    for failure in 0..3 {
+        let mut f = Fixture::new(Some(1));
+        let mut unit = connect_mk2(&mut f);
+        let mut state = unit.state.known().unwrap().clone();
+        state.hardware_dynamics = Some(
+            propose_mk2_dynamics(&[-70.0; 180], &[-25.0; 300])
+                .unwrap()
+                .parameters,
+        );
+        state.expander = Some(false);
+        state.compressor = Some(false);
+        unit.state = Observation::Known(state.clone());
+        f.incoming.send(BackendEvent::Unit(unit.clone())).unwrap();
+        f.until(|s| {
+            s.units
+                .iter()
+                .any(|u| u.id == unit.id && u.state == unit.state)
+        });
+        let original = f.bytes();
+        let token = f.start();
+        let noise = f.recording_for_unit(&token, false, Some(unit.id));
+        f.complete(&token, metrics(-65.0));
+        assert!(matches!(f.outcome(noise), CommandOutcome::Applied { .. }));
+        let speech = f.recording_for_unit(&token, true, Some(unit.id));
+        f.complete(&token, metrics(-20.0));
+        assert!(matches!(f.outcome(speech), CommandOutcome::Applied { .. }));
+        let review = f.until(|s| {
+            s.calibration
+                .as_ref()
+                .is_some_and(|c| c.dynamics_proposal.is_some())
+        });
+        let proposal = review
+            .calibration
+            .as_ref()
+            .unwrap()
+            .dynamics_proposal
+            .as_ref()
+            .unwrap()
+            .clone();
+        assert!(matches!(
+            f.submit(AppCommand::AcceptCalibrationDynamics {
+                token: token.clone()
+            }),
+            CommandOutcome::Rejected(_)
+        ));
+        assert!(matches!(
+            f.submit(AppCommand::ReviewCalibrationDynamics {
+                token: token.clone()
+            }),
+            CommandOutcome::Applied { .. }
+        ));
+        f.until(|s| {
+            matches!(
+                s.calibration.as_ref().map(|c| &c.phase),
+                Some(CalibrationPhase::DynamicsReview)
+            )
+        });
+        assert!(
+            !f.commands
+                .try_iter()
+                .any(|c| matches!(c, BackendCommand::Device { .. }))
+        );
+        if failure == 2 {
+            let mut changed = state.clone();
+            changed.expander = Some(true);
+            let mut changed_unit = unit.clone();
+            changed_unit.state = Observation::Known(changed);
+            f.incoming.send(BackendEvent::Unit(changed_unit)).unwrap();
+            f.expired();
+            assert!(matches!(
+                f.submit(AppCommand::AcceptCalibrationDynamics { token }),
+                CommandOutcome::Rejected(_)
+            ));
+            assert!(
+                !f.commands
+                    .try_iter()
+                    .any(|c| matches!(c, BackendCommand::Device { .. }))
+            );
+            assert_eq!(f.bytes(), original);
+            continue;
+        }
+        let apply = f
+            .handle
+            .submit(AppCommand::AcceptCalibrationDynamics {
+                token: token.clone(),
+            })
+            .unwrap();
+        let job = loop {
+            if let BackendCommand::Device {
+                job,
+                unit: actual,
+                settings,
+            } = f.commands.recv_timeout(Duration::from_secs(3)).unwrap()
+            {
+                assert_eq!(actual, unit.id);
+                assert_eq!(
+                    settings,
+                    vec![DeviceSetting::CalibrationDynamics {
+                        reference: Mk2DynamicsReference::from_state(&state).unwrap(),
+                        settings: Mk2DynamicsSettings::from_dynamics(&proposal.parameters).unwrap(),
+                    }]
+                );
+                break job;
+            }
+        };
+        let result = if failure == 1 {
+            Err(OperationError::unavailable("fixture readback mismatch"))
+        } else {
+            state.hardware_dynamics = Some(proposal.parameters);
+            state.expander = Some(true);
+            state.compressor = Some(true);
+            Ok(state)
+        };
+        f.incoming
+            .send(BackendEvent::DeviceFinished {
+                job,
+                unit: unit.id,
+                result,
+            })
+            .unwrap();
+        assert_eq!(
+            matches!(f.outcome(apply), CommandOutcome::Applied { .. }),
+            failure == 0
+        );
+        assert_eq!(
+            f.bytes(),
+            original,
+            "device dynamics must not silently enable host processing"
+        );
+        assert!(matches!(
+            f.submit(AppCommand::AcceptCalibrationDynamics { token }),
+            CommandOutcome::Rejected(_)
+        ));
+    }
+}

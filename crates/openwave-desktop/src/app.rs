@@ -1026,6 +1026,7 @@ impl AppUi {
             CalibrationPhase::RecordingNoise => ("Recording room noise", "Please stay quiet.".to_string()),
             CalibrationPhase::SpeechReady => ("Measure speech", "Speak normally for five seconds after pressing Record.".to_string()),
             CalibrationPhase::RecordingSpeech => ("Recording speech", "Speak normally.".to_string()),
+            CalibrationPhase::DynamicsReview => ("Review device effects", "Enable the microphone's expander and compressor at the measured input gain. Software effects and microphone gain stay unchanged. These are OpenWave speech presets.".to_string()),
             CalibrationPhase::GainReview => ("Review microphone gain", "Speech was measured. Set microphone gain before configuring software effects.".to_string()),
             CalibrationPhase::Review { summary, .. } => ("Review calibration", summary.clone()),
             CalibrationPhase::Expired(message) => ("Calibration expired", format!("{message}\n\nNo proposed settings were applied. Repeat the measurements with the current input.")),
@@ -1042,6 +1043,20 @@ impl AppUi {
                 body.push_str("\nThe device gain limit prevents reaching the target level.");
             }
         }
+        let dynamics_available = calibration.dynamics_proposal.is_some();
+        if matches!(calibration.phase, CalibrationPhase::DynamicsReview) {
+            if let Some(proposal) = &calibration.dynamics_proposal {
+                body.push_str("\n");
+                for parameter in openwave_core::hardware_dsp::DspParameter::ALL {
+                    body.push_str(&format!(
+                        "\n{}: {} {}",
+                        parameter.title(),
+                        proposal.parameters[&parameter],
+                        parameter.suffix()
+                    ));
+                }
+            }
+        }
         let dialog = adw::AlertDialog::builder()
             .heading(heading)
             .body(&body)
@@ -1050,7 +1065,9 @@ impl AppUi {
             "cancel",
             if matches!(
                 calibration.phase,
-                CalibrationPhase::Review { .. } | CalibrationPhase::GainReview
+                CalibrationPhase::Review { .. }
+                    | CalibrationPhase::GainReview
+                    | CalibrationPhase::DynamicsReview
             ) {
                 "Keep current settings"
             } else {
@@ -1073,6 +1090,15 @@ impl AppUi {
                 spinner.start();
                 dialog.set_extra_child(Some(&spinner));
             }
+            CalibrationPhase::DynamicsReview => {
+                if dynamics_available {
+                    dialog.add_response("apply-dynamics", "Apply device effects");
+                    dialog.set_response_appearance(
+                        "apply-dynamics",
+                        adw::ResponseAppearance::Suggested,
+                    );
+                }
+            }
             CalibrationPhase::Expired(_) | CalibrationPhase::GainReview => {}
         }
         if gain_available {
@@ -1081,6 +1107,14 @@ impl AppUi {
             if matches!(calibration.phase, CalibrationPhase::Review { .. }) {
                 dialog.set_response_appearance("apply", adw::ResponseAppearance::Default);
             }
+        }
+        if dynamics_available
+            && matches!(
+                calibration.phase,
+                CalibrationPhase::Review { .. } | CalibrationPhase::GainReview
+            )
+        {
+            dialog.add_response("review-dynamics", "Review device effects");
         }
         let token = calibration.token.clone();
         let phase = calibration.phase.clone();
@@ -1093,6 +1127,16 @@ impl AppUi {
                 return;
             }
             let command = match (response, &phase) {
+                ("review-dynamics", _) if dynamics_available => {
+                    AppCommand::ReviewCalibrationDynamics {
+                        token: token.clone(),
+                    }
+                }
+                ("apply-dynamics", CalibrationPhase::DynamicsReview) if dynamics_available => {
+                    AppCommand::AcceptCalibrationDynamics {
+                        token: token.clone(),
+                    }
+                }
                 ("apply-gain", _) if gain_available => AppCommand::AcceptCalibrationGain {
                     token: token.clone(),
                 },
@@ -1209,6 +1253,7 @@ mod tests {
             token,
             phase: CalibrationPhase::GainReview,
             gain_proposal: Some(gain),
+            dynamics_proposal: None,
         };
         ui.render_calibration(Some(&snapshot));
         let dialog = ui.calibration_dialog.borrow().as_ref().unwrap().clone();
@@ -1240,6 +1285,43 @@ mod tests {
                         "-window",
                         "root",
                         "/work/evidence/mk2-calibration-gain.png"
+                    ])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        snapshot.dynamics_proposal = Some(
+            openwave_core::calibration::propose_mk2_dynamics(&[-65.0; 180], &[-20.0; 300]).unwrap(),
+        );
+        ui.render_calibration(Some(&snapshot));
+        let dialog = ui.calibration_dialog.borrow().as_ref().unwrap().clone();
+        assert!(dialog.has_response("review-dynamics"));
+        assert!(!dialog.has_response("apply-dynamics"));
+        snapshot.phase = CalibrationPhase::DynamicsReview;
+        ui.render_calibration(Some(&snapshot));
+        let dialog = ui.calibration_dialog.borrow().as_ref().unwrap().clone();
+        assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
+        assert!(dialog.has_response("apply-dynamics"));
+        assert!(!dialog.has_response("apply") && !dialog.has_response("apply-gain"));
+        assert!(dialog.body().contains("Expander Threshold: -57 dB"));
+        assert!(dialog.body().contains("Compressor Makeup: 0 dB"));
+        if std::env::var("OPENWAVE_SMOKE_SANDBOX").as_deref() == Ok("1") {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < deadline {
+                while glib::MainContext::default().pending() {
+                    glib::MainContext::default().iteration(false);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                std::process::Command::new("timeout")
+                    .args([
+                        "5",
+                        "import",
+                        "-window",
+                        "root",
+                        "/work/evidence/mk2-calibration-dynamics.png"
                     ])
                     .status()
                     .unwrap()

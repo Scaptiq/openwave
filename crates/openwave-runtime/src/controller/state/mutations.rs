@@ -459,6 +459,12 @@ impl Controller {
             AppCommand::StartCalibration { source } => self.start_calibration(&source)?,
             AppCommand::RecordNoise { token } => self.record_calibration(id, &token, false)?,
             AppCommand::RecordSpeech { token } => self.record_calibration(id, &token, true)?,
+            AppCommand::ReviewCalibrationDynamics { token } => {
+                self.review_calibration_dynamics(&token)?
+            }
+            AppCommand::AcceptCalibrationDynamics { token } => {
+                self.accept_calibration_dynamics(id, &token)?
+            }
             AppCommand::AcceptCalibrationGain { token } => {
                 self.accept_calibration_gain(id, &token)?
             }
