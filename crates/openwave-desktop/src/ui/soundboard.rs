@@ -1,10 +1,11 @@
+use super::components::scale::SnapshotScale;
 use crate::Submit;
 use adw::prelude::*;
 use openwave_core::{
     model::*,
     soundboard::{PlaybackMode, library::Library},
 };
-use openwave_runtime::controller::AppCommand;
+use openwave_runtime::controller::{AppCommand, EditTiming};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -16,6 +17,10 @@ pub(crate) struct SoundboardWindow {
     body: gtk::Box,
     status: gtk::Label,
     import: gtk::Button,
+    gain: SnapshotScale<()>,
+    multiple: gtk::CheckButton,
+    rendered_multiple: Cell<Option<bool>>,
+    updating: Rc<Cell<bool>>,
     chooser_open: Cell<bool>,
     latest: RefCell<Arc<AppSnapshot>>,
     key: RefCell<
@@ -113,6 +118,24 @@ mod tests {
         assert!(
             matches!(commands.borrow_mut().remove(0), AppCommand::PlaySound { sound } if sound == "applause")
         );
+        view.gain.widget.set_value(35.0);
+        assert!(
+            matches!(commands.borrow_mut().remove(0), AppCommand::SetSoundboardGain { gain, timing: EditTiming::Debounced } if (gain - 0.35).abs() < 0.001)
+        );
+        view.multiple.set_active(true);
+        assert!(matches!(
+            commands.borrow_mut().remove(0),
+            AppCommand::SetSoundboardMultiple { enabled: true }
+        ));
+        let unchanged = view.latest.borrow().clone();
+        view.render(unchanged);
+        assert_eq!(
+            view.gain.widget.value(),
+            35.0,
+            "an unchanged snapshot must not undo an in-flight adjustment"
+        );
+        assert!(view.multiple.is_active());
+        assert!(commands.borrow().is_empty(), "render must not submit edits");
         let mode = descendants::<gtk::DropDown>(&view.window)
             .into_iter()
             .find(|dropdown| dropdown.widget_name() != "soundboard-output")
@@ -175,6 +198,44 @@ impl SoundboardWindow {
             .margin_bottom(12)
             .build();
         content.append(&status);
+        let settings = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        settings.set_margin_start(20);
+        settings.set_margin_end(20);
+        settings.set_margin_bottom(16);
+        let volume_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        volume_row.append(&gtk::Label::new(Some("Soundboard volume")));
+        let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
+        scale.set_hexpand(true);
+        scale.set_draw_value(true);
+        scale.set_digits(0);
+        scale.set_widget_name("soundboard-volume");
+        scale.update_property(&[gtk::accessible::Property::Label(
+            "Soundboard volume, percent",
+        )]);
+        volume_row.append(&scale);
+        settings.append(&volume_row);
+        let gain = SnapshotScale::new(scale);
+        let gain_submit = submit.clone();
+        gain.connect_changed(move |value| {
+            gain_submit(AppCommand::SetSoundboardGain {
+                gain: value as f32 / 100.0,
+                timing: EditTiming::Debounced,
+            })
+        });
+        let multiple = gtk::CheckButton::with_label("Play different sounds at the same time");
+        multiple.set_widget_name("soundboard-multiple");
+        let updating = Rc::new(Cell::new(false));
+        let guard = updating.clone();
+        let multiple_submit = submit.clone();
+        multiple.connect_toggled(move |check| {
+            if !guard.get() {
+                multiple_submit(AppCommand::SetSoundboardMultiple {
+                    enabled: check.is_active(),
+                });
+            }
+        });
+        settings.append(&multiple);
+        content.append(&settings);
         let body = gtk::Box::new(gtk::Orientation::Vertical, 18);
         body.set_margin_start(20);
         body.set_margin_end(20);
@@ -191,6 +252,10 @@ impl SoundboardWindow {
             body,
             status,
             import,
+            gain,
+            multiple,
+            rendered_multiple: Cell::new(None),
+            updating,
             chooser_open: Cell::new(false),
             latest: RefCell::new(snapshot.clone()),
             key: RefCell::new(None),
@@ -263,6 +328,22 @@ impl SoundboardWindow {
     pub fn render(&self, snapshot: Arc<AppSnapshot>) {
         *self.latest.borrow_mut() = snapshot.clone();
         let active = matches!(snapshot.lifecycle, Lifecycle::Starting | Lifecycle::Running);
+        let editable = active && snapshot.soundboard.known().is_some();
+        self.gain.widget.set_sensitive(editable);
+        self.multiple.set_sensitive(editable);
+        self.gain.render(snapshot.soundboard.known().map(|library| {
+            (
+                (),
+                snapshot.pending_soundboard_gain.unwrap_or(library.gain) as f64 * 100.0,
+            )
+        }));
+        if let Some(library) = snapshot.soundboard.known() {
+            if self.rendered_multiple.replace(Some(library.multiple)) != Some(library.multiple) {
+                self.updating.set(true);
+                self.multiple.set_active(library.multiple);
+                self.updating.set(false);
+            }
+        }
         self.import.set_sensitive(
             active && snapshot.soundboard_import.is_none() && snapshot.soundboard.known().is_some(),
         );

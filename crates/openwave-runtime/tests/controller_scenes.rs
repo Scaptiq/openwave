@@ -1443,6 +1443,39 @@ fn backup_export_uses_persisted_stores_and_never_overwrites_existing_files() {
 }
 
 #[test]
+fn soundboard_volume_coalesces_without_overwriting_other_settings() {
+    use openwave_runtime::controller::EditTiming;
+    let mut f = Fixture::new(json!({"name":"Recall"}), None);
+    let first = f.submit(AppCommand::SetSoundboardGain {
+        gain: 0.2,
+        timing: EditTiming::Debounced,
+    });
+    let policy = f.submit(AppCommand::SetSoundboardMultiple { enabled: true });
+    let last = f.submit(AppCommand::SetSoundboardGain {
+        gain: 0.7,
+        timing: EditTiming::Debounced,
+    });
+    assert!(matches!(f.outcome(first), CommandOutcome::Cancelled));
+    assert!(matches!(f.outcome(policy), CommandOutcome::Applied { .. }));
+    assert!(matches!(f.outcome(last), CommandOutcome::Applied { .. }));
+    let snapshot = f.handle.snapshot();
+    let library = snapshot.soundboard.known().unwrap();
+    assert_eq!(library.gain, 0.7);
+    assert!(library.multiple);
+    assert!(snapshot.pending_soundboard_gain.is_none());
+    let saved = std::fs::read(f.root.path().join("soundboard.json")).unwrap();
+    let invalid = f.submit(AppCommand::SetSoundboardGain {
+        gain: f32::NAN,
+        timing: EditTiming::Debounced,
+    });
+    assert!(matches!(f.outcome(invalid), CommandOutcome::Rejected(_)));
+    assert_eq!(
+        std::fs::read(f.root.path().join("soundboard.json")).unwrap(),
+        saved
+    );
+}
+
+#[test]
 fn soundboard_edits_publish_persisted_state_and_reject_stale_views() {
     use openwave_core::soundboard::library::{Category, Library};
     let mut f = Fixture::new(json!({"name":"Recall"}), None);

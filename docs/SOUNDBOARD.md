@@ -40,7 +40,12 @@ preserve both gain and simultaneous-playback policy. That exact worker test
 passes in the Windows harness; Linux/controller verification is pending.
 The initial GTK Soundboard window is available from the application menu. It
 offers native file import/cancellation, app-channel selection, the four playback
-modes, trigger buttons and Stop all. Rendering does not submit mutations; edits
+modes, trigger buttons, master volume, simultaneous-playback policy and Stop all.
+Volume commands coalesce for 150 ms before saving; gain and policy edits apply
+to current metadata instead of overwriting unrelated pending changes. The
+snapshot exposes the pending volume, and persistent controls avoid rolling back
+in-flight input when an unchanged observation arrives. New controller and GTK
+regressions for these controls await Linux CI. Rendering does not submit mutations; edits
 retain the controller's stale-library guard. Playback is disabled without a
 current output target. A registered GTK regression checks command dispatch and
 captures `soundboard.png`; compilation, interaction and visual acceptance of

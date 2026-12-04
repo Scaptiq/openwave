@@ -70,6 +70,7 @@ fn setting_field(setting: DeviceSetting) -> SettingField {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum PendingKey {
+    SoundboardGain,
     Device(UnitId, SettingField),
     Cell(SourceId, MixId),
     Fx(SourceId),
@@ -883,10 +884,14 @@ impl Controller {
         }
     }
     fn refresh_pending_view(&mut self) {
+        self.view.pending_soundboard_gain = None;
         let mut cells = IndexMap::new();
         let mut effects = IndexMap::new();
         for edit in self.pending.values() {
             match &edit.command {
+                AppCommand::SetSoundboardGain { gain, .. } => {
+                    self.view.pending_soundboard_gain = Some(*gain)
+                }
                 AppCommand::SetCell {
                     source,
                     mix,

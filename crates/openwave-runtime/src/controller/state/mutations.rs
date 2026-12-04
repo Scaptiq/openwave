@@ -25,6 +25,36 @@ impl Controller {
     }
     fn execute(&mut self, id: CommandId, command: AppCommand) -> Result<()> {
         match command {
+            AppCommand::SetSoundboardGain { gain, timing } => {
+                self.store.preferences.require_writable()?;
+                if !gain.is_finite() || !(0.0..=1.0).contains(&gain) {
+                    return Err(OperationError::invalid(
+                        "Soundboard volume must be between 0 and 100 percent",
+                    ));
+                }
+                if self.soundboard.is_none() {
+                    return Err(OperationError::unavailable(
+                        "Soundboard library is unavailable",
+                    ));
+                }
+                if timing == EditTiming::Debounced {
+                    self.defer(
+                        PendingKey::SoundboardGain,
+                        id,
+                        AppCommand::SetSoundboardGain {
+                            gain,
+                            timing: EditTiming::Immediate,
+                        },
+                        Duration::from_millis(150),
+                    );
+                } else {
+                    self.cancel_pending(|key| *key == PendingKey::SoundboardGain);
+                    self.edit_soundboard_settings(Some(gain), None)?;
+                }
+            }
+            AppCommand::SetSoundboardMultiple { enabled } => {
+                self.edit_soundboard_settings(None, Some(enabled))?
+            }
             AppCommand::PlaySound { sound } => self.start_sound_playback(id, sound)?,
             AppCommand::StopSoundboard => self.stop_sound_playback()?,
             AppCommand::ImportSound {
@@ -38,6 +68,7 @@ impl Controller {
                 self.cancel_sound_import(import)?;
             }
             AppCommand::ReloadSoundboard => {
+                self.cancel_pending(|key| *key == PendingKey::SoundboardGain);
                 self.view.soundboard_output = None;
                 let root = self.store.matrix.path().parent().ok_or_else(|| {
                     OperationError::invalid("Configuration directory is unavailable")

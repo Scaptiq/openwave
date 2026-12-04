@@ -27,6 +27,13 @@ pub enum EditTiming {
 }
 #[derive(Debug, Clone)]
 pub enum AppCommand {
+    SetSoundboardGain {
+        gain: f32,
+        timing: EditTiming,
+    },
+    SetSoundboardMultiple {
+        enabled: bool,
+    },
     PlaySound {
         sound: String,
     },
