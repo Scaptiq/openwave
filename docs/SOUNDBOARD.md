@@ -366,3 +366,15 @@ by ID once instead of performing a full-library search for every sound. The
 asset/frame-count/image identity checks remain unchanged; this avoids quadratic
 lookup work on the controller thread for large libraries. Existing metadata
 forgery and persistence tests cover that contract; the optimization awaits CI.
+
+Foreground keyboard shortcuts now have editor input and GTK application bindings
+to the existing `play-sound` action. The Soundboard window joins the application's
+window set. Shortcuts are canonicalized; plain typing keys require Ctrl/Alt/Super
+or Meta, while function keys can stand alone. The editor rejects collisions in
+its observed library, and runtime bindings disable all normalized duplicates in
+externally edited metadata. Existing application accelerators are not overwritten.
+Bindings are removed while loading, without a current output, on shutdown or when
+the entry disappears/changes. This does not implement global/background shortcuts.
+Registered GTK tests cover normalization, rebinding, conflict refusal, target loss
+and editor validation. Compilation, real keypress playback and visual acceptance
+of these new controls remain pending.

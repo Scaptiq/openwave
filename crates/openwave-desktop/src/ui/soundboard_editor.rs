@@ -88,6 +88,8 @@ impl Number {
 struct Form {
     original: Sound,
     name: adw::EntryRow,
+    shortcut: adw::EntryRow,
+    other_shortcuts: Vec<String>,
     category: adw::ComboRow,
     category_ids: Vec<Option<String>>,
     start: Number,
@@ -100,6 +102,16 @@ impl Form {
     fn read(&self) -> Result<Sound> {
         let mut sound = self.original.clone();
         sound.name = self.name.text().trim().to_owned();
+        sound.shortcut = crate::sound_shortcuts::normalize(&self.shortcut.text())?;
+        if sound
+            .shortcut
+            .as_ref()
+            .is_some_and(|shortcut| self.other_shortcuts.contains(shortcut))
+        {
+            return Err(OperationError::invalid(
+                "This shortcut is already assigned to another sound.",
+            ));
+        }
         sound.category = self
             .category_ids
             .get(self.category.selected() as usize)
@@ -162,6 +174,7 @@ pub(super) fn edit(
     parent: &impl IsA<gtk::Widget>,
     sound: Sound,
     categories: &[Category],
+    sounds: &[Sound],
     submit: Submit,
 ) -> adw::Dialog {
     let (dialog, navigation) = navigation_dialog("Edit sound", 480, 620);
@@ -202,6 +215,19 @@ pub(super) fn edit(
         .build();
     category.set_widget_name("soundboard-edit-category");
     details.add(&category);
+    let shortcut = adw::EntryRow::builder()
+        .title("Shortcut")
+        .text(sound.shortcut.as_deref().unwrap_or(""))
+        .build();
+    shortcut.set_widget_name("soundboard-edit-shortcut");
+    details.add(&shortcut);
+    details.set_description(Some("Shortcuts work while OpenWave is active. Use <Control>F8 or F8, for example. Leave empty to remove."));
+    let other_shortcuts = sounds
+        .iter()
+        .filter(|other| other.id != sound.id)
+        .filter_map(|other| other.shortcut.as_deref())
+        .filter_map(|shortcut| crate::sound_shortcuts::normalize(shortcut).ok().flatten())
+        .collect();
     body.append(&details);
     let level = adw::PreferencesGroup::builder().title("Volume").build();
     let gain = number(
@@ -271,6 +297,8 @@ pub(super) fn edit(
     let form = Rc::new(Form {
         original: sound,
         name,
+        shortcut,
+        other_shortcuts,
         category,
         category_ids,
         start,
@@ -315,6 +343,8 @@ pub(super) fn edit(
     }
     let changed = validate.clone();
     form.name.connect_changed(move |_| changed());
+    let changed = validate.clone();
+    form.shortcut.connect_changed(move |_| changed());
     validate();
     let weak = dialog.downgrade();
     save.connect_clicked(move |_| {
@@ -465,7 +495,7 @@ mod tests {
             id: "effects".into(),
             name: "Effects".into(),
         }];
-        let dialog = edit(&window, sound.clone(), &categories, submit.clone());
+        let dialog = edit(&window, sound.clone(), &categories, &[], submit.clone());
         mapped(&dialog);
         let button = |dialog: &adw::Dialog| {
             descendants::<gtk::Button>(dialog)
@@ -487,8 +517,16 @@ mod tests {
             unchanged, sound,
             "formatting must not quantize untouched metadata"
         );
-        let dialog = edit(&window, sound.clone(), &categories, submit);
+        let dialog = edit(&window, sound.clone(), &categories, &[], submit);
         mapped(&dialog);
+        let shortcut = descendants::<adw::EntryRow>(&dialog)
+            .into_iter()
+            .find(|row| row.widget_name() == "soundboard-edit-shortcut")
+            .unwrap();
+        shortcut.set_text("a");
+        assert!(!button(&dialog).is_sensitive());
+        shortcut.set_text("F8");
+        assert!(button(&dialog).is_sensitive());
         descendants::<adw::ComboRow>(&dialog)
             .into_iter()
             .find(|row| row.widget_name() == "soundboard-edit-category")
@@ -536,6 +574,7 @@ mod tests {
             panic!("expected sound edit");
         };
         assert_eq!(changed.category.as_deref(), Some("effects"));
+        assert_eq!(changed.shortcut.as_deref(), Some("F8"));
         assert_eq!(
             (
                 changed.playback.start,

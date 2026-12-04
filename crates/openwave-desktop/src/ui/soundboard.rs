@@ -358,6 +358,9 @@ impl SoundboardWindow {
             .hide_on_close(true)
             .build();
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        if let Some(app) = parent.as_ref().application() {
+            window.set_application(Some(&app));
+        }
         let header = adw::HeaderBar::new();
         header.set_title_widget(Some(&adw::WindowTitle::new("Soundboard", "")));
         let import = gtk::Button::with_label("Import sound…");
@@ -852,13 +855,14 @@ impl SoundboardWindow {
                 edit.set_widget_name(&format!("soundboard-edit-{}", sound.id));
                 let (submit, edit_sound, parent) =
                     (self.submit.clone(), sound.clone(), self.window.downgrade());
-                let categories = library.categories.clone();
+                let edit_library = library.clone();
                 edit.connect_clicked(move |_| {
                     if let Some(parent) = parent.upgrade() {
                         super::soundboard_editor::edit(
                             &parent,
                             edit_sound.clone(),
-                            &categories,
+                            &edit_library.categories,
+                            &edit_library.sounds,
                             submit.clone(),
                         );
                     }
