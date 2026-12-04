@@ -7,6 +7,17 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+The core now derives an onboard MK.2 dynamics candidate from raw measurements
+at unchanged input gain. Expander threshold is noise +8 dB, capped six dB below
+quiet speech and rounded downward; measurements outside the hardware's lower
+threshold range are refused. Compressor threshold is loud speech -6 dB, rounded
+downward. Ratios/timing/range are explicit OpenWave speech presets (expander
+2:1, 5/150 ms, 20 dB range; compressor 3:1, 10/150 ms, zero makeup), not inferred
+vendor settings. Fourteen local calibration tests pass, including hardware wire
+roundtrip, reserved-field preservation and refusal of unsafe measurements. This
+candidate is not yet exposed or applied; guarded application, confirmation,
+onboard EQ/tone proposals and physical acoustic validation remain outstanding.
+
 Installed run 47403027931 at `4f36d18` passed 20 GTK cases and all 23
 strict PCM reports, each checking 96,000 frames with 480-frame RMS windows.
 The simultaneous EQ-bypass intake, mix and output recordings passed. This

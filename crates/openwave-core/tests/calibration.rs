@@ -260,3 +260,55 @@ fn mk2_auto_gain_can_raise_clear_quiet_speech_but_cannot_improve_poor_snr() {
     assert!(upper.hardware_limited);
     assert_eq!(upper.predicted_loud_voice_dbfs, -35.0);
 }
+
+#[test]
+fn mk2_dynamics_proposal_respects_speech_reserve_and_wire_roundtrip() {
+    use openwave_core::{
+        calibration::propose_mk2_dynamics,
+        hardware_dsp::{self, DspParameter::*},
+    };
+    for floor in [-100.0, -75.0, -60.3, -45.0, -30.0] {
+        for quiet in [-54.0, -40.3, -25.0, -10.0] {
+            if quiet - floor < 18.0 {
+                continue;
+            }
+            let mut speech = vec![quiet; 300];
+            speech[150..].fill(-8.3_f64.max(quiet));
+            let proposal = propose_mk2_dynamics(&[floor; 180], &speech).unwrap();
+            assert!(proposal.parameters[&ExpanderThreshold] <= quiet - 6.0);
+            assert_eq!(proposal.parameters[&CompressorMakeup], 0.0);
+            let mut bytes = [0xa5; 38];
+            let original = bytes;
+            for (&parameter, &value) in &proposal.parameters {
+                parameter.write(&mut bytes, value).unwrap();
+            }
+            assert_eq!(hardware_dsp::decode(&bytes).unwrap(), proposal.parameters);
+            // Flags, gain, voice tuning and EQ must not become implicit DSP edits.
+            for index in [0, 1, 2, 10, 18, 19, 20, 37] {
+                assert_eq!(bytes[index], original[index]);
+            }
+        }
+    }
+}
+
+#[test]
+fn mk2_dynamics_rejects_unrepresentable_quiet_speech_and_bad_measurements() {
+    use openwave_core::calibration::propose_mk2_dynamics;
+    let floor = [-90.0; 180];
+    let mut speech = vec![-55.0; 300];
+    speech[150..].fill(-20.0);
+    assert!(
+        analyze(&floor, &speech).is_ok(),
+        "host gate has a wider range"
+    );
+    assert!(propose_mk2_dynamics(&floor, &speech).is_err());
+    for invalid in [
+        vec![0.0; 300],
+        vec![f64::NAN; 300],
+        vec![-30.0; 2],
+        vec![-85.0; 300],
+    ] {
+        assert!(propose_mk2_dynamics(&floor, &invalid).is_err());
+    }
+    assert!(propose_mk2_dynamics(&[-20.0; 180], &[-1.0; 300]).is_err());
+}

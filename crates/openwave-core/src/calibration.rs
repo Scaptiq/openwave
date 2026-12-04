@@ -95,6 +95,56 @@ pub fn propose_mk2_gain(
     })
 }
 
+/// Onboard dynamics measured at the current, unchanged microphone gain.
+/// Timing, ratios and attenuation range are OpenWave speech presets; they are
+/// not inferred from peak windows and do not reproduce a vendor algorithm.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mk2DynamicsProposal {
+    pub measured: MeasuredLevels,
+    pub parameters: crate::hardware_dsp::Dynamics,
+}
+
+pub fn propose_mk2_dynamics(
+    floor_peaks_db: &[f64],
+    speech_peaks_db: &[f64],
+) -> Result<Mk2DynamicsProposal> {
+    use crate::hardware_dsp::DspParameter::*;
+    let (floor, quiet, loud) = analyze_levels(floor_peaks_db, speech_peaks_db, true)?;
+    // Round down before wire normalization: rounding toward quiet speech must
+    // never consume the six-dB separation reserved for softer syllables.
+    let threshold = (floor + 8.0).min(quiet - 6.0).floor();
+    let expander = ExpanderThreshold.normalize(threshold)?;
+    if expander > quiet - 6.0 {
+        return Err(OperationError::invalid(
+            "Speech is too quiet for the MK.2 expander range; set microphone gain and repeat calibration",
+        ));
+    }
+    let parameters = [
+        (ExpanderThreshold, expander),
+        (ExpanderRatio, 2.0),
+        (ExpanderAttack, 5.0),
+        (ExpanderRelease, 150.0),
+        (ExpanderRange, 20.0),
+        (CompressorThreshold, (loud - 6.0).floor()),
+        (CompressorRatio, 3.0),
+        (CompressorAttack, 10.0),
+        (CompressorRelease, 150.0),
+        // Do not add unmeasured output gain on top of input calibration.
+        (CompressorMakeup, 0.0),
+    ]
+    .into_iter()
+    .map(|(parameter, value)| parameter.normalize(value).map(|value| (parameter, value)))
+    .collect::<Result<_>>()?;
+    Ok(Mk2DynamicsProposal {
+        measured: MeasuredLevels {
+            floor_db: round_tenth(floor),
+            quiet_voice_db: round_tenth(quiet),
+            loud_voice_db: round_tenth(loud),
+        },
+        parameters,
+    })
+}
+
 /// Only the proposed controls, so accepting calibration preserves other effects.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DynamicsProposal {
