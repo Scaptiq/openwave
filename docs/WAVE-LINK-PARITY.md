@@ -7,6 +7,18 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Nix source run 47405970469 at `3bc08a7` passed, including explicit gain
+acceptance and success/error completion in the controller. The GTK gain-review
+case is ignored in that runner; installed run 47405970413 is still pending.
+
+Calibration dynamics now has a dedicated device-queue setting carrying exact
+hardware parameters and the reviewed input/dynamics reference. Ordinary config
+patching refuses it; the owner rejects mixed batches before USB access and
+updates its mirror only after verified completion. Acceptance cancels earlier
+debounced dynamics edits on that unit. Nineteen local protocol and fourteen
+calibration tests pass. New owner queue/fault tests await Linux; user-facing
+proposal presentation and explicit acceptance still need integration.
+
 The device owner now has a guarded onboard-dynamics application primitive.
 It requires all ten exactly representable parameters, supported MK.2 firmware,
 and unchanged measured input plus reviewed dynamics/enable flags. It enables

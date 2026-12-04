@@ -625,7 +625,13 @@ impl Controller {
             );
             return Ok(());
         }
-        self.cancel_pending(|old| *old == key);
+        self.cancel_pending(|old| {
+            *old == key
+                || (matches!(setting, DeviceSetting::CalibrationDynamics { .. })
+                    && matches!(old, PendingKey::Device(target,
+                        SettingField::HardwareDsp(_) | SettingField::Expander | SettingField::Compressor
+                    ) if *target == unit))
+        });
         if let DeviceSetting::Mute(muted) = setting {
             let sources = self.mute_sources_for_unit(unit);
             if !sources.is_empty() {

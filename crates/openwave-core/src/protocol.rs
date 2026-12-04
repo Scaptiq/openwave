@@ -241,7 +241,9 @@ impl ConfigBuffer {
         let setting = validate_setting(self.profile, setting)?;
         if matches!(
             setting,
-            DeviceSetting::HardwareLed(_) | DeviceSetting::CalibrationGain { .. }
+            DeviceSetting::HardwareLed(_)
+                | DeviceSetting::CalibrationGain { .. }
+                | DeviceSetting::CalibrationDynamics { .. }
         ) {
             return Err(OperationError::invalid(
                 "This setting requires a separate verified device transaction",
@@ -250,7 +252,9 @@ impl ConfigBuffer {
         let profile = self.profile.profile();
         let Some(p) = profile.legacy else {
             match setting {
-                DeviceSetting::HardwareLed(_) | DeviceSetting::CalibrationGain { .. } => {
+                DeviceSetting::HardwareLed(_)
+                | DeviceSetting::CalibrationGain { .. }
+                | DeviceSetting::CalibrationDynamics { .. } => {
                     unreachable!("handled before config edits")
                 }
                 DeviceSetting::GainRaw(value) => self.bytes[0] = value as u8,
@@ -331,7 +335,9 @@ impl ConfigBuffer {
             return Ok(());
         };
         match setting {
-            DeviceSetting::HardwareLed(_) | DeviceSetting::CalibrationGain { .. } => {
+            DeviceSetting::HardwareLed(_)
+            | DeviceSetting::CalibrationGain { .. }
+            | DeviceSetting::CalibrationDynamics { .. } => {
                 unreachable!("handled before config edits")
             }
             DeviceSetting::GainRaw(value) => self.put_u16(p.off_gain, value),
@@ -382,6 +388,17 @@ pub fn validate_setting(profile: ProfileId, setting: DeviceSetting) -> Result<De
         )
     };
     Ok(match setting {
+        DeviceSetting::CalibrationDynamics {
+            reference,
+            settings,
+        } => {
+            if profile != ProfileId::WaveXlrMk2 {
+                return Err(unsupported("calibration dynamics"));
+            }
+            reference.validate()?;
+            settings.validate()?;
+            setting
+        }
         DeviceSetting::CalibrationGain { reference, gain_db } => {
             if profile != ProfileId::WaveXlrMk2 {
                 return Err(unsupported("calibration gain"));

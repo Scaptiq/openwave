@@ -457,6 +457,7 @@ fn dock_patches_preserve_reserved_bits_and_every_unrelated_block() {
                 | DeviceSetting::HardwareEqBand(_, _)
                 | DeviceSetting::HardwareLed(_)
                 | DeviceSetting::CalibrationGain { .. }
+                | DeviceSetting::CalibrationDynamics { .. }
                 | DeviceSetting::VoiceTuneStrength(_)
                 | DeviceSetting::Compressor(_) => {
                     unreachable!("Dock MK.2 does not expose these Wave XLR MK.2 controls")
@@ -562,4 +563,66 @@ fn calibration_gain_requires_guarded_transaction_and_rejects_bad_admission() {
             .is_err()
         );
     }
+}
+
+#[test]
+fn calibration_dynamics_needs_guarded_path_and_exact_complete_values() {
+    use openwave_core::calibration::{
+        InputReference, Mk2DynamicsReference, Mk2DynamicsSettings, propose_mk2_dynamics,
+    };
+    use openwave_core::protocol::validate_setting;
+    let proposal = propose_mk2_dynamics(&[-65.0; 180], &[-20.0; 300]).unwrap();
+    let settings = Mk2DynamicsSettings::from_dynamics(&proposal.parameters).unwrap();
+    let reference = Mk2DynamicsReference {
+        input: InputReference {
+            gain_raw: 30,
+            muted: false,
+            phantom: Some(true),
+        },
+        settings,
+        expander: false,
+        compressor: false,
+    };
+    let command = DeviceSetting::CalibrationDynamics {
+        reference,
+        settings,
+    };
+    assert!(validate_setting(ProfileId::WaveXlrMk2, command).is_ok());
+    for profile in [ProfileId::Wave3, ProfileId::XlrDockMk2] {
+        assert!(validate_setting(profile, command).is_err());
+    }
+    let mut buffer =
+        ConfigBuffer::decode_vendor(ProfileId::WaveXlrMk2, &[0; 38], &[0; 2], &[0; 6]).unwrap();
+    let original = buffer.clone();
+    assert!(buffer.apply(command).is_err());
+    assert_eq!(buffer, original);
+    let mut incomplete = proposal.parameters;
+    incomplete.remove(&openwave_core::hardware_dsp::DspParameter::ExpanderAttack);
+    assert!(Mk2DynamicsSettings::from_dynamics(&incomplete).is_err());
+    for bad in [f64::NAN, f64::INFINITY, 0.0, 3.1, 1.01] {
+        let mut settings = settings;
+        settings.0[1] = bad;
+        assert!(
+            validate_setting(
+                ProfileId::WaveXlrMk2,
+                DeviceSetting::CalibrationDynamics {
+                    reference,
+                    settings
+                }
+            )
+            .is_err()
+        );
+    }
+    let mut reference = reference;
+    reference.input.muted = true;
+    assert!(
+        validate_setting(
+            ProfileId::WaveXlrMk2,
+            DeviceSetting::CalibrationDynamics {
+                reference,
+                settings
+            }
+        )
+        .is_err()
+    );
 }

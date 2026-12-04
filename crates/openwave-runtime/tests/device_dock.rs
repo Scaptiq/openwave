@@ -11,7 +11,7 @@ mod device {
         }
     }
 
-    fn dynamics_fixture() -> (SyncedDevice, Arc<Mutex<DockMemory>>, DeviceState) {
+    fn dynamics_fixture() -> (SyncedDevice, Arc<Mutex<DockMemory>>, Mk2DynamicsReference) {
         use openwave_core::hardware_dsp::DspParameter;
         let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
         backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
@@ -22,9 +22,39 @@ mod device {
             parameter.write(&mut bytes, parameter.bounds().0).unwrap();
         }
         fixture_lock(&memory).blocks.insert(4, bytes.to_vec());
-        let reference = backend.vendor.read_config().unwrap().state();
+        let reference =
+            Mk2DynamicsReference::from_state(&backend.vendor.read_config().unwrap().state())
+                .unwrap();
         fixture_lock(&memory).reads.clear();
         (backend, memory, reference)
+    }
+
+    #[test]
+    fn calibration_dynamics_backend_refuses_mixed_batches_and_commits_only_verified_state() {
+        let (mut backend, memory, reference) = dynamics_fixture();
+        let proposal =
+            openwave_core::calibration::propose_mk2_dynamics(&[-65.0; 180], &[-20.0; 300]).unwrap();
+        let settings = Mk2DynamicsSettings::from_dynamics(&proposal.parameters).unwrap();
+        let command = DeviceSetting::CalibrationDynamics {
+            reference,
+            settings,
+        };
+        for batch in [
+            vec![command, DeviceSetting::Mute(true)],
+            vec![DeviceSetting::Mute(true), command],
+            vec![command, command],
+        ] {
+            assert!(backend.apply(&batch).is_err());
+            assert!(fixture_lock(&memory).reads.is_empty());
+            assert!(fixture_lock(&memory).writes.is_empty());
+        }
+        fixture_lock(&memory).ignore_write = true;
+        assert!(backend.apply(&[command]).is_err());
+        assert!(backend.mirror.last.is_none());
+        fixture_lock(&memory).ignore_write = false;
+        let state = backend.apply(&[command]).unwrap();
+        assert_eq!(state.hardware_dynamics, Some(proposal.parameters));
+        assert_eq!(backend.mirror.last.as_ref(), Some(&state));
     }
 
     #[test]
@@ -43,9 +73,10 @@ mod device {
                 m.ignore_write = failure == 3;
             }
             let original = fixture_lock(&memory).blocks.clone();
-            let result = backend
-                .vendor
-                .apply_calibration_dynamics(&reference, &proposal.parameters);
+            let result = backend.vendor.apply_calibration_dynamics(
+                reference,
+                Mk2DynamicsSettings::from_dynamics(&proposal.parameters).unwrap(),
+            );
             assert_eq!(result.is_ok(), failure == 0);
             {
                 let m = fixture_lock(&memory);
@@ -67,7 +98,10 @@ mod device {
                 assert_eq!(state.compressor, Some(true));
                 backend
                     .vendor
-                    .apply_calibration_dynamics(&state, &proposal.parameters)
+                    .apply_calibration_dynamics(
+                        Mk2DynamicsReference::from_state(&state).unwrap(),
+                        Mk2DynamicsSettings::from_dynamics(&proposal.parameters).unwrap(),
+                    )
                     .unwrap();
                 assert_eq!(
                     fixture_lock(&memory).writes,
@@ -79,13 +113,12 @@ mod device {
     }
 
     #[test]
-    fn calibration_dynamics_refuses_stale_input_dynamics_and_incomplete_candidates() {
-        use openwave_core::hardware_dsp::DspParameter;
+    fn calibration_dynamics_refuses_stale_input_dynamics_and_invalid_candidates() {
         let proposal =
             openwave_core::calibration::propose_mk2_dynamics(&[-65.0; 180], &[-20.0; 300]).unwrap();
         for failure in 0..12 {
             let (mut backend, memory, reference) = dynamics_fixture();
-            let mut parameters = proposal.parameters.clone();
+            let mut parameters = Mk2DynamicsSettings::from_dynamics(&proposal.parameters).unwrap();
             {
                 let mut m = fixture_lock(&memory);
                 let bytes = m.blocks.get_mut(&4).unwrap();
@@ -97,16 +130,16 @@ mod device {
                     4 => bytes[1] ^= 0x80,
                     5 => bytes[3] = (-50_i8) as u8,
                     6 => {
-                        parameters.remove(&DspParameter::CompressorMakeup);
+                        parameters.0[0] = -61.0;
                     }
                     7 => {
-                        parameters.insert(DspParameter::ExpanderRatio, 1.01);
+                        parameters.0[1] = 1.01;
                     }
                     8 => {
-                        parameters.insert(DspParameter::CompressorAttack, f64::NAN);
+                        parameters.0[7] = f64::NAN;
                     }
                     9 => {
-                        parameters.insert(DspParameter::CompressorMakeup, 21.0);
+                        parameters.0[9] = 21.0;
                     }
                     10 => {
                         m.short = Some(4);
@@ -119,7 +152,7 @@ mod device {
             assert!(
                 backend
                     .vendor
-                    .apply_calibration_dynamics(&reference, &parameters)
+                    .apply_calibration_dynamics(reference, parameters)
                     .is_err()
             );
             let m = fixture_lock(&memory);
@@ -133,7 +166,10 @@ mod device {
         assert!(
             backend
                 .vendor
-                .apply_calibration_dynamics(&reference, &proposal.parameters)
+                .apply_calibration_dynamics(
+                    reference,
+                    Mk2DynamicsSettings::from_dynamics(&proposal.parameters).unwrap()
+                )
                 .is_err()
         );
         assert!(fixture_lock(&memory).reads.is_empty());

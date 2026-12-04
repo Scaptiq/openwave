@@ -104,6 +104,71 @@ pub struct Mk2DynamicsProposal {
     pub parameters: crate::hardware_dsp::Dynamics,
 }
 
+/// Complete, exactly representable hardware values in DspParameter::ALL order.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mk2DynamicsSettings(pub [f64; 10]);
+impl Mk2DynamicsSettings {
+    pub fn from_dynamics(values: &crate::hardware_dsp::Dynamics) -> Result<Self> {
+        use crate::hardware_dsp::DspParameter;
+        if values.len() != DspParameter::ALL.len() {
+            return Err(OperationError::invalid("Incomplete calibration dynamics"));
+        }
+        let settings = Self(DspParameter::ALL.map(|parameter| values[&parameter]));
+        settings.validate()?;
+        Ok(settings)
+    }
+    pub fn validate(self) -> Result<()> {
+        for (parameter, value) in crate::hardware_dsp::DspParameter::ALL
+            .into_iter()
+            .zip(self.0)
+        {
+            if parameter.normalize(value)? != value {
+                return Err(OperationError::invalid(
+                    "Calibration dynamics must use exact supported values",
+                ));
+            }
+        }
+        Ok(())
+    }
+    pub fn dynamics(self) -> crate::hardware_dsp::Dynamics {
+        crate::hardware_dsp::DspParameter::ALL
+            .into_iter()
+            .zip(self.0)
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mk2DynamicsReference {
+    pub input: InputReference,
+    pub settings: Mk2DynamicsSettings,
+    pub expander: bool,
+    pub compressor: bool,
+}
+impl Mk2DynamicsReference {
+    pub fn from_state(state: &crate::protocol::DeviceState) -> Result<Self> {
+        let unavailable = || OperationError::invalid("Current MK.2 dynamics are unavailable");
+        let reference = Self {
+            input: InputReference::from_state(state),
+            settings: Mk2DynamicsSettings::from_dynamics(
+                state.hardware_dynamics.as_ref().ok_or_else(unavailable)?,
+            )?,
+            expander: state.expander.ok_or_else(unavailable)?,
+            compressor: state.compressor.ok_or_else(unavailable)?,
+        };
+        reference.validate()?;
+        Ok(reference)
+    }
+    pub fn validate(self) -> Result<()> {
+        if self.input.muted || self.input.gain_raw > 80 {
+            return Err(OperationError::invalid(
+                "Calibration requires an unmuted MK.2 input",
+            ));
+        }
+        self.settings.validate()
+    }
+}
+
 pub fn propose_mk2_dynamics(
     floor_peaks_db: &[f64],
     speech_peaks_db: &[f64],

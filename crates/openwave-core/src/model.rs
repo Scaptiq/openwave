@@ -153,6 +153,10 @@ pub enum DeviceSetting {
         reference: crate::calibration::InputReference,
         gain_db: u16,
     },
+    CalibrationDynamics {
+        reference: crate::calibration::Mk2DynamicsReference,
+        settings: crate::calibration::Mk2DynamicsSettings,
+    },
     Mute(bool),
     HeadphoneDb(f64),
     Phantom(bool),

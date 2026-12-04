@@ -248,7 +248,8 @@ impl Fixture {
             let mut state = device_state(job.1.profile);
             for setting in &job.2 {
                 match setting {
-                    DeviceSetting::CalibrationGain { .. } => {
+                    DeviceSetting::CalibrationGain { .. }
+                    | DeviceSetting::CalibrationDynamics { .. } => {
                         panic!("scenes must not submit calibration gain")
                     }
                     DeviceSetting::GainRaw(value) => state.gain_raw = *value,

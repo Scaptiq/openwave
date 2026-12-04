@@ -2,7 +2,7 @@
 // and vendor-control leases before starting discovery or opening a raw device.
 use crate::process::CommandRunner;
 use openwave_core::{
-    calibration::InputReference,
+    calibration::{InputReference, Mk2DynamicsReference, Mk2DynamicsSettings},
     model::{
         DeviceSetting, ErrorCode, Observation, OperationError, OperationIssue, Result, UnitId,
         UnitSnapshot,
@@ -482,31 +482,11 @@ impl VendorDevice {
     /// fresh device settings. Uncertain writes are neither retried nor reversed.
     pub fn apply_calibration_dynamics(
         &mut self,
-        reference: &DeviceState,
-        parameters: &openwave_core::hardware_dsp::Dynamics,
+        reference: Mk2DynamicsReference,
+        settings: Mk2DynamicsSettings,
     ) -> Result<DeviceState> {
-        use openwave_core::hardware_dsp::DspParameter;
-        if reference.muted
-            || reference.gain_raw > 80
-            || reference.hardware_dynamics.is_none()
-            || reference.expander.is_none()
-            || reference.compressor.is_none()
-            || parameters.len() != DspParameter::ALL.len()
-        {
-            return Err(OperationError::invalid(
-                "Calibration requires a complete MK.2 dynamics proposal and input reference",
-            ));
-        }
-        for parameter in DspParameter::ALL {
-            let value = parameters.get(&parameter).ok_or_else(|| {
-                OperationError::invalid("Incomplete calibration dynamics proposal")
-            })?;
-            if parameter.normalize(*value)? != *value {
-                return Err(OperationError::invalid(
-                    "Calibration dynamics must use exact supported values",
-                ));
-            }
-        }
+        reference.validate()?;
+        settings.validate()?;
         if self.unit.profile != ProfileId::WaveXlrMk2
             || !openwave_core::hardware_status::supported(
                 self.unit.profile,
@@ -520,17 +500,13 @@ impl VendorDevice {
         }
         let before = self.read_config()?;
         let state = before.state();
-        if InputReference::from_state(&state) != InputReference::from_state(reference)
-            || state.hardware_dynamics != reference.hardware_dynamics
-            || state.expander != reference.expander
-            || state.compressor != reference.compressor
-        {
+        if Mk2DynamicsReference::from_state(&state)? != reference {
             return Err(OperationError::invalid(
                 "Microphone input or dynamics changed since review; repeat calibration",
             ));
         }
         let mut desired = before.clone();
-        for (&parameter, &value) in parameters {
+        for (parameter, value) in settings.dynamics() {
             desired.apply(DeviceSetting::HardwareDsp(parameter, value))?;
         }
         desired.apply(DeviceSetting::Expander(true))?;
@@ -1122,6 +1098,27 @@ impl UnitBackend for SyncedDevice {
                 ));
             };
             let state = self.vendor.apply_calibration_gain(*reference, *gain_db)?;
+            self.mirror.committed(state.clone());
+            return Ok(state);
+        }
+        if settings
+            .iter()
+            .any(|setting| matches!(setting, DeviceSetting::CalibrationDynamics { .. }))
+        {
+            let [
+                DeviceSetting::CalibrationDynamics {
+                    reference,
+                    settings,
+                },
+            ] = settings
+            else {
+                return Err(OperationError::invalid(
+                    "Calibration dynamics requires a separate operation",
+                ));
+            };
+            let state = self
+                .vendor
+                .apply_calibration_dynamics(*reference, *settings)?;
             self.mirror.committed(state.clone());
             return Ok(state);
         }

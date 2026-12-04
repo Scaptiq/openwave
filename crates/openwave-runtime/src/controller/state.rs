@@ -17,6 +17,7 @@ mod scene;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum SettingField {
     Gain,
+    CalibrationDynamics,
     Mute,
     Headphones,
     Phantom,
@@ -37,6 +38,7 @@ enum SettingField {
 }
 fn setting_field(setting: DeviceSetting) -> SettingField {
     match setting {
+        DeviceSetting::CalibrationDynamics { .. } => SettingField::CalibrationDynamics,
         DeviceSetting::GainRaw(_) | DeviceSetting::CalibrationGain { .. } => SettingField::Gain,
         DeviceSetting::Mute(_) => SettingField::Mute,
         DeviceSetting::HeadphoneDb(_) => SettingField::Headphones,
