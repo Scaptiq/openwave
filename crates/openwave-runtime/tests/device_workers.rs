@@ -11,7 +11,7 @@ mod device {
         }
     }
 
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::atomic::AtomicUsize;
     struct Fixture {
         found: Mutex<Vec<(ProfileId, u8, u8)>>,
         writes: mpsc::Sender<(UnitId, Vec<DeviceSetting>)>,
@@ -49,10 +49,11 @@ mod device {
         }
         fn open(&self, unit: UnitId) -> Result<Box<dyn UnitBackend>> {
             self.0.opens.fetch_add(1, Ordering::SeqCst);
-            let state = ConfigBuffer::decode(
-                unit.profile,
-                &vec![0; unit.profile.profile().legacy.unwrap().config_len],
-            )?
+            let state = if let Some(legacy) = unit.profile.profile().legacy {
+                ConfigBuffer::decode(unit.profile, &vec![0; legacy.config_len])?
+            } else {
+                ConfigBuffer::decode_vendor(unit.profile, &[0; 38], &[0; 2], &[0; 6])?
+            }
             .state();
             Ok(Box::new(Backend {
                 fixture: self.0.clone(),
@@ -62,6 +63,9 @@ mod device {
         }
     }
     impl UnitBackend for Backend {
+        fn capture(&mut self, capture: CaptureOperation) -> Result<Vec<u8>> {
+            capture()
+        }
         fn info(&mut self) -> Result<DeviceInfo> {
             Ok(DeviceInfo {
                 api: "1.0".into(),
@@ -149,6 +153,79 @@ mod device {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn raw_capture_is_serialized_and_stop_waits_for_cleanup() {
+        let (fixture, written, _, _) = fixture(&[1], 0);
+        *fixture_lock(&fixture.found) = vec![(ProfileId::WaveXlrMk2, 1, 1)];
+        let (mut manager, events) = DeviceManager::start_with(Arc::new(Factory(fixture))).unwrap();
+        let unit = connected(&events);
+        let client = manager.capture_client();
+        let mut stale = unit;
+        stale.incarnation += 1;
+        assert!(
+            client
+                .capture(stale, Arc::new(AtomicBool::new(false)), || {
+                    panic!("a stale unit must never capture")
+                })
+                .is_err()
+        );
+        let cancel = Arc::new(AtomicBool::new(false));
+        let observed_cancel = cancel.clone();
+        let (started, ready) = mpsc::channel();
+        let (cleaning, cleanup) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let (finished, result) = mpsc::channel();
+        let capture = thread::spawn(move || {
+            let value = client.capture(unit, cancel, move || {
+                started.send(()).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !observed_cancel.load(Ordering::Acquire) {
+                    assert!(Instant::now() < deadline, "owner did not cancel capture");
+                    thread::sleep(Duration::from_millis(1));
+                }
+                cleaning.send(()).unwrap();
+                released.recv_timeout(Duration::from_secs(5)).unwrap();
+                Err(cancelled())
+            });
+            finished.send(value).unwrap();
+        });
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        manager
+            .submit(unit, 100, vec![DeviceSetting::Mute(true)])
+            .unwrap();
+        assert!(written.recv_timeout(Duration::from_millis(50)).is_err());
+        let (stopped, shutdown) = mpsc::channel();
+        let stop = thread::spawn(move || stopped.send(manager.stop()).unwrap());
+        cleanup.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            result.try_recv().is_err(),
+            "client returned before restoration"
+        );
+        assert!(
+            shutdown.try_recv().is_err(),
+            "owner closed before restoration"
+        );
+        release.send(()).unwrap();
+        assert_eq!(
+            result
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap_err()
+                .code,
+            ErrorCode::Cancelled
+        );
+        shutdown
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        capture.join().unwrap();
+        stop.join().unwrap();
+        assert!(
+            written.try_recv().is_err(),
+            "queued settings ran during retirement"
+        );
     }
 
     #[test]

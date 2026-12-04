@@ -49,6 +49,15 @@ restoration suppresses successful capture results; it cannot guarantee recovery
 from an unplugged device. The owner must keep the callback bounded and cancellable.
 No physical tap writes have been performed as part of this implementation.
 
+`DeviceCaptureClient` submits the bounded capture operation to the existing
+incarnation-scoped device queue. The owner performs tap switching, capture and
+restoration before processing another setting or poll. Retirement signals the
+active capture's cancellation flag; queued captures are cancelled without USB
+access. The caller waits for cleanup even after cancellation, and restoration
+errors are not replaced with a successful or merely cancelled result. This queue
+path still requires connection to the calibration worker and its exact source-to-
+device binding; the ordinary calibration UI does not yet request a hardware tap.
+
 All multibyte fields below are little-endian.
 
 | Block | `wValue` | `007d` length | `0070` length |

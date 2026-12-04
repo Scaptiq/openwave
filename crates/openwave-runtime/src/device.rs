@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -895,6 +895,12 @@ trait UnitBackend: Send {
     fn info(&mut self) -> Result<DeviceInfo>;
     fn poll(&mut self) -> Result<(DeviceState, Vec<OperationIssue>)>;
     fn apply(&mut self, settings: &[DeviceSetting]) -> Result<DeviceState>;
+    fn capture(&mut self, _capture: CaptureOperation) -> Result<Vec<u8>> {
+        Err(OperationError::new(
+            ErrorCode::Unsupported,
+            "Raw capture is unavailable for this backend",
+        ))
+    }
     fn unresponsive(&self) -> bool;
 }
 struct SyncedDevice {
@@ -903,6 +909,9 @@ struct SyncedDevice {
     mirror: Mirror,
 }
 impl UnitBackend for SyncedDevice {
+    fn capture(&mut self, capture: CaptureOperation) -> Result<Vec<u8>> {
+        self.vendor.with_raw_capture(capture)
+    }
     fn info(&mut self) -> Result<DeviceInfo> {
         self.vendor.read_info()
     }
@@ -1015,9 +1024,17 @@ impl DeviceFactory for NativeFactory {
     }
 }
 
-struct Job {
-    id: u64,
-    settings: Vec<DeviceSetting>,
+type CaptureOperation = Box<dyn FnOnce() -> Result<Vec<u8>> + Send>;
+enum Job {
+    Settings {
+        id: u64,
+        settings: Vec<DeviceSetting>,
+    },
+    Capture {
+        operation: CaptureOperation,
+        cancel: Arc<AtomicBool>,
+        reply: mpsc::Sender<Result<Vec<u8>>>,
+    },
 }
 #[derive(Default)]
 struct QueueState {
@@ -1025,6 +1042,7 @@ struct QueueState {
     retiring: bool,
     unplugged: bool,
     jobs: VecDeque<Job>,
+    capture_cancel: Option<Arc<AtomicBool>>,
 }
 #[derive(Default)]
 struct Queue {
@@ -1040,6 +1058,9 @@ impl Queue {
                 let mut state = poisoned.into_inner();
                 state.ready = false;
                 state.retiring = true;
+                if let Some(cancel) = &state.capture_cancel {
+                    cancel.store(true, Ordering::Release);
+                }
                 self.wake.notify_all();
                 state
             }
@@ -1049,6 +1070,9 @@ impl Queue {
         let mut state = self.lock_state();
         state.ready = false;
         state.retiring = true;
+        if let Some(cancel) = &state.capture_cancel {
+            cancel.store(true, Ordering::Release);
+        }
         self.wake.notify_all();
     }
 }
@@ -1082,7 +1106,62 @@ pub struct DeviceManager {
     sender: mpsc::Sender<ManagerCommand>,
     thread: Option<JoinHandle<Result<()>>>,
 }
+
+/// A cloneable submission handle, never a second USB owner.
+#[derive(Clone)]
+pub struct DeviceCaptureClient {
+    registry: Arc<Mutex<Registry>>,
+}
+impl DeviceCaptureClient {
+    /// Blocks until capture AND restoration have finished. The operation must
+    /// observe this cancellation flag and bound its own process lifetime.
+    pub fn capture(
+        &self,
+        unit: UnitId,
+        cancel: Arc<AtomicBool>,
+        operation: impl FnOnce() -> Result<Vec<u8>> + Send + 'static,
+    ) -> Result<Vec<u8>> {
+        if unit.profile != ProfileId::WaveXlrMk2 {
+            return Err(OperationError::new(
+                ErrorCode::Unsupported,
+                "Raw USB tap capture requires Wave XLR MK.2",
+            ));
+        }
+        let (reply, result) = mpsc::channel();
+        {
+            let registry = lock_registry(&self.registry);
+            if self.registry.is_poisoned() {
+                return Err(poisoned_owner());
+            }
+            if registry.stopped || cancel.load(Ordering::Acquire) {
+                return Err(cancelled());
+            }
+            let queue = registry.units.get(&unit).ok_or_else(|| {
+                OperationError::unavailable("Captured device incarnation is absent")
+            })?;
+            let mut state = queue.lock_state();
+            if state.retiring || !state.ready {
+                return Err(cancelled());
+            }
+            state.jobs.push_back(Job::Capture {
+                operation: Box::new(operation),
+                cancel,
+                reply,
+            });
+            queue.wake.notify_one();
+        }
+        // Returning early on cancellation would let a caller outlive restoration.
+        result.recv().map_err(|_| {
+            OperationError::unavailable("USB capture owner stopped before completion")
+        })?
+    }
+}
 impl DeviceManager {
+    pub fn capture_client(&self) -> DeviceCaptureClient {
+        DeviceCaptureClient {
+            registry: self.registry.clone(),
+        }
+    }
     pub fn start() -> Result<(Self, mpsc::Receiver<DeviceEvent>)> {
         Self::start_with(Arc::new(NativeFactory))
     }
@@ -1145,7 +1224,7 @@ impl DeviceManager {
                 "Captured device is not accepting work",
             ));
         }
-        state.jobs.push_back(Job { id: job, settings });
+        state.jobs.push_back(Job::Settings { id: job, settings });
         queue.wake.notify_one();
         Ok(())
     }
@@ -1273,20 +1352,66 @@ fn unit_worker(
                     }
                 };
                 if let Some(job) = job {
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        device.apply(&job.settings)
-                    }))
-                    .unwrap_or_else(|_| {
-                        Err(OperationError::unavailable(
-                            "USB transaction panicked; unit retired",
-                        ))
-                    });
-                    let failed = result.as_ref().err().cloned();
-                    let _ = events.send(DeviceEvent::Completed {
-                        job: job.id,
-                        unit,
-                        result,
-                    });
+                    let failed = match job {
+                        Job::Settings { id, settings } => {
+                            let result =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    device.apply(&settings)
+                                }))
+                                .unwrap_or_else(|_| {
+                                    Err(OperationError::unavailable(
+                                        "USB transaction panicked; unit retired",
+                                    ))
+                                });
+                            let failed = result.as_ref().err().cloned();
+                            let _ = events.send(DeviceEvent::Completed {
+                                job: id,
+                                unit,
+                                result,
+                            });
+                            failed
+                        }
+                        Job::Capture {
+                            operation,
+                            cancel,
+                            reply,
+                        } => {
+                            {
+                                let mut state = queue.lock_state();
+                                if state.retiring {
+                                    cancel.store(true, Ordering::Release);
+                                }
+                                state.capture_cancel = Some(cancel.clone());
+                            }
+                            let result = if cancel.load(Ordering::Acquire) {
+                                Err(cancelled())
+                            } else {
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    device.capture(operation)
+                                }))
+                                .unwrap_or_else(|_| {
+                                    Err(OperationError::unavailable(
+                                        "USB capture panicked; unit retired",
+                                    ))
+                                })
+                            };
+                            queue.lock_state().capture_cancel = None;
+                            let result = if result.is_ok() && cancel.load(Ordering::Acquire) {
+                                Err(cancelled())
+                            } else {
+                                result
+                            };
+                            // Ordinary cancellation is expected; restoration failures
+                            // remain errors and retire the owner before later writes.
+                            let failed = result
+                                .as_ref()
+                                .err()
+                                .filter(|error| error.code != ErrorCode::Cancelled)
+                                .cloned();
+                            let _ = reply.send(result);
+                            failed
+                        }
+                    };
                     if let Some(error) = failed {
                         return Err(error);
                     }
@@ -1328,11 +1453,19 @@ fn unit_worker(
         std::mem::take(&mut state.jobs)
     };
     for job in jobs {
-        let _ = events.send(DeviceEvent::Completed {
-            job: job.id,
-            unit,
-            result: Err(cancelled()),
-        });
+        match job {
+            Job::Settings { id, .. } => {
+                let _ = events.send(DeviceEvent::Completed {
+                    job: id,
+                    unit,
+                    result: Err(cancelled()),
+                });
+            }
+            Job::Capture { cancel, reply, .. } => {
+                cancel.store(true, Ordering::Release);
+                let _ = reply.send(Err(cancelled()));
+            }
+        }
     }
     if let Err(error) = result {
         let _ = events.send(DeviceEvent::Error {
