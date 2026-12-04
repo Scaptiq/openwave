@@ -1041,6 +1041,19 @@ impl UnitBackend for SyncedDevice {
         for setting in settings {
             protocol::validate_setting(self.vendor.unit.profile, *setting)?;
         }
+        if settings
+            .iter()
+            .any(|setting| matches!(setting, DeviceSetting::CalibrationGain { .. }))
+        {
+            let [DeviceSetting::CalibrationGain { reference, gain_db }] = settings else {
+                return Err(OperationError::invalid(
+                    "Calibration gain requires a separate operation",
+                ));
+            };
+            let state = self.vendor.apply_calibration_gain(*reference, *gain_db)?;
+            self.mirror.committed(state.clone());
+            return Ok(state);
+        }
         let led_changes: Vec<_> = settings
             .iter()
             .filter_map(|setting| match setting {

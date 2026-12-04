@@ -588,9 +588,12 @@ impl Controller {
             return Err(OperationError::unavailable("Captured unit is disconnected"));
         }
         let setting = validate_setting(unit.profile, setting)?;
-        if matches!(setting, DeviceSetting::GainRaw(_))
-            && self.view.preferences.gain_locked
-            && self.view.selected_unit == Some(unit)
+        if matches!(
+            setting,
+            DeviceSetting::GainRaw(_) | DeviceSetting::CalibrationGain { .. }
+        ) && self.view.preferences.gain_locked
+            && (self.view.selected_unit == Some(unit)
+                || matches!(setting, DeviceSetting::CalibrationGain { .. }))
         {
             return Err(OperationError::invalid("Selected device gain is locked"));
         }

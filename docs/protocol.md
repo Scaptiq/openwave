@@ -30,9 +30,13 @@ the device and refuses changed gain/mute/phantom state or an enabled/unknown
 device gain lock. Only byte 0 of settings block 4 changes; the full settings
 block is read back and compared before success is returned. Unchanged gain
 causes no write. Failed writes, short acknowledgements and readback mismatch
-are reported without blind retry or rollback. The controller's separate gain-
-lock preference and explicit user acceptance must also be enforced when wired
-into the UI. No physical gain write was performed for this implementation.
+are reported without blind retry or rollback. `DeviceSetting::CalibrationGain` now routes this operation through the existing
+incarnation-scoped device queue and completion event. It cannot be encoded by
+the ordinary config patcher or combined with other settings; admission rejects
+invalid references rather than clamping them. The controller applies its gain-
+lock preference even if selection changes. The sidebar can project its pending
+gain like an ordinary gain edit. Explicit calibration-dialog acceptance still
+needs to be connected. No physical gain write was performed for this implementation.
 
 ### MK.2 USB capture tap diagnostic
 

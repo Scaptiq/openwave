@@ -699,7 +699,8 @@ impl Sidebar {
         if let Some(intents) = unit.and_then(|unit| snapshot.unit_intents.get(&unit.id)) {
             for intent in intents {
                 match *intent {
-                    DeviceSetting::GainRaw(value) => gain = Some(value),
+                    DeviceSetting::GainRaw(value)
+                    | DeviceSetting::CalibrationGain { gain_db: value, .. } => gain = Some(value),
                     DeviceSetting::HeadphoneDb(value) => headphone = Some(value),
                     DeviceSetting::Phantom(value) => phantom = Some(value),
                     DeviceSetting::LowImpedance(value) => low_z = Some(value),

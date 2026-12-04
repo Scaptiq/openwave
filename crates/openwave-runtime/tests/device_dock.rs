@@ -12,6 +12,35 @@ mod device {
     }
 
     #[test]
+    fn calibration_gain_backend_refuses_mixed_batches_and_uses_verified_path() {
+        let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+        backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+        fixture_lock(&memory).blocks.get_mut(&4).unwrap()[2] &= !4;
+        let reference = InputReference::from_state(&backend.vendor.read_config().unwrap().state());
+        let gain = DeviceSetting::CalibrationGain {
+            reference,
+            gain_db: 42,
+        };
+        fixture_lock(&memory).reads.clear();
+        for batch in [
+            vec![gain, DeviceSetting::Mute(true)],
+            vec![DeviceSetting::Mute(true), gain],
+            vec![gain, gain],
+        ] {
+            assert!(backend.apply(&batch).is_err());
+            let m = fixture_lock(&memory);
+            assert!(m.reads.is_empty());
+            assert!(m.writes.is_empty());
+        }
+        fixture_lock(&memory).ignore_write = true;
+        assert!(backend.apply(&[gain]).is_err());
+        assert_eq!(fixture_lock(&memory).blocks[&4][0], 30);
+        fixture_lock(&memory).ignore_write = false;
+        assert_eq!(backend.apply(&[gain]).unwrap().gain_raw, 42);
+        assert_eq!(backend.mirror.last.as_ref().unwrap().gain_raw, 42);
+    }
+
+    #[test]
     fn calibration_gain_preserves_other_settings_and_requires_verified_readback() {
         for failure in 0..4 {
             let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);

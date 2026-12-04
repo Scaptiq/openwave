@@ -149,6 +149,10 @@ pub enum Origin {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DeviceSetting {
     GainRaw(u16),
+    CalibrationGain {
+        reference: crate::calibration::InputReference,
+        gain_db: u16,
+    },
     Mute(bool),
     HeadphoneDb(f64),
     Phantom(bool),

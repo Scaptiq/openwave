@@ -37,7 +37,7 @@ enum SettingField {
 }
 fn setting_field(setting: DeviceSetting) -> SettingField {
     match setting {
-        DeviceSetting::GainRaw(_) => SettingField::Gain,
+        DeviceSetting::GainRaw(_) | DeviceSetting::CalibrationGain { .. } => SettingField::Gain,
         DeviceSetting::Mute(_) => SettingField::Mute,
         DeviceSetting::HeadphoneDb(_) => SettingField::Headphones,
         DeviceSetting::Phantom(_) => SettingField::Phantom,

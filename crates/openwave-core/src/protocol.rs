@@ -239,15 +239,20 @@ impl ConfigBuffer {
     /// Refuses unsupported/nonfinite settings before changing any bytes.
     pub fn apply(&mut self, setting: DeviceSetting) -> Result<()> {
         let setting = validate_setting(self.profile, setting)?;
-        if matches!(setting, DeviceSetting::HardwareLed(_)) {
+        if matches!(
+            setting,
+            DeviceSetting::HardwareLed(_) | DeviceSetting::CalibrationGain { .. }
+        ) {
             return Err(OperationError::invalid(
-                "LED changes require their separate vendor block",
+                "This setting requires a separate verified device transaction",
             ));
         }
         let profile = self.profile.profile();
         let Some(p) = profile.legacy else {
             match setting {
-                DeviceSetting::HardwareLed(_) => unreachable!("handled before config edits"),
+                DeviceSetting::HardwareLed(_) | DeviceSetting::CalibrationGain { .. } => {
+                    unreachable!("handled before config edits")
+                }
                 DeviceSetting::GainRaw(value) => self.bytes[0] = value as u8,
                 DeviceSetting::Mute(value) => {
                     self.bytes[1] = (self.bytes[1] & !1) | u8::from(value);
@@ -326,7 +331,9 @@ impl ConfigBuffer {
             return Ok(());
         };
         match setting {
-            DeviceSetting::HardwareLed(_) => unreachable!("handled before config edits"),
+            DeviceSetting::HardwareLed(_) | DeviceSetting::CalibrationGain { .. } => {
+                unreachable!("handled before config edits")
+            }
             DeviceSetting::GainRaw(value) => self.put_u16(p.off_gain, value),
             DeviceSetting::Mute(value) => self.bytes[p.off_mute] = u8::from(value),
             DeviceSetting::HeadphoneDb(db) => {
@@ -375,6 +382,17 @@ pub fn validate_setting(profile: ProfileId, setting: DeviceSetting) -> Result<De
         )
     };
     Ok(match setting {
+        DeviceSetting::CalibrationGain { reference, gain_db } => {
+            if profile != ProfileId::WaveXlrMk2 {
+                return Err(unsupported("calibration gain"));
+            }
+            if gain_db > 80 || reference.gain_raw > 80 || reference.muted {
+                return Err(OperationError::invalid(
+                    "Calibration requires an unmuted MK.2 input and gain in 0..80 dB",
+                ));
+            }
+            setting
+        }
         DeviceSetting::HardwareLed(change) => {
             if profile != ProfileId::WaveXlrMk2 {
                 return Err(unsupported("hardware LEDs"));

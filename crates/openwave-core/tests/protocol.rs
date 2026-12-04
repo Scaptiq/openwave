@@ -456,6 +456,7 @@ fn dock_patches_preserve_reserved_bits_and_every_unrelated_block() {
                 | DeviceSetting::HardwareEqEnabled(_)
                 | DeviceSetting::HardwareEqBand(_, _)
                 | DeviceSetting::HardwareLed(_)
+                | DeviceSetting::CalibrationGain { .. }
                 | DeviceSetting::VoiceTuneStrength(_)
                 | DeviceSetting::Compressor(_) => {
                     unreachable!("Dock MK.2 does not expose these Wave XLR MK.2 controls")
@@ -512,5 +513,53 @@ fn dock_bounds_rounding_and_nonfinite_rejection_preserve_observations() {
     for (value, expected) in [(0, 0), (100, 100), (200, 200), (201, 200), (u16::MAX, 200)] {
         block.apply(DeviceSetting::MonitorMix(value)).unwrap();
         assert_eq!(block.state().monitor_mix, Some(expected));
+    }
+}
+
+#[test]
+fn calibration_gain_requires_guarded_transaction_and_rejects_bad_admission() {
+    use openwave_core::calibration::InputReference;
+    let reference = InputReference {
+        gain_raw: 30,
+        muted: false,
+        phantom: Some(true),
+    };
+    let setting = DeviceSetting::CalibrationGain {
+        reference,
+        gain_db: 42,
+    };
+    assert!(openwave_core::protocol::validate_setting(ProfileId::WaveXlrMk2, setting).is_ok());
+    for profile in [ProfileId::Wave3, ProfileId::XlrDockMk2] {
+        assert!(openwave_core::protocol::validate_setting(profile, setting).is_err());
+    }
+    let mut buffer =
+        ConfigBuffer::decode_vendor(ProfileId::WaveXlrMk2, &[0; 38], &[0; 2], &[0; 6]).unwrap();
+    let original = buffer.clone();
+    assert!(buffer.apply(setting).is_err());
+    assert_eq!(buffer.as_bytes(), original.as_bytes());
+    for (reference, gain_db) in [
+        (reference, 81),
+        (
+            InputReference {
+                muted: true,
+                ..reference
+            },
+            42,
+        ),
+        (
+            InputReference {
+                gain_raw: 81,
+                ..reference
+            },
+            42,
+        ),
+    ] {
+        assert!(
+            openwave_core::protocol::validate_setting(
+                ProfileId::WaveXlrMk2,
+                DeviceSetting::CalibrationGain { reference, gain_db }
+            )
+            .is_err()
+        );
     }
 }

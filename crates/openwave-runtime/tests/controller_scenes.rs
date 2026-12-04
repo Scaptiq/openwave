@@ -248,6 +248,9 @@ impl Fixture {
             let mut state = device_state(job.1.profile);
             for setting in &job.2 {
                 match setting {
+                    DeviceSetting::CalibrationGain { .. } => {
+                        panic!("scenes must not submit calibration gain")
+                    }
                     DeviceSetting::GainRaw(value) => state.gain_raw = *value,
                     DeviceSetting::Mute(value) => state.muted = *value,
                     DeviceSetting::HeadphoneDb(value) => state.hp_volume_db = *value,
