@@ -97,6 +97,7 @@ struct DeviceJob {
 
 struct Controller {
     store: ConfigStore,
+    soundboard: Option<crate::soundboard::LibraryStore>,
     backend: Box<dyn Backend>,
     shared: Arc<HandleState>,
     events: EventPublisher,
@@ -235,9 +236,29 @@ impl Controller {
         shared: Arc<HandleState>,
         events: EventPublisher,
     ) -> Self {
-        let errors = store.issues();
+        let mut errors = store.issues();
+        let library = store
+            .matrix
+            .path()
+            .parent()
+            .ok_or_else(|| OperationError::invalid("Configuration directory is unavailable"))
+            .and_then(crate::soundboard::LibraryStore::open);
+        let (soundboard, soundboard_view) = match library {
+            Ok(library) => {
+                let view = Observation::Known(Arc::new(library.current().clone()));
+                (Some(library), view)
+            }
+            Err(error) => {
+                errors.push(OperationIssue {
+                    target: "soundboard".into(),
+                    message: error.to_string(),
+                });
+                (None, Observation::Unknown(error))
+            }
+        };
         let view = AppSnapshot {
             revision: 1,
+            soundboard: soundboard_view,
             desired: Arc::new(store.desired()),
             preferences: Arc::new(store.preferences.value().clone()),
             lifecycle: Lifecycle::Running,
@@ -245,6 +266,7 @@ impl Controller {
         };
         let mut state = Self {
             store,
+            soundboard,
             backend,
             shared,
             events,

@@ -25,6 +25,57 @@ impl Controller {
     }
     fn execute(&mut self, id: CommandId, command: AppCommand) -> Result<()> {
         match command {
+            AppCommand::ReloadSoundboard => {
+                let root = self.store.matrix.path().parent().ok_or_else(|| {
+                    OperationError::invalid("Configuration directory is unavailable")
+                })?;
+                match crate::soundboard::LibraryStore::open(root) {
+                    Ok(store) => {
+                        self.view.soundboard =
+                            Observation::Known(Arc::new(store.current().clone()));
+                        self.soundboard = Some(store);
+                        self.clear_issue("soundboard");
+                    }
+                    Err(error) => {
+                        self.view.soundboard = Observation::Unknown(error.clone());
+                        self.soundboard = None;
+                        self.view.revision = self.view.revision.saturating_add(1);
+                        self.dirty = true;
+                        return Err(error);
+                    }
+                }
+                self.view.revision = self.view.revision.saturating_add(1);
+                self.dirty = true;
+            }
+            AppCommand::UpdateSoundboard { expected, library } => {
+                // Includes the read-only guard after a failed version backup.
+                self.store.preferences.require_writable()?;
+                let store = self.soundboard.as_mut().ok_or_else(|| {
+                    OperationError::unavailable(
+                        "Soundboard library is unavailable; repair it before editing",
+                    )
+                })?;
+                if store.current() != expected.as_ref() {
+                    return Err(OperationError::new(
+                        ErrorCode::Busy,
+                        "Soundboard changed after this edit was prepared",
+                    ));
+                }
+                if library.output_source != expected.output_source
+                    && library
+                        .output_source
+                        .as_ref()
+                        .is_some_and(|id| !self.store.sources.value().contains_key(id))
+                {
+                    return Err(OperationError::invalid(
+                        "Selected soundboard channel no longer exists",
+                    ));
+                }
+                store.save_metadata((*library).clone())?;
+                self.view.soundboard = Observation::Known(Arc::new(store.current().clone()));
+                self.view.revision = self.view.revision.saturating_add(1);
+                self.dirty = true;
+            }
             AppCommand::RestoreBackup { inspection } => {
                 if !self.pending.is_empty() {
                     return Err(OperationError::unavailable(

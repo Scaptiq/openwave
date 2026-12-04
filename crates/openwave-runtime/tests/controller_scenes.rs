@@ -1442,6 +1442,107 @@ fn backup_export_uses_persisted_stores_and_never_overwrites_existing_files() {
 }
 
 #[test]
+fn soundboard_edits_publish_persisted_state_and_reject_stale_views() {
+    use openwave_core::soundboard::library::{Category, Library};
+    let mut f = Fixture::new(json!({"name":"Recall"}), None);
+    let before = f.handle.snapshot().soundboard.known().unwrap().clone();
+    let mut candidate = (*before).clone();
+    candidate.gain = 0.4;
+    candidate.categories.push(Category {
+        id: "effects".into(),
+        name: "Effects".into(),
+    });
+    let candidate = Arc::new(candidate);
+    let command = f.submit(AppCommand::UpdateSoundboard {
+        expected: before.clone(),
+        library: candidate.clone(),
+    });
+    assert!(matches!(f.outcome(command), CommandOutcome::Applied { .. }));
+    f.wait_snapshot(|snapshot| snapshot.soundboard.known() == Some(&candidate));
+    let saved = std::fs::read(f.root.path().join("soundboard.json")).unwrap();
+    assert_eq!(Library::decode(&saved).unwrap(), *candidate);
+    let stale = f.submit(AppCommand::UpdateSoundboard {
+        expected: before.clone(),
+        library: before,
+    });
+    assert!(matches!(f.outcome(stale), CommandOutcome::Rejected(_)));
+    assert_eq!(
+        std::fs::read(f.root.path().join("soundboard.json")).unwrap(),
+        saved
+    );
+    let mut external = (*candidate).clone();
+    external.gain = 0.8;
+    std::fs::write(
+        f.root.path().join("soundboard.json"),
+        external.encode().unwrap(),
+    )
+    .unwrap();
+    let edit = f.submit(AppCommand::UpdateSoundboard {
+        expected: candidate.clone(),
+        library: candidate,
+    });
+    assert!(matches!(f.outcome(edit), CommandOutcome::Rejected(_)));
+    let reload = f.submit(AppCommand::ReloadSoundboard);
+    assert!(matches!(f.outcome(reload), CommandOutcome::Applied { .. }));
+    f.wait_snapshot(|snapshot| {
+        snapshot
+            .soundboard
+            .known()
+            .is_some_and(|library| **library == external)
+    });
+}
+
+#[test]
+fn corrupt_soundboard_is_reported_without_replacement_and_version_guard_blocks_edits() {
+    use openwave_core::soundboard::library::Library;
+    let mut f = Fixture::new(
+        json!({"name":"Recall"}),
+        Some(("soundboard.json", "{broken")),
+    );
+    assert!(f.handle.snapshot().soundboard.known().is_none());
+    assert!(
+        f.handle
+            .snapshot()
+            .errors
+            .iter()
+            .any(|issue| issue.target == "soundboard")
+    );
+    let empty = Arc::new(Library::default());
+    let edit = f.submit(AppCommand::UpdateSoundboard {
+        expected: empty.clone(),
+        library: empty.clone(),
+    });
+    assert!(matches!(f.outcome(edit), CommandOutcome::Rejected(_)));
+    assert_eq!(
+        std::fs::read(f.root.path().join("soundboard.json")).unwrap(),
+        b"{broken"
+    );
+    std::fs::write(
+        f.root.path().join("soundboard.json"),
+        empty.encode().unwrap(),
+    )
+    .unwrap();
+    let reload = f.submit(AppCommand::ReloadSoundboard);
+    assert!(matches!(f.outcome(reload), CommandOutcome::Applied { .. }));
+    f.wait_snapshot(|snapshot| snapshot.soundboard.known() == Some(&empty));
+
+    let mut guarded = Fixture::with_version(
+        json!({"name":"Recall"}),
+        Some(("sources.json", "{broken")),
+        Some("test-version"),
+    );
+    let command = guarded.submit(AppCommand::UpdateSoundboard {
+        expected: empty.clone(),
+        library: empty,
+    });
+    assert!(matches!(
+        guarded.outcome(command),
+        CommandOutcome::Rejected(_)
+    ));
+    assert!(!guarded.root.path().join("soundboard.json").exists());
+}
+
+#[test]
 fn backup_inspection_returns_matching_preview_without_routing_or_writes() {
     let mut f = Fixture::new(json!({"name":"Recall"}), None);
     let archive = tempfile::NamedTempFile::new().unwrap();

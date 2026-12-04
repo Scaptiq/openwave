@@ -21,7 +21,16 @@ are rejected, and an external byte change detected before saving prevents
 replacement. That check is not an atomic compare-and-swap against processes
 ignoring the configuration lease. Publication syncs the file and directory;
 an uncertain write failure freezes further saves until reopen. The library is
-not yet connected to the application controller or included in backup archives.
+not yet included in backup archives.
+
+The controller loads the library at startup and publishes a known library or
+an explicit load error in `AppSnapshot.soundboard`. `UpdateSoundboard` persists
+metadata under the configuration lease and rejects stale expected library
+contents, newly selected nonexistent channels, and edits while configuration is
+read-only. `ReloadSoundboard` rereads repaired or externally edited metadata.
+Neither operation decodes media on the controller thread. Asynchronous import,
+playback commands and the UI still need to be connected. Controller regression
+tests for these operations await Linux CI.
 
 The runtime decoder verifies the staged hash and uses a supervised FFmpeg
 process to produce a temporary 48 kHz stereo float PCM cache. It admits only
@@ -86,7 +95,7 @@ source and two integration tests also pass in an isolated Windows Rust harness:
 ordered controls/dropped acknowledgements, off-thread disk reads, bounded queue
 admission and recovery after a source failure. This does not test PipeWire.
 
-Still required: connecting the library, worker and output to the controller,
+Still required: asynchronous controller import, playback-worker/output lifecycle,
 channel routing and controls; abandoned-cache and unreferenced-asset cleanup;
 isolated PipeWire playback/continuity tests; images and shortcuts;
 Stream Deck integration; library/media backup; Flatpak decoder packaging; and

@@ -27,6 +27,11 @@ pub enum EditTiming {
 }
 #[derive(Debug, Clone)]
 pub enum AppCommand {
+    ReloadSoundboard,
+    UpdateSoundboard {
+        expected: Arc<openwave_core::soundboard::library::Library>,
+        library: Arc<openwave_core::soundboard::library::Library>,
+    },
     RestoreBackup {
         inspection: Arc<crate::backup::RestoreInspection>,
     },
