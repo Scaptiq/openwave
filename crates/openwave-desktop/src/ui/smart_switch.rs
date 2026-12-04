@@ -331,3 +331,140 @@ mod tests {
         assert!(descendants::<gtk::CheckButton>(&controls.widget)[0].is_sensitive());
     }
 }
+
+#[cfg(test)]
+mod drag_tests {
+    use super::*;
+    use crate::ui::test_support::{Rig, descendants};
+    use std::{
+        rc::Rc,
+        time::{Duration, Instant},
+    };
+
+    fn pump() {
+        while gtk::glib::MainContext::default().pending() {
+            gtk::glib::MainContext::default().iteration(false);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner and X11 pointer injection"]
+    fn pointer_drag_places_a_preferred_output_after_its_neighbor() {
+        adw::init().expect("private GTK display");
+        let rig = Rig::new(
+            serde_json::json!({"smart_switch":{
+                "enabled":false,"listening_mix":"personal","priority":["headphones","speakers"]
+            }}),
+            vec![],
+        );
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let collected = commands.clone();
+        let controls = SmartSwitchControls::new(
+            MixId::new("personal").unwrap(),
+            Rc::new(move |command| collected.borrow_mut().push(command)),
+        );
+        controls.render(&rig.snapshot());
+        controls.widget.set_expanded(true);
+        let window = gtk::Window::builder()
+            .title("OpenWave Smart Switch drag test")
+            .decorated(false)
+            .default_width(420)
+            .default_height(380)
+            .child(&controls.widget)
+            .build();
+        window.present();
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < deadline {
+            pump();
+        }
+        let labels = descendants::<gtk::Label>(&controls.widget);
+        let source = labels
+            .iter()
+            .find(|label| label.label().starts_with("1. headphones"))
+            .unwrap();
+        let target = labels
+            .iter()
+            .find(|label| label.label().starts_with("2. speakers"))
+            .unwrap();
+        let source_rect = source
+            .compute_bounds(&window)
+            .expect("mapped source bounds");
+        let target_row = target.parent().unwrap();
+        let target_rect = target_row
+            .compute_bounds(&window)
+            .expect("mapped target bounds");
+        let x = (source_rect.x() + 24.0).round() as i32;
+        let y = (source_rect.y() + source_rect.height() / 2.0).round() as i32;
+        let destination = (target_rect.y() + target_rect.height() * 0.75).round() as i32;
+        let found = std::process::Command::new("xdotool")
+            .args([
+                "search",
+                "--onlyvisible",
+                "--name",
+                "^OpenWave Smart Switch drag test$",
+            ])
+            .output()
+            .expect("private X11 tooling");
+        assert!(found.status.success());
+        let id = String::from_utf8(found.stdout)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned();
+        let mut mouse = std::process::Command::new("xdotool")
+            .args([
+                "mousemove",
+                "--window",
+                &id,
+                &x.to_string(),
+                &y.to_string(),
+                "mousedown",
+                "1",
+                "sleep",
+                "0.2",
+                "mousemove",
+                "--window",
+                &id,
+                &x.to_string(),
+                &(y + 12).to_string(),
+                "sleep",
+                "0.2",
+                "mousemove",
+                "--window",
+                &id,
+                &x.to_string(),
+                &destination.to_string(),
+                "sleep",
+                "0.3",
+                "mouseup",
+                "1",
+            ])
+            .spawn()
+            .expect("pointer injection");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            pump();
+            if let Some(status) = mouse.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            if Instant::now() >= deadline {
+                let _ = mouse.kill();
+                let _ = mouse.wait();
+                panic!("pointer injection timed out");
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while commands.borrow().is_empty() && Instant::now() < deadline {
+            pump();
+        }
+        window.close();
+        let commands = commands.borrow();
+        assert_eq!(commands.len(), 1, "drag must submit exactly one placement");
+        assert!(matches!(&commands[0], AppCommand::EditSmartSwitch {
+            edit: SmartSwitchEdit::Place { device, target, after: true }
+        } if device == "headphones" && target == "speakers"));
+    }
+}

@@ -49,7 +49,10 @@ execution and visual acceptance. Preferred-device labels now support dragging
 before/after another row, retaining arrow buttons for keyboard use. The drop
 sends a relative placement action to the controller, preserving intervening
 edits; removed sources/targets are not resurrected by a stale drag. Six local
-policy tests pass. Actual pointer-driven drag acceptance remains pending.
+policy tests pass. An isolated GTK regression now drives X11 pointer motion,
+press, drag and release through xdotool using mapped widget bounds, and requires
+exactly one relative placement command. Its execution remains pending, so actual
+pointer-driven drag acceptance is not yet established.
 Controls now submit individual priority actions rather than whole policies from
 UI snapshots. The controller applies each action to its latest persisted state,
 so rapid adds/reorders cannot replace earlier unacknowledged edits. Five local
