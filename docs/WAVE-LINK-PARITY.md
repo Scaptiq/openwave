@@ -7,6 +7,17 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Installed run 47421178702 at `0d0ae2b` failed the restore-dialog regression at
+its generic GTK observation deadline. The retained preview screenshot verifies
+that counts, changes, restart guidance and both Close/Restore responses fit and
+are legible. The test previously emitted a response and forced closure before
+waiting for mapping. It now waits for mapped dialogs and clicks their real
+response buttons, allowing asynchronous close/response handling to complete.
+Timeout diagnostics now include lifecycle, dialog count, status and restore
+command state. This is a fixture correction awaiting Linux execution, not a
+claim that the full restore interaction has passed. Artifact:
+`target/evidence-restore-ui-47421178702`.
+
 Installed run 47420370634 at `13ef416` succeeded: 28 GTK cases and 28 PCM
 reports. Every PCM report checks 96,000 frames with 480-frame RMS windows.
 Smart Switch preferred-output, unplug fallback, replug selection and manual-off

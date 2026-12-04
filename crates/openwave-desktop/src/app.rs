@@ -1508,7 +1508,12 @@ mod tests {
             }
             assert!(
                 Instant::now() < deadline,
-                "GTK runtime observation deadline"
+                "GTK runtime observation deadline: lifecycle={:?}, dialogs={}, status={}, restore={:?}, stopped={}",
+                ui.handle.snapshot().lifecycle,
+                ui.window.dialogs().n_items(),
+                ui.status.text(),
+                ui.restore_command.get(),
+                ui.stopped.get()
             );
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -1863,14 +1868,18 @@ mod tests {
             .unwrap()
             .downcast::<adw::AlertDialog>()
             .unwrap();
-        dialog.emit_by_name::<()>("response", &[&"close"]);
+        until(&rig, &ui, || dialog.is_mapped());
+        let close = descendants::<gtk::Button>(&dialog)
+            .into_iter()
+            .find(|button| button.label().as_deref() == Some("Close"))
+            .expect("Close response button");
+        close.emit_clicked();
+        until(&rig, &ui, || ui.window.dialogs().n_items() == 0);
         assert!(ui.restore_command.get().is_none());
         assert_eq!(
             openwave_runtime::backup::capture_configuration(&root, 0).unwrap(),
             current
         );
-        dialog.force_close();
-        until(&rig, &ui, || ui.window.dialogs().n_items() == 0);
         ui.inspect_command.set(Some(CommandId(921)));
         ui.event(RuntimeEvent::BackupInspected {
             id: CommandId(921),
@@ -1883,10 +1892,14 @@ mod tests {
             .unwrap()
             .downcast::<adw::AlertDialog>()
             .unwrap();
-        dialog.emit_by_name::<()>("response", &[&"restore"]);
-        assert!(ui.shutdown_requested.get());
-        assert!(ui.restore_command.get().is_some());
+        until(&rig, &ui, || dialog.is_mapped());
+        let restore = descendants::<gtk::Button>(&dialog)
+            .into_iter()
+            .find(|button| button.label().as_deref() == Some("Restore and close OpenWave"))
+            .expect("Restore response button");
+        restore.emit_clicked();
         until(&rig, &ui, || ui.stopped.get());
+        assert!(ui.shutdown_requested.get());
         assert!(ui.restore_command.get().is_none());
         assert_eq!(
             openwave_runtime::backup::capture_configuration(&root, 0)
