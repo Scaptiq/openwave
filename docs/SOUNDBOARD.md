@@ -260,4 +260,8 @@ Linux verification remains pending. The Soundboard now offers a New category
 dialog with name validation, and the sound editor offers category assignment
 including Uncategorized. Edits remain staged until confirmation. GTK regressions
 cover creation without premature commands and assigning a category while editing
-trim/gain. Category rename, removal and ordering controls still need UI integration.
+trim/gain. A collapsed Manage categories section now exposes rename, confirmed
+removal and up/down placement. Boundary moves are disabled. Rename keeps the
+observed category as its concurrency guard; removal explicitly describes retained
+sounds. GTK checks also cover rename dispatch and placement by category identity.
+These newer controls still await installed GTK and visual verification.

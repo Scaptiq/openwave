@@ -15,14 +15,29 @@ struct Number {
 }
 
 pub(super) fn create_category(parent: &impl IsA<gtk::Widget>, submit: Submit) -> adw::Dialog {
-    let (dialog, navigation) = navigation_dialog("New category", 420, 240);
-    let (page, header, body) = page("New category");
+    edit_category(parent, None, submit)
+}
+pub(super) fn edit_category(
+    parent: &impl IsA<gtk::Widget>,
+    expected: Option<Category>,
+    submit: Submit,
+) -> adw::Dialog {
+    let title = if expected.is_some() {
+        "Rename category"
+    } else {
+        "New category"
+    };
+    let (dialog, navigation) = navigation_dialog(title, 420, 240);
+    let (page, header, body) = page(title);
     cancel(&header, &dialog);
-    let create = action(&header, "Create");
+    let create = action(&header, if expected.is_some() { "Save" } else { "Create" });
     create.set_widget_name("soundboard-create-category");
-    create.set_sensitive(false);
+    create.set_sensitive(expected.is_some());
     let group = adw::PreferencesGroup::new();
     let name = adw::EntryRow::builder().title("Name").build();
+    if let Some(category) = &expected {
+        name.set_text(&category.name);
+    }
     name.set_widget_name("soundboard-category-name");
     group.add(&name);
     body.append(&group);
@@ -46,7 +61,13 @@ pub(super) fn create_category(parent: &impl IsA<gtk::Widget>, submit: Submit) ->
         if name.is_empty() || name.len() > 256 || name.contains('\0') {
             return;
         }
-        submit(AppCommand::CreateSoundCategory { name });
+        submit(match &expected {
+            Some(expected) => AppCommand::RenameSoundCategory {
+                expected: expected.clone(),
+                name,
+            },
+            None => AppCommand::CreateSoundCategory { name },
+        });
         if let Some(dialog) = weak.upgrade() {
             dialog.close();
         }
@@ -381,6 +402,32 @@ mod tests {
         create.emit_clicked();
         assert!(
             matches!(commands.borrow_mut().remove(0), AppCommand::CreateSoundCategory { name } if name == "Effects")
+        );
+        let expected = Category {
+            id: "effects".into(),
+            name: "Effects".into(),
+        };
+        let collected = commands.clone();
+        let dialog = edit_category(
+            &parent,
+            Some(expected.clone()),
+            Rc::new(move |command| collected.borrow_mut().push(command)),
+        );
+        mapped(&dialog);
+        let name = descendants::<adw::EntryRow>(&dialog)
+            .into_iter()
+            .find(|entry| entry.widget_name() == "soundboard-category-name")
+            .unwrap();
+        assert_eq!(name.text(), "Effects");
+        name.set_text("Reactions");
+        assert!(commands.borrow().is_empty());
+        descendants::<gtk::Button>(&dialog)
+            .into_iter()
+            .find(|button| button.widget_name() == "soundboard-create-category")
+            .unwrap()
+            .emit_clicked();
+        assert!(
+            matches!(commands.borrow_mut().remove(0), AppCommand::RenameSoundCategory { expected: old, name } if old == expected && name == "Reactions")
         );
         parent.close();
     }

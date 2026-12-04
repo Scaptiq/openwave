@@ -47,6 +47,16 @@ mod tests {
         let collected = commands.clone();
         let source = Source::new("Sound effects".into(), SourceKind::App);
         let mut library = Library::default();
+        library.categories = vec![
+            openwave_core::soundboard::library::Category {
+                id: "effects".into(),
+                name: "Effects".into(),
+            },
+            openwave_core::soundboard::library::Category {
+                id: "music".into(),
+                name: "Music".into(),
+            },
+        ];
         library.output_source = Some(source.id.clone());
         library.sounds.push(Sound {
             id: "applause".into(),
@@ -92,6 +102,22 @@ mod tests {
         view.render(Arc::new(snapshot));
         assert!(commands.borrow().is_empty());
         view.window.present();
+        let category_button = |name: &str| {
+            descendants::<gtk::Button>(&view.window)
+                .into_iter()
+                .find(|button| button.widget_name() == name)
+                .unwrap()
+        };
+        assert!(!category_button("soundboard-category-up-effects").is_sensitive());
+        assert!(!category_button("soundboard-category-down-music").is_sensitive());
+        category_button("soundboard-category-down-effects").emit_clicked();
+        assert!(
+            matches!(commands.borrow_mut().remove(0), AppCommand::PlaceSoundCategory { category, before: None } if category == "effects")
+        );
+        category_button("soundboard-category-up-music").emit_clicked();
+        assert!(
+            matches!(commands.borrow_mut().remove(0), AppCommand::PlaceSoundCategory { category, before: Some(before) } if category == "music" && before == "effects")
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
         while std::time::Instant::now() < deadline {
             while glib::MainContext::default().pending() {
@@ -467,6 +493,119 @@ impl SoundboardWindow {
             }
         });
         self.body.append(&new_category);
+        if !library.categories.is_empty() {
+            let group = adw::PreferencesGroup::new();
+            let categories = adw::ExpanderRow::builder()
+                .title("Manage categories")
+                .build();
+            for (index, category) in library.categories.iter().enumerate() {
+                let row = adw::ActionRow::builder().title(&category.name).build();
+                for (direction, icon, enabled, before) in [
+                    (
+                        "up",
+                        "go-up-symbolic",
+                        index > 0,
+                        index
+                            .checked_sub(1)
+                            .map(|i| library.categories[i].id.clone()),
+                    ),
+                    (
+                        "down",
+                        "go-down-symbolic",
+                        index + 1 < library.categories.len(),
+                        library.categories.get(index + 2).map(|c| c.id.clone()),
+                    ),
+                ] {
+                    let button = gtk::Button::builder()
+                        .icon_name(icon)
+                        .valign(gtk::Align::Center)
+                        .sensitive(enabled)
+                        .tooltip_text(format!("Move {} {direction}", category.name))
+                        .build();
+                    button.set_widget_name(&format!(
+                        "soundboard-category-{direction}-{}",
+                        category.id
+                    ));
+                    button.update_property(&[gtk::accessible::Property::Label(&format!(
+                        "Move {} {direction}",
+                        category.name
+                    ))]);
+                    let (submit, id) = (self.submit.clone(), category.id.clone());
+                    button.connect_clicked(move |_| {
+                        submit(AppCommand::PlaceSoundCategory {
+                            category: id.clone(),
+                            before: before.clone(),
+                        })
+                    });
+                    row.add_suffix(&button);
+                }
+                let rename = gtk::Button::builder()
+                    .icon_name("document-edit-symbolic")
+                    .valign(gtk::Align::Center)
+                    .tooltip_text(format!("Rename {}", category.name))
+                    .build();
+                rename.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "Rename {}",
+                    category.name
+                ))]);
+                let (submit, expected, parent) = (
+                    self.submit.clone(),
+                    category.clone(),
+                    self.window.downgrade(),
+                );
+                rename.connect_clicked(move |_| {
+                    if let Some(parent) = parent.upgrade() {
+                        super::soundboard_editor::edit_category(
+                            &parent,
+                            Some(expected.clone()),
+                            submit.clone(),
+                        );
+                    }
+                });
+                row.add_suffix(&rename);
+                let remove = gtk::Button::builder()
+                    .icon_name("user-trash-symbolic")
+                    .valign(gtk::Align::Center)
+                    .tooltip_text(format!("Remove {}", category.name))
+                    .build();
+                remove.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "Remove {}",
+                    category.name
+                ))]);
+                let (submit, expected, parent) = (
+                    self.submit.clone(),
+                    category.clone(),
+                    self.window.downgrade(),
+                );
+                remove.connect_clicked(move |_| {
+                    let Some(parent) = parent.upgrade() else {
+                        return;
+                    };
+                    let dialog = adw::AlertDialog::builder()
+                        .heading(format!("Remove {}?", expected.name))
+                        .body("Its sounds will stay in your library as Uncategorized.")
+                        .build();
+                    dialog.add_response("cancel", "Cancel");
+                    dialog.add_response("remove", "Remove category");
+                    dialog.set_default_response(Some("cancel"));
+                    dialog.set_close_response("cancel");
+                    dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+                    let (submit, expected) = (submit.clone(), expected.clone());
+                    dialog.connect_response(None, move |_, response| {
+                        if response == "remove" {
+                            submit(AppCommand::RemoveSoundCategory {
+                                expected: expected.clone(),
+                            });
+                        }
+                    });
+                    dialog.present(Some(&parent));
+                });
+                row.add_suffix(&remove);
+                categories.add_row(&row);
+            }
+            group.add(&categories);
+            self.body.append(&group);
+        }
         if let Some(import) = snapshot.soundboard_import {
             let cancel = gtk::Button::with_label("Cancel import");
             let submit = self.submit.clone();
