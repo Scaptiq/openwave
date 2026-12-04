@@ -431,3 +431,13 @@ block-aligned position reports and session teardown. Linux CI additionally check
 the GTK row update/reset without rebuilding controls, captures the progress view,
 and requires real controller playback progress followed by empty progress after
 stop in the installed PCM scenario. Those new installed checks are pending.
+
+Installed run `47442797959` passed revision `eff185f`: 33 GTK cases, cached
+Shuffle PCM at 0.001 per channel and routing checks through restart. This is the
+shortcut registration/editor version, before the real X11 key-event extension.
+Its editor screenshot exposed a missing shortcut explanation: the PreferencesGroup
+description treated `<Control>` as Pango markup and rejected the whole label,
+also recorded in `gtk-test-33.log`. The literal brackets are now escaped, and the
+GTK test requires the mapped label to contain the actual `<Control>F8` text.
+The remaining editor controls were legible, with later fields reached by scrolling.
+The corrected explanation's installed/visual verification is pending.

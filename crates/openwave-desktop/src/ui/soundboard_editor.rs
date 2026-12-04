@@ -221,7 +221,7 @@ pub(super) fn edit(
         .build();
     shortcut.set_widget_name("soundboard-edit-shortcut");
     details.add(&shortcut);
-    details.set_description(Some("Shortcuts work while OpenWave is active. Use <Control>F8 or F8, for example. Leave empty to remove."));
+    details.set_description(Some("Shortcuts work while OpenWave is active. Use &lt;Control&gt;F8 or F8, for example. Leave empty to remove."));
     let other_shortcuts = sounds
         .iter()
         .filter(|other| other.id != sound.id)
@@ -519,6 +519,16 @@ mod tests {
         );
         let dialog = edit(&window, sound.clone(), &categories, &[], submit);
         mapped(&dialog);
+        let shortcut_help = descendants::<gtk::Label>(&dialog)
+            .into_iter()
+            .find(|label| {
+                label
+                    .text()
+                    .starts_with("Shortcuts work while OpenWave is active.")
+            })
+            .expect("shortcut instructions must render as text, not invalid markup");
+        assert!(shortcut_help.is_mapped());
+        assert!(shortcut_help.text().contains("<Control>F8"));
         let shortcut = descendants::<adw::EntryRow>(&dialog)
             .into_iter()
             .find(|row| row.widget_name() == "soundboard-edit-shortcut")
