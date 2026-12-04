@@ -84,7 +84,19 @@ static void check_returns(void) {
     for (unsigned p = 0; p < 4; p++)
         assert(ports[p].acquired == ports[p].returned);
 }
+static void *check_signal_mask(void *unused) {
+    (void)unused;
+    sigset_t current;
+    assert(pthread_sigmask(SIG_BLOCK, NULL, &current) == 0);
+    assert(sigismember(&current, SIGINT) == 1);
+    assert(sigismember(&current, SIGTERM) == 1);
+    return NULL;
+}
 int main(void) {
+    assert(openwave_plugin_prepare_signals() == 0);
+    pthread_t child;
+    assert(pthread_create(&child, NULL, check_signal_mask, NULL) == 0);
+    assert(pthread_join(child, NULL) == 0);
     struct spa_io_position position = {0};
     position.clock.duration = 8;
     position.clock.rate.num = 1;

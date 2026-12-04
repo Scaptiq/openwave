@@ -29,6 +29,7 @@ mod linux {
     }
 
     unsafe extern "C" {
+        fn openwave_plugin_prepare_signals() -> i32;
         fn openwave_plugin_filter(
             name: *const c_char,
             owner: *const c_char,
@@ -94,6 +95,12 @@ mod linux {
         let args = Args::parse();
         if !args.node.starts_with("openwave_") || args.owner.is_empty() {
             return Err("live worker requires an openwave_ node name and nonempty owner".into());
+        }
+        // Do this before native modules or PipeWire can create threads. Blocking
+        // only in the main loop leaves other threads subject to default SIGTERM.
+        let signal_error = unsafe { openwave_plugin_prepare_signals() };
+        if signal_error != 0 {
+            return Err(std::io::Error::from_raw_os_error(signal_error).into());
         }
         let name = CString::new(args.node)?;
         let owner = CString::new(args.owner)?;

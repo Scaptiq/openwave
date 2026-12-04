@@ -15,4 +15,5 @@ fn main() {
         build.include(include);
     }
     build.compile("openwave_plugin_filter");
+    println!("cargo:rustc-link-lib=pthread");
 }

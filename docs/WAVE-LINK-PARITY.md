@@ -189,6 +189,15 @@ remaining alive without a graph. Normal signal-driven teardown is distinguished
 from failure. Callback lifecycle regression coverage is added; live server-restart
 recovery remains to be verified.
 
+Run 47363797867 passed the single-plugin live PCM check at 0.0625 on each channel
+but recorded silence with the two-plugin chain. Neither worker produced its
+shutdown aggregate, even with ordered teardown. Signal setup is now performed
+before loading native plugins or creating PipeWire threads: SIGINT/SIGTERM are
+blocked so newly created threads inherit the mask required by the main loop's
+signal handling. The C test checks inheritance in a real pthread; live smoke
+also requires a successful worker shutdown report after each passing PCM test.
+This is a lifecycle correction, not proof that the intermittent silence is fixed.
+
 Diagnostic run 47361553554 (before the ownership correction) recorded silence
 with both stereo links active at every stage: tone → fixture sink → plugin →
 recorder. Thus the failure snapshot no longer loses the recorder links, but it

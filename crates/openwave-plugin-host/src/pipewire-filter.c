@@ -5,12 +5,24 @@
 #include <pipewire/filter.h>
 #include <spa/param/latency-utils.h>
 #include <signal.h>
+#include <pthread.h>
 #include <inttypes.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
 typedef int (*process_fn)(void *, unsigned, const float *const *, float *const *);
+
+/* Call before loading plugins or creating PipeWire threads. signalfd handling
+ * requires these signals blocked in every thread; threads inherit this mask. */
+int openwave_plugin_prepare_signals(void) {
+    sigset_t signals;
+    sigemptyset(&signals);
+    sigaddset(&signals, SIGINT);
+    sigaddset(&signals, SIGTERM);
+    return pthread_sigmask(SIG_BLOCK, &signals, NULL);
+}
+
 struct worker {
     struct pw_main_loop *loop;
     struct pw_filter *filter;

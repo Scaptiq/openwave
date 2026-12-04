@@ -69,7 +69,7 @@ jobs:
         run: cargo test --locked --workspace
       - name: Verify asynchronous plugin buffer ownership
         run: |
-          cc -std=gnu11 -Wall -Werror \
+          cc -std=gnu11 -Wall -Werror -pthread \
             crates/openwave-plugin-host/tests/pipewire-buffer-lifetime.c \
             $(pkg-config --cflags --libs libpipewire-0.3) -o "$RUNNER_TEMP/plugin-buffer-test"
           "$RUNNER_TEMP/plugin-buffer-test"
