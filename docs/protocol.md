@@ -21,6 +21,19 @@ Writes are whole-block read-modify-write operations: read the profile's config, 
 
 ## Blocks and encodings
 
+### Applying an accepted MK.2 calibration gain
+
+`VendorDevice::apply_calibration_gain` is the guarded application primitive;
+it is not yet exposed by the calibration dialog. It accepts only the supported
+MK.2 firmware, a 0..80 dB candidate and an unmuted input reference. It rereads
+the device and refuses changed gain/mute/phantom state or an enabled/unknown
+device gain lock. Only byte 0 of settings block 4 changes; the full settings
+block is read back and compared before success is returned. Unchanged gain
+causes no write. Failed writes, short acknowledgements and readback mismatch
+are reported without blind retry or rollback. The controller's separate gain-
+lock preference and explicit user acceptance must also be enforced when wired
+into the UI. No physical gain write was performed for this implementation.
+
 ### MK.2 USB capture tap diagnostic
 
 `openwave-probe capture-tap` reads the Wave XLR MK.2 identity and then the

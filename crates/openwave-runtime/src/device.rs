@@ -427,6 +427,56 @@ impl VendorDevice {
         }
     }
 
+    /// Apply an explicitly accepted calibration gain while holding this owner.
+    /// A failed acknowledgement/readback is reported, never retried or rolled back.
+    pub fn apply_calibration_gain(
+        &mut self,
+        reference: InputReference,
+        gain_db: u16,
+    ) -> Result<DeviceState> {
+        if gain_db > 80 || reference.gain_raw > 80 || reference.muted {
+            return Err(OperationError::invalid(
+                "Calibration requires an unmuted MK.2 input and gain in 0..80 dB",
+            ));
+        }
+        if self.unit.profile != ProfileId::WaveXlrMk2
+            || !openwave_core::hardware_status::supported(
+                self.unit.profile,
+                &self.read_info()?.firmware,
+            )
+        {
+            return Err(OperationError::new(
+                ErrorCode::Unsupported,
+                "Calibration gain requires supported Wave XLR MK.2 firmware",
+            ));
+        }
+        let before = self.read_config()?;
+        let state = before.state();
+        if InputReference::from_state(&state) != reference {
+            return Err(OperationError::invalid(
+                "Microphone input changed since calibration; repeat the measurements",
+            ));
+        }
+        if state.hardware_gain_lock != Some(false) {
+            return Err(OperationError::invalid(
+                "Disable the device gain lock before applying calibration gain",
+            ));
+        }
+        let mut desired = before.clone();
+        desired.apply(DeviceSetting::GainRaw(gain_db))?;
+        if desired.as_bytes() == before.as_bytes() {
+            return Ok(state);
+        }
+        self.write_changes(&before, &desired)?;
+        let observed = self.read_config()?;
+        if observed.as_bytes() != desired.as_bytes() {
+            return Err(OperationError::unavailable(
+                "Calibration gain readback differs from the accepted settings",
+            ));
+        }
+        Ok(observed.state())
+    }
+
     /// Exact-length LED observation, restricted to the measured model/firmware.
     pub fn read_led(&mut self) -> Result<openwave_core::hardware_led::LedBlock> {
         use openwave_core::{hardware_led, hardware_status};

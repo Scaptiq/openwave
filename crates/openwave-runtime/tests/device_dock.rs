@@ -12,6 +12,102 @@ mod device {
     }
 
     #[test]
+    fn calibration_gain_preserves_other_settings_and_requires_verified_readback() {
+        for failure in 0..4 {
+            let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+            backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+            fixture_lock(&memory).blocks.get_mut(&4).unwrap()[2] &= !4;
+            let reference =
+                InputReference::from_state(&backend.vendor.read_config().unwrap().state());
+            let original = fixture_lock(&memory).blocks.clone();
+            assert_eq!(
+                backend
+                    .vendor
+                    .apply_calibration_gain(reference, 30)
+                    .unwrap()
+                    .gain_raw,
+                30
+            );
+            assert!(fixture_lock(&memory).writes.is_empty());
+            {
+                let mut m = fixture_lock(&memory);
+                m.fail_write = (failure == 1).then_some(4);
+                m.short_write = failure == 2;
+                m.ignore_write = failure == 3;
+            }
+            let result = backend.vendor.apply_calibration_gain(reference, 42);
+            assert_eq!(result.is_ok(), failure == 0);
+            let m = fixture_lock(&memory);
+            assert_eq!(m.writes, [4], "uncertain writes must never be retried");
+            for (block, bytes) in &original {
+                if *block == 4 {
+                    assert_eq!(&m.blocks[block][1..], &bytes[1..]);
+                } else {
+                    assert_eq!(&m.blocks[block], bytes);
+                }
+            }
+            if failure == 0 {
+                assert_eq!(m.blocks[&4][0], 42);
+            }
+        }
+    }
+
+    #[test]
+    fn calibration_gain_refuses_stale_locked_and_unsupported_inputs_without_writes() {
+        let reference = InputReference {
+            gain_raw: 30,
+            muted: false,
+            phantom: Some(true),
+        };
+        for profile in [
+            ProfileId::WaveXlrMk2,
+            ProfileId::XlrDockMk2,
+            ProfileId::Wave3,
+        ] {
+            for firmware in ["Unavailable", "1.0.14", "2.0.0"] {
+                let (mut backend, memory) = fixture_for(profile);
+                backend.vendor.usb_info.as_mut().unwrap().firmware = firmware.into();
+                assert!(
+                    backend
+                        .vendor
+                        .apply_calibration_gain(reference, 42)
+                        .is_err()
+                );
+                let m = fixture_lock(&memory);
+                assert!(m.reads.is_empty());
+                assert!(m.writes.is_empty());
+            }
+        }
+        for failure in 0..6 {
+            let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+            backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+            {
+                let mut m = fixture_lock(&memory);
+                m.blocks.get_mut(&4).unwrap()[2] &= !4;
+                match failure {
+                    0 => m.blocks.get_mut(&4).unwrap()[0] += 1,
+                    1 => m.blocks.get_mut(&4).unwrap()[1] |= 1,
+                    2 => m.blocks.get_mut(&4).unwrap()[1] ^= 2,
+                    3 => m.blocks.get_mut(&4).unwrap()[2] |= 4,
+                    4 => m.short = Some(4),
+                    _ => {}
+                }
+            }
+            assert!(
+                backend
+                    .vendor
+                    .apply_calibration_gain(reference, if failure == 5 { 81 } else { 42 })
+                    .is_err()
+            );
+            let m = fixture_lock(&memory);
+            assert!(m.writes.is_empty());
+            if failure == 5 {
+                assert!(m.reads.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn raw_capture_checks_session_reference_before_any_tap_write() {
         for changed in 0..3 {
             let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
