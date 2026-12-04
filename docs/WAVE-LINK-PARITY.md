@@ -7,6 +7,13 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+The application menu now offers manual configuration export through a native
+save dialog with a unique suggested filename. Only one chooser/export is active
+at a time; cancellation submits no command, and success is reported only after
+the matching controller completion. A GTK regression distinguishes unrelated
+completion, export success and rejection. Build, chooser interaction and GTK
+execution remain pending. Restore and automatic backups are still absent.
+
 Manual backup export is now a controller command. It rejects pending debounced
 control edits, captures the persisted stores, then publishes a new archive via
 a flushed/synced temporary file without replacing an existing destination.

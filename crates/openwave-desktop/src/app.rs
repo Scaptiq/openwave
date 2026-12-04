@@ -154,6 +154,8 @@ struct AppUi {
     geometry_restored: Cell<bool>,
     prepare_command: Cell<Option<CommandId>>,
     uninstall_command: Cell<Option<CommandId>>,
+    backup_command: Cell<Option<CommandId>>,
+    backup_chooser_open: Cell<bool>,
     uninstall_result: Cell<bool>,
     uninstall: RefCell<Option<Rc<UninstallDialog>>>,
     inspection_workers: Rc<RefCell<Vec<JoinHandle<()>>>>,
@@ -304,6 +306,8 @@ impl AppUi {
                 fatal: Cell::new(false),
                 geometry_restored: Cell::new(false),
                 uninstall_command: Cell::new(None),
+                backup_command: Cell::new(None),
+                backup_chooser_open: Cell::new(false),
                 uninstall_result: Cell::new(false),
                 uninstall: RefCell::new(None),
                 inspection_workers: Rc::new(RefCell::new(Vec::new())),
@@ -355,6 +359,54 @@ impl AppUi {
             }
         });
         ui.window.add_action(&settings);
+        let export = gio::SimpleAction::new("export-backup", None);
+        let weak = Rc::downgrade(&ui);
+        export.connect_activate(move |_, _| {
+            let Some(ui) = weak.upgrade().filter(|ui| !ui.shutdown_requested.get()) else {
+                return;
+            };
+            if ui.backup_command.get().is_some() || ui.backup_chooser_open.replace(true) {
+                return;
+            }
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            let chooser = gtk::FileDialog::builder()
+                .title("Export new configuration backup")
+                .initial_name(format!("openwave-backup-{stamp}.json"))
+                .build();
+            let weak = Rc::downgrade(&ui);
+            chooser.save(Some(&ui.window), gio::Cancellable::NONE, move |result| {
+                let Some(ui) = weak.upgrade().filter(|ui| !ui.shutdown_requested.get()) else {
+                    return;
+                };
+                ui.backup_chooser_open.set(false);
+                match result {
+                    Ok(file) => {
+                        let Some(destination) = file.path() else {
+                            ui.error(
+                                "Backup destination unavailable",
+                                "Choose a local file for the backup.",
+                            );
+                            return;
+                        };
+                        match ui.handle.submit(AppCommand::ExportBackup { destination }) {
+                            Ok(id) => {
+                                ui.backup_command.set(Some(id));
+                                ui.set_status("Exporting configuration backup...");
+                            }
+                            Err(error) => ui.error("Backup was not accepted", &error.to_string()),
+                        }
+                    }
+                    Err(error)
+                        if error.matches(gtk::DialogError::Dismissed)
+                            || error.matches(gtk::DialogError::Cancelled) => {}
+                    Err(error) => ui.error("Could not choose a backup file", &error.to_string()),
+                }
+            });
+        });
+        ui.window.add_action(&export);
         let reload = gio::SimpleAction::new("reload-interface", None);
         let weak = Rc::downgrade(&ui);
         reload.connect_activate(move |_, _| {
@@ -667,7 +719,19 @@ impl AppUi {
                 }
             }
             RuntimeEvent::CommandFinished { id, result } => {
-                if self.uninstall_command.get() == Some(id) {
+                if self.backup_command.get() == Some(id) {
+                    self.backup_command.set(None);
+                    match result {
+                        CommandOutcome::Applied { .. } => {
+                            self.set_status("Configuration backup saved.")
+                        }
+                        CommandOutcome::Rejected(error) => {
+                            self.set_status("Configuration backup was not saved.");
+                            self.error("Backup export failed", &error.to_string());
+                        }
+                        _ => self.set_status("Configuration backup cancelled."),
+                    }
+                } else if self.uninstall_command.get() == Some(id) {
                     if let CommandOutcome::Rejected(error) = &result {
                         if !self.uninstall_result.get() {
                             if let Some(dialog) = self.uninstall.borrow().as_ref() {
@@ -1239,6 +1303,10 @@ impl AppUi {
 fn application_menu() -> gio::Menu {
     let menu = gio::Menu::new();
     menu.append(Some("Settings"), Some("win.settings"));
+    menu.append(
+        Some("Export configuration backup..."),
+        Some("win.export-backup"),
+    );
     menu.append(Some("Reload interface"), Some("win.reload-interface"));
     menu.append(Some("Uninstall OpenWave…"), Some("app.uninstall"));
     menu
@@ -1464,6 +1532,34 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn backup_feedback_waits_for_its_own_controller_completion() {
+        let (_rig, ui) = fixture();
+        ui.backup_command.set(Some(CommandId(900)));
+        ui.set_status("Exporting configuration backup...");
+        ui.event(RuntimeEvent::CommandFinished {
+            id: CommandId(899),
+            result: CommandOutcome::Applied { revision: 1 },
+        });
+        assert_eq!(ui.backup_command.get(), Some(CommandId(900)));
+        assert_eq!(ui.status.text(), "Exporting configuration backup...");
+        ui.event(RuntimeEvent::CommandFinished {
+            id: CommandId(900),
+            result: CommandOutcome::Applied { revision: 1 },
+        });
+        assert_eq!(ui.backup_command.get(), None);
+        assert_eq!(ui.status.text(), "Configuration backup saved.");
+        ui.backup_command.set(Some(CommandId(901)));
+        ui.event(RuntimeEvent::CommandFinished {
+            id: CommandId(901),
+            result: CommandOutcome::Rejected(OperationError::unavailable("Disk full")),
+        });
+        assert_eq!(ui.backup_command.get(), None);
+        assert_eq!(ui.status.text(), "Configuration backup was not saved.");
+        ui.window.destroy();
+    }
+
+    #[test]
     fn application_menu_offers_interface_reload() {
         let menu = application_menu();
         let actions: Vec<_> = (0..menu.n_items())
@@ -1474,7 +1570,12 @@ mod tests {
             .collect();
         assert_eq!(
             actions,
-            ["win.settings", "win.reload-interface", "app.uninstall"]
+            [
+                "win.settings",
+                "win.export-backup",
+                "win.reload-interface",
+                "app.uninstall"
+            ]
         );
     }
 
