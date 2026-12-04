@@ -444,36 +444,51 @@ mod drag_tests {
             .next()
             .unwrap()
             .to_owned();
-        let mut mouse = std::process::Command::new("xdotool")
-            .args([
+        eprintln!(
+            "drag threshold={}",
+            gtk::Settings::default()
+                .unwrap()
+                .property::<i32>("gtk-dnd-drag-threshold")
+        );
+        let mut input = std::process::Command::new("xdotool");
+        input.args([
+            "mousemove",
+            "--window",
+            &id,
+            &x.to_string(),
+            &y.to_string(),
+            "mousedown",
+            "1",
+            "sleep",
+            "0.2",
+        ]);
+        // Keep delivering real pointer motion after the asynchronous gesture
+        // start and Xdnd negotiation, as a physical drag would do.
+        for step in 1..=12 {
+            let motion_y = y + (destination - y) * step / 12;
+            input.args([
                 "mousemove",
                 "--window",
                 &id,
                 &x.to_string(),
-                &y.to_string(),
-                "mousedown",
-                "1",
+                &motion_y.to_string(),
                 "sleep",
-                "0.2",
+                "0.06",
+            ]);
+        }
+        for offset in [2, 4, 6] {
+            input.args([
                 "mousemove",
                 "--window",
                 &id,
-                &x.to_string(),
-                &(y + 12).to_string(),
-                "sleep",
-                "0.2",
-                "mousemove",
-                "--window",
-                &id,
-                &x.to_string(),
+                &(x + offset).to_string(),
                 &destination.to_string(),
                 "sleep",
-                "0.3",
-                "mouseup",
-                "1",
-            ])
-            .spawn()
-            .expect("pointer injection");
+                "0.06",
+            ]);
+        }
+        input.args(["sleep", "0.3", "mouseup", "1"]);
+        let mut mouse = input.spawn().expect("pointer injection");
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             pump();

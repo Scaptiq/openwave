@@ -7,6 +7,16 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Run 47415664044 at `1ea6d70` confirms the drag starts, then cancels with
+`NoTarget`; it emits no placement. Source bounds (0,102,306,34), target bounds
+(0,140,420,34) and retained images show both rows visible. The test now uses
+incremental pointer motion including movement after reaching the target and
+logs GTK's drag threshold, to test incomplete gesture/Xdnd negotiation from
+sparse injected movement. This is a diagnostic change, not a confirmed fix.
+The same artifact's menu screenshot confirms the single-scroll-area correction:
+output rows, both preference names and the Add action are readable. The overall
+installed run still fails on drag, before audio acceptance.
+
 The application menu now offers manual configuration export through a native
 save dialog with a unique suggested filename. Only one chooser/export is active
 at a time; cancellation submits no command, and success is reported only after
