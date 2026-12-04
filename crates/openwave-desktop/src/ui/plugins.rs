@@ -16,6 +16,12 @@ use std::{
 };
 mod parameters;
 
+thread_local! {
+    // Shared by channel editors for this application session. Copying never
+    // changes live audio or places opaque plugin state on the system clipboard.
+    static COPIED_PLUGIN: RefCell<Option<PluginEntry>> = const { RefCell::new(None) };
+}
+
 struct Editor {
     dialog: glib::WeakRef<adw::Dialog>,
     source: SourceId,
@@ -25,6 +31,7 @@ struct Editor {
     status: gtk::Label,
     apply: gtk::Button,
     browse: gtk::Button,
+    paste: gtk::Button,
     picker: gtk::Box,
     choices: gtk::DropDown,
     inspected: RefCell<Option<InspectedModule>>,
@@ -44,6 +51,8 @@ pub(super) fn present(parent: &gtk::Window, source: Source, submit: Submit) {
     body.append(&rows);
     let browse = gtk::Button::with_label("Add VST3 bundle…");
     body.append(&browse);
+    let paste = gtk::Button::with_label("Paste copied plugin");
+    body.append(&paste);
     let status = gtk::Label::builder().wrap(true).xalign(0.0).build();
     status.add_css_class("dim-label");
     body.append(&status);
@@ -66,6 +75,7 @@ pub(super) fn present(parent: &gtk::Window, source: Source, submit: Submit) {
         status,
         apply: apply.clone(),
         browse: browse.clone(),
+        paste: paste.clone(),
         picker,
         choices,
         inspected: RefCell::new(None),
@@ -73,6 +83,31 @@ pub(super) fn present(parent: &gtk::Window, source: Source, submit: Submit) {
         closed: Cell::new(false),
     });
     state.render();
+    let weak = Rc::downgrade(&state);
+    paste.connect_clicked(move |_| {
+        let Some(state) = weak.upgrade() else { return };
+        if !state.paste.is_sensitive() {
+            return;
+        }
+        let Some(mut entry) = COPIED_PLUGIN.with(|copied| copied.borrow().clone()) else {
+            state.status.set_text("Copy a plugin from any input first.");
+            return;
+        };
+        entry.id = SourceId::generate().to_string();
+        let mut next = state.draft.borrow().clone();
+        next.push(entry);
+        if let Err(error) = openwave_core::plugins::validate_chain(&next) {
+            state
+                .status
+                .set_text(&format!("Could not paste plugin: {error}"));
+            return;
+        }
+        *state.draft.borrow_mut() = next;
+        state
+            .status
+            .set_text("Plugin pasted into the draft. Apply to use it.");
+        state.render();
+    });
     let weak = Rc::downgrade(&state);
     apply.connect_clicked(move |_| {
         if let Some(state) = weak.upgrade() {
@@ -249,6 +284,31 @@ impl Editor {
                 }
             });
             row.append(&parameters);
+            let copy = gtk::Button::from_icon_name("edit-copy-symbolic");
+            copy.add_css_class("flat");
+            copy.set_tooltip_text(Some("Copy plugin"));
+            copy.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Copy plugin: {name}"
+            ))]);
+            let (weak, id) = (Rc::downgrade(self), entry.id.clone());
+            copy.connect_clicked(move |_| {
+                let Some(state) = weak.upgrade() else { return };
+                let draft = state.draft.borrow();
+                let Some(entry) = draft.iter().find(|entry| entry.id == id) else {
+                    return;
+                };
+                if let Err(error) = entry.validate() {
+                    state
+                        .status
+                        .set_text(&format!("Could not copy plugin: {error}"));
+                    return;
+                }
+                COPIED_PLUGIN.with(|copied| *copied.borrow_mut() = Some(entry.clone()));
+                state.status.set_text(
+                    "Plugin copied. Paste it into this input or another input's plugin chain.",
+                );
+            });
+            row.append(&copy);
             for (icon, label, delta) in [
                 ("go-up-symbolic", "Move plugin up", -1isize),
                 ("go-down-symbolic", "Move plugin down", 1),
@@ -299,6 +359,8 @@ impl Editor {
                 && openwave_core::plugins::validate_chain(&self.draft.borrow()).is_ok(),
         );
         self.browse
+            .set_sensitive(!busy && self.draft.borrow().len() < 32);
+        self.paste
             .set_sensitive(!busy && self.draft.borrow().len() < 32);
     }
     fn inspect(self: &Rc<Self>, path: std::path::PathBuf) {
@@ -395,6 +457,99 @@ impl Editor {
 mod tests {
     use super::*;
     use crate::ui::test_support::descendants;
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn plugin_copy_paste_crosses_inputs_without_reusing_identity() {
+        adw::init().expect("private GTK display");
+        COPIED_PLUGIN.with(|copied| copied.borrow_mut().take());
+        let origin = adw::Window::new();
+        let destination = adw::Window::new();
+        origin.present();
+        destination.present();
+        let mut source = Source::new("Music".into(), openwave_core::model::SourceKind::App);
+        let entry: PluginEntry = serde_json::from_value(serde_json::json!({
+            "id":"original", "name":"Voice polish", "module":"/first.vst3",
+            "class_id":"4F50454E574156454741494E00000001", "bypassed":true,
+            "parameters":{"7":0.25},
+            "state":{"uid":"4F50454E574156454741494E00000001", "plugin_name":"Gain", "state":[1,2,3]}
+        })).unwrap();
+        source.plugins.push(entry.clone());
+        let target = Source::new("Chat".into(), openwave_core::model::SourceKind::App);
+        let target_id = target.id.clone();
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let received = commands.clone();
+        present(
+            destination.upcast_ref(),
+            target,
+            Rc::new(move |command| received.borrow_mut().push(command)),
+        );
+        let target_dialog = destination.visible_dialog().unwrap();
+        let button = |label: &str| {
+            descendants::<gtk::Button>(&target_dialog)
+                .into_iter()
+                .find(|button| button.label().as_deref() == Some(label))
+                .unwrap()
+        };
+        let paste = button("Paste copied plugin");
+        let apply = button("Apply");
+        paste.emit_clicked();
+        assert!(
+            !apply.is_sensitive(),
+            "empty clipboard must not change the chain"
+        );
+
+        let received = commands.clone();
+        present(
+            origin.upcast_ref(),
+            source,
+            Rc::new(move |command| received.borrow_mut().push(command)),
+        );
+        let source_dialog = origin.visible_dialog().unwrap();
+        let copy = descendants::<gtk::Button>(&source_dialog)
+            .into_iter()
+            .find(|button| button.tooltip_text().as_deref() == Some("Copy plugin"))
+            .unwrap();
+        copy.emit_clicked();
+        // Copy is a snapshot, including parameters/state, not an alias to the draft.
+        descendants::<gtk::Entry>(&source_dialog)[0].set_text("Changed after copying");
+        source_dialog.close();
+        assert!(commands.borrow().is_empty());
+        // An already-open destination must see the newly copied effect.
+        for _ in 0..32 {
+            paste.emit_clicked();
+        }
+        assert!(!paste.is_sensitive(), "respect the per-input chain limit");
+        paste.emit_clicked();
+        assert!(
+            commands.borrow().is_empty(),
+            "pasting must remain draft-only"
+        );
+        apply.emit_clicked();
+        let commands = commands.borrow();
+        assert_eq!(commands.len(), 1);
+        let AppCommand::EditPlugins {
+            source,
+            expected,
+            plugins,
+        } = &commands[0]
+        else {
+            panic!("expected plugin edit")
+        };
+        assert_eq!(source, &target_id);
+        assert!(expected.is_empty());
+        assert_eq!(plugins.len(), 32);
+        openwave_core::plugins::validate_chain(plugins).unwrap();
+        for copied in plugins {
+            assert_ne!(copied.id, entry.id);
+            let mut original = entry.clone();
+            original.id = copied.id.clone();
+            assert_eq!(copied, &original);
+        }
+        origin.close();
+        destination.close();
+        COPIED_PLUGIN.with(|copied| copied.borrow_mut().take());
+    }
 
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]

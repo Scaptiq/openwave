@@ -20,7 +20,14 @@ The subsequent inline name editor passed the full workflow in
 at `415b371`. Its GTK regression verifies draft-only renaming, invalid-name
 rejection and preservation through reorder/removal before Apply. The captured
 editor screenshot was inspected: both name fields and row controls are visible
-without overlap. Copy/paste across channels remains outstanding.
+without overlap. A subsequent change adds per-plugin copying and pasting
+between input editors using an application-session clipboard. Copies preserve
+the name, bypass state, parameters and stored plugin state, receive fresh
+instance IDs, and remain drafts until Apply. The new GTK regression covers an
+already-open destination, copy snapshot independence, no live changes before
+Apply, and the 32-plugin limit. Linux execution and the updated editor's visual
+acceptance are pending; live capture of opaque plugin state remains a separate
+gap.
 
 [Run 47379812553](https://github.com/Scaptiq/openwave/actions/runs/47379812553)
 at `b1e118e` also completed successfully: 16 GTK cases and 21 PCM reports,
