@@ -21,8 +21,8 @@ identity without disk IO, and its movable plan decodes on a worker.
 `resolve_playback` rechecks the result against the current library before
 triggering, rejects removal/replacement or cancellation, and returns the current
 trim, gain and playback mode. It never writes metadata. A threaded regression
-covers edits during loading, removed sounds and cancelled-result cleanup; Linux
-validation of this new plan is pending.
+covers edits during loading, removed sounds and cancelled-result cleanup; these
+checks passed subsequent Linux/Nix runs.
 
 The controller now accepts `PlaySound` and `StopSoundboard`. It requires an
 owned, current app-channel target, decodes on an owned background worker and
@@ -37,7 +37,8 @@ retriggering voices. Configuration changes are coalesced while its bounded
 queue drains, and worker errors remain visible. A ramp-source regression checks
 that changing master gain continues at the next frame and invalid settings
 preserve both gain and simultaneous-playback policy. That exact worker test
-passes in the Windows harness; Linux/controller verification is pending.
+passes in the Windows harness and Linux/Nix; installed run `47438126853` also
+verified live controller gain changes in the published mix's PCM.
 The initial GTK Soundboard window is available from the application menu. It
 offers native file import/cancellation, app-channel selection, the four playback
 modes, trigger buttons, master volume, simultaneous-playback policy and Stop all.
@@ -49,20 +50,20 @@ Volume commands coalesce for 150 ms before saving; gain and policy edits apply
 to current metadata instead of overwriting unrelated pending changes. The
 snapshot exposes the pending volume, and persistent controls avoid rolling back
 in-flight input when an unchanged observation arrives. New controller and GTK
-regressions for these controls await Linux CI. Rendering does not submit mutations; edits
+regressions for these controls passed Linux CI. Rendering does not submit mutations; edits
 retain the controller's stale-library guard. Playback is disabled without a
 current output target. A registered GTK regression checks command dispatch and
-captures `soundboard.png`; compilation, interaction and visual acceptance of
-this new window are pending. Each sound now opens a transactional editor for
+captures `soundboard.png`; the initial view and master controls passed interaction
+and visual inspection. Each sound now opens a transactional editor for
 name, volume, start/end and fade-in/fade-out duration. Invalid ranges disable
 Save. Untouched numeric fields retain their original precision rather than
 being quantized by the displayed decimal places. Changes apply on the next
 trigger and do not rewrite the managed original. `EditSound` checks the current
 sound against its expected value while preserving edits to other library
-settings; media identity/length forgery remains rejected. New controller and
-GTK editor regressions, including `soundboard-editor.png`, await Linux CI.
-Waveform editing, categories, per-sound progress display and installed
-controller playback acceptance remain open.
+settings; media identity/length forgery remains rejected. Controller and GTK
+editor regressions passed, and `soundboard-editor.png` was inspected.
+Waveform editing, category shuffle integration, per-sound progress display and
+the newest category UI acceptance remain open.
 
 Missing metadata is not seeded on read. Corrupt, oversized and nonregular files
 are rejected, and an external byte change detected before saving prevents
@@ -241,7 +242,7 @@ tests pass locally, including overlapping voices and a continuing ramp that
 detects accidental restarts. Controller, action and GTK checks await Linux CI;
 the installed app PCM case now uses this targeted stop before checking silence.
 
-Still required: controller playback acceptance and remaining UI integration,
+Still required: remaining UI integration and broader controller playback acceptance,
 channel routing and controls; abandoned-cache and unreferenced-asset cleanup;
 broader PipeWire playback/continuity coverage; images and shortcuts;
 Stream Deck integration; library/media backup; Flatpak decoder packaging; and
@@ -289,3 +290,13 @@ Its captured 480-by-620 dialog was inspected: name, volume, trim and both fade
 controls are legible, with the final explanatory text below the scroll viewport.
 This revision predates the controller-driven Soundboard PCM case and categories;
 those still require their own installed results.
+
+Installed run `47438126853` passed revision `6a7c7d0` in full: all 31 GTK cases
+and the new controller-driven Soundboard path. A 60-second WAV was imported via
+the public action and its original removed before playback. The published
+Personal mix measured stereo peaks 0.002, then 0.001 after live master gain
+changed to 0.5, then zero after Stop all. Each recording checked 96,000 frames
+with the existing 100 ms peak and 10 ms RMS windows. The controller state
+reported no Soundboard errors. Remaining mixer PCM checks through restart also
+passed. This establishes that path, not later per-sound stop/category UI or
+physical Wave XLR MK.2 behavior.
