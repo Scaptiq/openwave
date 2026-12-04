@@ -544,7 +544,7 @@ impl Controller {
         }
         Ok(())
     }
-    fn require_mix(&self, mix: &MixId) -> Result<()> {
+    pub(super) fn require_mix(&self, mix: &MixId) -> Result<()> {
         self.store.mixes.require_writable()?;
         self.store.matrix.require_writable()?;
         if !self.store.mixes.value().contains_key(mix) {
