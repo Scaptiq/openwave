@@ -29,6 +29,11 @@ and explicitly enable listening to that mix. Removing the last preference
 disables the policy. A GTK regression covers explicit enablement, reorder,
 removal and silent rendering. These controls still require installed Linux
 execution and visual acceptance; drag-to-reorder is not implemented.
+Controls now submit individual priority actions rather than whole policies from
+UI snapshots. The controller applies each action to its latest persisted state,
+so rapid adds/reorders cannot replace earlier unacknowledged edits. Five local
+core policy tests pass; GTK and controller cases now include consecutive adds
+without an intervening UI acknowledgment. Their Linux results remain pending.
 The behavior baseline is
 [Elgato's Wave Link 3.5 description](https://www.elgato.com/us/en/explorer/products/wave/whats-new-in-wave-link-3-5/).
 

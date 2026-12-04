@@ -618,11 +618,8 @@ impl MatrixState {
             .build();
         output_list.add_css_class("boxed-list");
         scroll.set_child(Some(&output_list));
-        let smart_switch = super::smart_switch::SmartSwitchControls::new(
-            mix.id.clone(),
-            self.latest.clone(),
-            self.submit.clone(),
-        );
+        let smart_switch =
+            super::smart_switch::SmartSwitchControls::new(mix.id.clone(), self.submit.clone());
         body.append(&smart_switch.widget);
         let output_names: Rc<RefCell<Vec<String>>> = Rc::default();
         body.append(&label(

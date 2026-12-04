@@ -91,6 +91,9 @@ pub enum AppCommand {
     SetSmartSwitch {
         policy: openwave_core::smart_switch::SmartSwitch,
     },
+    EditSmartSwitch {
+        edit: openwave_core::smart_switch::SmartSwitchEdit,
+    },
     SetMaster {
         mix: MixId,
         level: f64,

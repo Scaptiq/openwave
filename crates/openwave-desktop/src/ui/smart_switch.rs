@@ -1,10 +1,13 @@
 use crate::Submit;
 use adw::prelude::*;
-use openwave_core::{model::*, routing::eligible_output, smart_switch::SmartSwitch};
+use openwave_core::{
+    model::*,
+    routing::eligible_output,
+    smart_switch::{SmartSwitch, SmartSwitchEdit},
+};
 use openwave_runtime::controller::AppCommand;
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::cell::RefCell;
 
-type Latest = Rc<RefCell<Arc<AppSnapshot>>>;
 type RenderKey = (SmartSwitch, Vec<(String, String)>);
 
 pub(super) struct SmartSwitchControls {
@@ -12,11 +15,10 @@ pub(super) struct SmartSwitchControls {
     body: gtk::Box,
     key: RefCell<Option<RenderKey>>,
     mix: MixId,
-    latest: Latest,
     submit: Submit,
 }
 impl SmartSwitchControls {
-    pub fn new(mix: MixId, latest: Latest, submit: Submit) -> Self {
+    pub fn new(mix: MixId, submit: Submit) -> Self {
         let widget = gtk::Expander::builder().label("Smart Switch").build();
         let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
         widget.set_child(Some(&body));
@@ -25,7 +27,6 @@ impl SmartSwitchControls {
             body,
             key: RefCell::new(None),
             mix,
-            latest,
             submit,
         }
     }
@@ -61,11 +62,13 @@ impl SmartSwitchControls {
         enable.set_active(active);
         enable.set_sensitive(!policy.priority.is_empty());
         enable.set_widget_name(&format!("mix-{}-smart-switch", self.mix));
-        let (latest, submit, mix) = (self.latest.clone(), self.submit.clone(), self.mix.clone());
+        let (submit, mix) = (self.submit.clone(), self.mix.clone());
         enable.connect_toggled(move |check| {
-            edit(&latest, &submit, |policy| {
-                policy.enabled = check.is_active();
-                policy.listening_mix = mix.clone();
+            submit(AppCommand::EditSmartSwitch {
+                edit: SmartSwitchEdit::SetEnabled {
+                    mix: mix.clone(),
+                    enabled: check.is_active(),
+                },
             });
         });
         self.body.append(&enable);
@@ -116,24 +119,17 @@ impl SmartSwitchControls {
                 button.update_property(&[gtk::accessible::Property::Label(&format!(
                     "{action}: {title}"
                 ))]);
-                let (latest, submit, name) =
-                    (self.latest.clone(), self.submit.clone(), name.clone());
+                let (submit, name) = (self.submit.clone(), name.clone());
                 button.connect_clicked(move |_| {
-                    edit(&latest, &submit, |policy| {
-                        if let Some(position) = policy.priority.iter().position(|id| id == &name) {
-                            if delta == 0 {
-                                policy.priority.remove(position);
-                                if policy.priority.is_empty() {
-                                    policy.enabled = false;
-                                }
-                            } else {
-                                let next = position as isize + delta;
-                                if next >= 0 && (next as usize) < policy.priority.len() {
-                                    policy.priority.swap(position, next as usize);
-                                }
-                            }
+                    let edit = if delta == 0 {
+                        SmartSwitchEdit::Remove(name.clone())
+                    } else {
+                        SmartSwitchEdit::Move {
+                            device: name.clone(),
+                            offset: delta as i8,
                         }
-                    })
+                    };
+                    submit(AppCommand::EditSmartSwitch { edit });
                 });
                 row.append(&button);
             }
@@ -145,12 +141,10 @@ impl SmartSwitchControls {
             }
             let add = gtk::Button::with_label(&format!("Add {title}"));
             add.set_tooltip_text(Some(name));
-            let (latest, submit, name) = (self.latest.clone(), self.submit.clone(), name.clone());
+            let (submit, name) = (self.submit.clone(), name.clone());
             add.connect_clicked(move |_| {
-                edit(&latest, &submit, |policy| {
-                    if !policy.priority.contains(&name) {
-                        policy.priority.push(name.clone());
-                    }
+                submit(AppCommand::EditSmartSwitch {
+                    edit: SmartSwitchEdit::Add(name.clone()),
                 })
             });
             list.append(&add);
@@ -162,20 +156,11 @@ impl SmartSwitchControls {
         }
     }
 }
-fn edit(latest: &Latest, submit: &Submit, change: impl FnOnce(&mut SmartSwitch)) {
-    let Ok(mut policy) = latest.borrow().desired.matrix.smart_switch() else {
-        return;
-    };
-    change(&mut policy);
-    if policy.validate().is_ok() {
-        submit(AppCommand::SetSmartSwitch { policy });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::test_support::{Rig, descendants};
+    use std::{rc::Rc, sync::Arc};
 
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]
@@ -192,7 +177,6 @@ mod tests {
         let collected = commands.clone();
         let controls = SmartSwitchControls::new(
             MixId::new("personal").unwrap(),
-            latest.clone(),
             Rc::new(move |command| collected.borrow_mut().push(command)),
         );
         controls.render(&latest.borrow());
@@ -209,9 +193,11 @@ mod tests {
         enable.set_active(true);
         let apply = || {
             let command = commands.borrow_mut().remove(0);
-            let AppCommand::SetSmartSwitch { policy } = command else {
+            let AppCommand::EditSmartSwitch { edit } = command else {
                 panic!("wrong command")
             };
+            let mut policy = latest.borrow().desired.matrix.smart_switch().unwrap();
+            edit.apply(&mut policy).unwrap();
             let mut snapshot = (**latest.borrow()).clone();
             Arc::make_mut(&mut snapshot.desired)
                 .matrix
@@ -243,5 +229,54 @@ mod tests {
         assert!(!policy.enabled);
         assert!(policy.priority.is_empty());
         assert!(!descendants::<gtk::CheckButton>(&controls.widget)[0].is_sensitive());
+
+        let mut snapshot = (**latest.borrow()).clone();
+        snapshot.outputs = Arc::new(
+            ["headset", "speakers"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| OutputSnapshot {
+                    identity: NodeIdentity {
+                        server_cookie: 1,
+                        object_serial: name.into(),
+                    },
+                    node_id: index as u32 + 1,
+                    node_name: name.into(),
+                    name: name.into(),
+                    priority: 1,
+                    is_wave: false,
+                    properties: Default::default(),
+                })
+                .collect(),
+        );
+        *latest.borrow_mut() = Arc::new(snapshot);
+        controls.render(&latest.borrow());
+        // Both clicks happen before any controller acknowledgment or redraw.
+        for name in ["headset", "speakers"] {
+            descendants::<gtk::Button>(&controls.widget)
+                .into_iter()
+                .find(|button| button.label().as_deref() == Some(&format!("Add {name}")))
+                .unwrap()
+                .emit_clicked();
+        }
+        let pending: Vec<_> = commands.borrow_mut().drain(..).collect();
+        assert_eq!(pending.len(), 2);
+        let mut snapshot = (**latest.borrow()).clone();
+        let mut policy = snapshot.desired.matrix.smart_switch().unwrap();
+        for command in pending {
+            let AppCommand::EditSmartSwitch { edit } = command else {
+                panic!("expected action")
+            };
+            edit.apply(&mut policy).unwrap();
+        }
+        assert_eq!(policy.priority, ["headset", "speakers"]);
+        Arc::make_mut(&mut snapshot.desired)
+            .matrix
+            .set_smart_switch(&policy)
+            .unwrap();
+        *latest.borrow_mut() = Arc::new(snapshot);
+        controls.render(&latest.borrow());
+        assert!(commands.borrow().is_empty());
+        assert!(descendants::<gtk::CheckButton>(&controls.widget)[0].is_sensitive());
     }
 }

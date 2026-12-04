@@ -1310,6 +1310,18 @@ fn smart_switch_hotplug_uses_current_graph_and_manual_scene_recall_stops_it() {
     });
     assert!(matches!(f.outcome(command), CommandOutcome::Applied { .. }));
     assert_eq!(f.read("mixes.json")["smart_switch"]["enabled"], false);
+    let first = f.submit(AppCommand::EditSmartSwitch {
+        edit: openwave_core::smart_switch::SmartSwitchEdit::Add("dac".into()),
+    });
+    let second = f.submit(AppCommand::EditSmartSwitch {
+        edit: openwave_core::smart_switch::SmartSwitchEdit::Add("spdif".into()),
+    });
+    assert!(matches!(f.outcome(first), CommandOutcome::Applied { .. }));
+    assert!(matches!(f.outcome(second), CommandOutcome::Applied { .. }));
+    assert_eq!(
+        f.read("mixes.json")["smart_switch"]["priority"],
+        json!(["headset", "speakers", "dac", "spdif"])
+    );
     let command = f.submit(AppCommand::RemoveMix { mix: personal });
     assert!(matches!(f.outcome(command), CommandOutcome::Applied { .. }));
     assert_ne!(

@@ -5,6 +5,57 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+/// UI actions are applied to the controller's current policy, never to a stale
+/// snapshot copied by an earlier click.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SmartSwitchEdit {
+    SetEnabled { mix: MixId, enabled: bool },
+    Add(String),
+    Remove(String),
+    Move { device: String, offset: i8 },
+}
+
+impl SmartSwitchEdit {
+    pub fn apply(&self, policy: &mut SmartSwitch) -> Result<()> {
+        let mut next = policy.clone();
+        match self {
+            Self::SetEnabled { mix, enabled } => {
+                if *enabled || next.listening_mix == *mix {
+                    next.enabled = *enabled;
+                    next.listening_mix = mix.clone();
+                }
+            }
+            Self::Add(device) => {
+                if !next.priority.contains(device) {
+                    next.priority.push(device.clone());
+                }
+            }
+            Self::Remove(device) => {
+                next.priority.retain(|name| name != device);
+                if next.priority.is_empty() {
+                    next.enabled = false;
+                }
+            }
+            Self::Move { device, offset } => {
+                if !matches!(offset, -1 | 1) {
+                    return Err(OperationError::invalid(
+                        "Priority moves must be one position",
+                    ));
+                }
+                if let Some(position) = next.priority.iter().position(|name| name == device) {
+                    let destination = position as isize + *offset as isize;
+                    if destination >= 0 && (destination as usize) < next.priority.len() {
+                        next.priority.swap(position, destination as usize);
+                    }
+                }
+            }
+        }
+        next.validate()?;
+        *policy = next;
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Wire")]
 pub struct SmartSwitch {

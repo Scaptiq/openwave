@@ -173,3 +173,49 @@ fn invalid_policy_and_manual_choices_cannot_partially_change_routing() {
     assert!(policy.reconcile(&mut matrix, &[]).is_err());
     assert_eq!(matrix, before);
 }
+
+#[test]
+fn sequential_edits_keep_rapid_changes_and_reject_invalid_actions_atomically() {
+    use openwave_core::smart_switch::SmartSwitchEdit as Edit;
+    let personal = MixId::new("personal").unwrap();
+    let mut policy = SmartSwitch::disabled(personal.clone());
+    Edit::Add("headset".into()).apply(&mut policy).unwrap();
+    Edit::Add("speakers".into()).apply(&mut policy).unwrap();
+    Edit::SetEnabled {
+        mix: personal.clone(),
+        enabled: true,
+    }
+    .apply(&mut policy)
+    .unwrap();
+    Edit::Move {
+        device: "speakers".into(),
+        offset: -1,
+    }
+    .apply(&mut policy)
+    .unwrap();
+    assert_eq!(policy.priority, ["speakers", "headset"]);
+    // A delayed toggle from another mix must not disable the current one.
+    Edit::SetEnabled {
+        mix: MixId::new("chat").unwrap(),
+        enabled: false,
+    }
+    .apply(&mut policy)
+    .unwrap();
+    assert!(policy.enabled);
+    let before = policy.clone();
+    assert!(Edit::Add("auto".into()).apply(&mut policy).is_err());
+    assert_eq!(policy, before);
+    assert!(
+        Edit::Move {
+            device: "speakers".into(),
+            offset: 2
+        }
+        .apply(&mut policy)
+        .is_err()
+    );
+    assert_eq!(policy, before);
+    Edit::Remove("headset".into()).apply(&mut policy).unwrap();
+    Edit::Remove("speakers".into()).apply(&mut policy).unwrap();
+    assert!(!policy.enabled);
+    assert!(policy.priority.is_empty());
+}

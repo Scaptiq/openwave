@@ -276,6 +276,11 @@ impl Controller {
                 }
                 self.commit_matrix(matrix)?;
             }
+            AppCommand::EditSmartSwitch { edit } => {
+                let mut policy = self.store.matrix.value().smart_switch()?;
+                edit.apply(&mut policy)?;
+                self.execute(id, AppCommand::SetSmartSwitch { policy })?;
+            }
             AppCommand::SetMaster { mix, level, muted } => {
                 self.require_mix(&mix)?;
                 let level = command_level(level)?;
