@@ -303,17 +303,6 @@ pub fn render_fx_config(source: &Source, channels: u32, owner: &str) -> Result<O
                 None,
             );
         }
-        if settings.clipguard {
-            add(
-                "clipguard",
-                "fast_lookahead_limiter",
-                Some(json!({
-                    "Input gain (dB)":0.0,"Limit (dB)":-1.0,"Release time (s)":0.1
-                })),
-                Some("fast_lookahead_limiter_1913"),
-                None,
-            );
-        }
         for (key, label, frequency, gain) in [
             ("eq_low", "bq_lowshelf", 100.0, settings.eq_low),
             ("eq_mid", "bq_peaking", 1000.0, settings.eq_mid),
@@ -336,6 +325,18 @@ pub fn render_fx_config(source: &Source, channels: u32, owner: &str) -> Result<O
                 Some(json!({"Delay (s)":settings.delay_ms / 1000.0})),
                 None,
                 Some(json!({"max-delay":1.0})),
+            );
+        }
+        // Limit after all processing: EQ boosts must not bypass the ceiling.
+        if settings.clipguard {
+            add(
+                "clipguard",
+                "fast_lookahead_limiter",
+                Some(json!({
+                    "Input gain (dB)":0.0,"Limit (dB)":-1.0,"Release time (s)":0.1
+                })),
+                Some("fast_lookahead_limiter_1913"),
+                None,
             );
         }
         if strip.is_empty() {

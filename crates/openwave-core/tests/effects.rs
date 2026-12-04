@@ -105,6 +105,42 @@ fn clip_guard_renders_a_lookahead_limiter_and_can_be_toggled() {
 }
 
 #[test]
+fn clip_guard_limits_after_eq_and_delay_in_every_output_channel() {
+    for (channels, mono, outputs) in [(1, false, 1), (2, false, 2), (2, true, 1)] {
+        let record = source(json!({
+            "clipguard":true,"comp":true,"comp_makeup_gain_db":12,
+            "eq_low":6,"eq_mid":6,"eq_high":6,"delay_ms":20,"mono":mono
+        }));
+        let config = args(&record, channels);
+        let graph = &config["filter.graph"];
+        assert_eq!(graph["outputs"].as_array().unwrap().len(), outputs);
+        for channel in 0..outputs {
+            assert_eq!(
+                graph["outputs"][channel],
+                format!("clipguard_{channel}:Output")
+            );
+            let links = graph["links"].as_array().unwrap();
+            for (output, input) in [
+                (
+                    format!("eq_high_{channel}:Out"),
+                    format!("delay_{channel}:In"),
+                ),
+                (
+                    format!("delay_{channel}:Out"),
+                    format!("clipguard_{channel}:Input"),
+                ),
+            ] {
+                assert!(
+                    links
+                        .iter()
+                        .any(|link| link["output"] == output && link["input"] == input)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn plugin_bounds_are_applied_before_rendering() {
     let record = source(
         json!({"gate":true,"gate_thresh":-1000,"comp":true,"comp_thresh":-1000,"comp_ratio":1000,"comp_attack_ms":-1000,"comp_release_ms":10000,"comp_makeup_gain_db":1000,"eq_low":-1000,"eq_mid":1000,"eq_high":1000,"delay_ms":1000}),
