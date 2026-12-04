@@ -299,6 +299,28 @@ fn link_fixture(source: &str, target: &str) -> Result {
     }
     Ok(())
 }
+fn verify_tone_continuity(samples: &[f32], expected_peak: f64) -> Result {
+    // At 48 kHz, 480 frames contain exactly ten cycles of the fixture's 1 kHz
+    // sine regardless of phase. Peak-only windows miss periodic silent blocks.
+    let expected_rms = expected_peak / std::f64::consts::SQRT_2;
+    let tolerance = (expected_rms * 0.02).max(0.00001);
+    for (index, window) in samples.chunks_exact(480 * 2).enumerate() {
+        for channel in 0..2 {
+            let rms = (window
+                .iter()
+                .skip(channel)
+                .step_by(2)
+                .map(|sample| f64::from(*sample).powi(2))
+                .sum::<f64>()
+                / 480.0)
+                .sqrt();
+            if !rms.is_finite() || (rms - expected_rms).abs() >= tolerance {
+                return Err(format!("PCM continuity: 10 ms window {index}, channel {channel}, RMS {rms}, expected {expected_rms} ± {tolerance}").into());
+            }
+        }
+    }
+    Ok(())
+}
 fn record(source: &str, file: &str, expected: f64) -> Result {
     if !expected.is_finite() || expected < 0.0 {
         return Err("Invalid expected PCM peak".into());
@@ -389,10 +411,11 @@ fn record(source: &str, file: &str, expected: f64) -> Result {
                 }
             }
         }
+        verify_tone_continuity(measured, expected)?;
         fs::write(
             format!("{file}.json"),
             serde_json::to_vec_pretty(
-                &json!({"expected":expected,"left_peak":left,"right_peak":right,"tolerance":tolerance,"recorded_frames":samples.len()/2,"checked_frames":96000,"discarded_frames":start,"window_frames":4800}),
+                &json!({"expected":expected,"left_peak":left,"right_peak":right,"tolerance":tolerance,"recorded_frames":samples.len()/2,"checked_frames":96000,"discarded_frames":start,"window_frames":4800,"rms_window_frames":480,"expected_rms":expected/std::f64::consts::SQRT_2}),
             )?,
         )?;
         println!("PCM {file}: L={left:.6}, R={right:.6}, expected={expected:.6}");
@@ -1114,6 +1137,32 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tone_continuity_rejects_dropouts_hidden_by_correct_peaks() {
+        let tone: Vec<f32> = (0..4800)
+            .flat_map(|frame| {
+                let sample =
+                    (0.25 * (std::f64::consts::TAU * frame as f64 / 48.0 + 0.37).sin()) as f32;
+                [sample, -sample]
+            })
+            .collect();
+        verify_tone_continuity(&tone, 0.25).unwrap();
+        let mut interrupted = tone.clone();
+        for (frame, stereo) in interrupted.chunks_exact_mut(2).enumerate() {
+            if frame / 256 % 2 == 0 {
+                stereo.fill(0.0);
+            }
+        }
+        assert!(interrupted.iter().any(|sample| sample.abs() > 0.249));
+        assert!(verify_tone_continuity(&interrupted, 0.25).is_err());
+        let mut one_channel = tone;
+        for stereo in one_channel.chunks_exact_mut(2).take(256) {
+            stereo[1] = 0.0;
+        }
+        assert!(verify_tone_continuity(&one_channel, 0.25).is_err());
+        verify_tone_continuity(&vec![0.0; 960], 0.0).unwrap();
+    }
 
     #[test]
     fn graph_removals_preserve_reused_identities_and_remove_retired_nodes() {

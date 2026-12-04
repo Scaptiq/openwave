@@ -216,6 +216,15 @@ retained references during renegotiation. The C regression covers staggered
 output availability and retained-buffer removal. Linux/live acceptance of this
 correction is still pending.
 
+Reanalysis of the previously peak-passing single-plugin recordings from runs
+47363797867 and 47365671118 found that **all 200 ten-millisecond windows on both
+channels fail continuity**: RMS was 0.0299–0.0325 instead of 0.04419. Their peak
+checks were insufficient and must not be treated as uninterrupted audio
+acceptance. The smoke recorder now additionally checks 10 ms RMS windows at
+2% tolerance for the known 1 kHz fixture, with a regression rejecting periodic
+256-frame dropouts even when 100 ms peaks remain correct. The workflow explicitly
+runs the smoke-control example tests. Live continuity remains unverified.
+
 Diagnostic run 47361553554 (before the ownership correction) recorded silence
 with both stereo links active at every stage: tone → fixture sink → plugin →
 recorder. Thus the failure snapshot no longer loses the recorder links, but it
