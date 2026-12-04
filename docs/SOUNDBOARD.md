@@ -42,15 +42,28 @@ operation. The eventual transport must request only the next block it needs.
 Shutdown rejects new work and cancels queued operations, but waits for an
 in-flight filesystem read; this is not a hard IO timeout.
 
+The output adapter sends native-endian float blocks to a supervised `pw-cat`
+input pipe using a concrete positive target serial. Its stream disables fallback,
+movement and reconnection. Before each write the caller must supply a freshly
+observed matching server cookie and serial; absent or changed identity stops the
+adapter. Writes are nonblocking, cancellable and time-limited. Any write failure
+invalidates the pipe and terminates its owned process, preventing partial-block
+retries. Helper-process tests cover byte ordering, target changes, a stalled
+reader, cancellation and non-finite blocks. These tests are not a real PipeWire
+routing/continuity acceptance.
+
 The decoder-only revision `5a12c33` passed the Nix source build and both real
 FFmpeg integration tests in run `47426030339`. Cache-player integration and
-the worker need their own subsequent Linux acceptance. The worker's exact
+the worker need their own subsequent Linux acceptance. Revision `6fc148f` has
+since passed Nix source run `47426543321`, including the seven-format cache-player
+test and positional-source/failure tests. The worker's exact
 source and two integration tests also pass in an isolated Windows Rust harness:
 ordered controls/dropped acknowledgements, off-thread disk reads, bounded queue
 admission and recovery after a source failure. This does not test PipeWire.
 
 Still required: decoder/cache lifecycle integration with persistent library
-transactions; the audio transport, routing and controls; images and shortcuts;
+transactions; connecting worker/output to channel routing and controls;
+isolated PipeWire playback/continuity tests; images and shortcuts;
 Stream Deck integration; library/media backup; Flatpak decoder packaging; and
 end-to-end playback acceptance. Native/Nix dependency declarations include
 FFmpeg, but this does not establish codec coverage on every distribution.

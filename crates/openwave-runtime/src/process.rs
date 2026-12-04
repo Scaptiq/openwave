@@ -389,7 +389,12 @@ pub struct OwnedChild {
 impl OwnedChild {
     pub fn spawn(program: &str, args: &[String], stdout: Stdio) -> Result<Self> {
         let helper = crate::paths::maintenance_executable()?;
-        Self::spawn_with_helper(&helper, program, args, stdout)
+        Self::spawn_with_helper(&helper, program, args, Stdio::null(), stdout)
+    }
+    /// Supervised playback helper with a caller-owned input pipe.
+    pub fn spawn_with_stdin(program: &str, args: &[String], stdout: Stdio) -> Result<Self> {
+        let helper = crate::paths::maintenance_executable()?;
+        Self::spawn_with_helper(&helper, program, args, Stdio::piped(), stdout)
     }
     /// Explicit same-layout paths support isolated staged installations. Never
     /// resolve an audio helper through PATH or a caller-controlled override.
@@ -399,12 +404,13 @@ impl OwnedChild {
         args: &[String],
         stdout: Stdio,
     ) -> Result<Self> {
-        Self::spawn_with_helper(&paths.maintenance, program, args, stdout)
+        Self::spawn_with_helper(&paths.maintenance, program, args, Stdio::null(), stdout)
     }
     fn spawn_with_helper(
         helper: &std::path::Path,
         program: &str,
         args: &[String],
+        stdin: Stdio,
         stdout: Stdio,
     ) -> Result<Self> {
         let child = Command::new(helper)
@@ -414,7 +420,7 @@ impl OwnedChild {
             .arg("--")
             .arg(program)
             .args(args)
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .stdout(stdout)
             .stderr(Stdio::piped())
             .spawn()?;
@@ -453,6 +459,9 @@ impl OwnedChild {
     }
     pub fn take_stdout(&mut self) -> Option<ChildStdout> {
         self.process.child.as_mut()?.stdout.take()
+    }
+    pub fn take_stdin(&mut self) -> Option<ChildStdin> {
+        self.process.child.as_mut()?.stdin.take()
     }
     pub fn try_wait(&mut self) -> Result<Option<ExitStatus>> {
         self.process.try_wait()
