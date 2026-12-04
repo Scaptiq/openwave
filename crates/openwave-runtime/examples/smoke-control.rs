@@ -372,7 +372,35 @@ fn soundboard_app() -> Result {
         "/work/evidence/soundboard-app-stopped.f32",
         0.0,
     )?;
-    activate(APP_PATH, "stop-soundboard", None)?;
+    // The single-member category makes this transport assertion deterministic;
+    // multi-member cycle ordering is covered by the core/reservation tests.
+    // The original has been deleted and the first load is cached in the app.
+    let shuffled = (|| -> Result {
+        activate(APP_PATH, "shuffle-sound-category", Some("''"))?;
+        wait_for("cached category shuffle", || {
+            let snapshot = state("soundboard")?;
+            fs::write(
+                "/work/evidence/soundboard-shuffle.json",
+                serde_json::to_vec_pretty(&snapshot)?,
+            )?;
+            if snapshot["active_voices"] == 1
+                && snapshot["loading_sound"].is_null()
+                && snapshot["errors"].as_array().is_some_and(Vec::is_empty)
+            {
+                Ok(())
+            } else {
+                Err(format!("Shuffle not active: {snapshot}").into())
+            }
+        })?;
+        record(
+            "openwave_capture_personal",
+            "/work/evidence/soundboard-app-shuffle.f32",
+            0.001,
+        )
+    })();
+    let stopped = activate(APP_PATH, "stop-soundboard", None);
+    shuffled?;
+    stopped?;
     activate(APP_PATH, "set-soundboard-volume", Some("1.0"))?;
     activate(APP_PATH, "set-soundboard-output", Some("''"))?;
     println!("OPENWAVE_SMOKE_SOUNDBOARD_APP_PASSED");

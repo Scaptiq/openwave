@@ -341,3 +341,10 @@ the Smart Switch checkbox toggle replaced its AT-SPI object while the smoke
 driver kept polling the old object path. The driver now resolves the current
 unique name/role while observing the result, without repeating the Space gesture
 or weakening state/PCM checks. Installed verification of that correction is pending.
+
+The installed app case now additionally starts a cached clip through
+`shuffle-sound-category` after targeted-stop silence and measures its mix PCM at
+the retained 0.5 master gain. It keeps a one-member Uncategorized fixture for a
+deterministic audio assertion; multi-member cycle and cancellation behavior are
+covered separately by core/reservation tests. The new recording uses the same
+peak and continuity checks and awaits Linux CI.
