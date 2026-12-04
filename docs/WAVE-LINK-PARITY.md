@@ -7,6 +7,11 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Nix source run 47408574600 at `ce14c53` caught a Rust callback error in the
+dialog-generation correction: GTK requires an `Fn` callback, so its frame counter
+cannot be mutated directly. The counter now uses `Cell`, preserving the same
+three-frame generation check. Linux and screenshot acceptance remain pending.
+
 The core now derives an explicit complete MK.2 EQ replacement proposal from
 validated raw level/tone measurements: an 80/120 Hz high-pass using OpenWave's
 existing deep-voice/room-rumble heuristic, two disabled neutral bell bands and a

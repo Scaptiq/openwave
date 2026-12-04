@@ -1161,10 +1161,10 @@ impl AppUi {
         // superseded dialog behind the current one. Response handlers already
         // reject the old generation, including this forced close's response.
         let weak = Rc::downgrade(self);
-        let mut mapped_frames = 0;
+        let mapped_frames = Cell::new(0);
         dialog.add_tick_callback(move |dialog, _| {
-            mapped_frames += 1;
-            if mapped_frames < 3 {
+            mapped_frames.set(mapped_frames.get() + 1);
+            if mapped_frames.get() < 3 {
                 return glib::ControlFlow::Continue;
             }
             if weak.upgrade().is_none_or(|ui| {
