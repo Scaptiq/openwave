@@ -135,8 +135,28 @@ int main(void) {
     worker = setup();
     ports[3].available = 0;
     process(&worker, &position);
-    assert(calls == 0 && quits == 0 && ports[2].samples[0] == 0.0f);
+    assert(calls == 0 && quits == 0);
+    assert(worker.pending_outputs[0] == &ports[2].buffer);
+    assert(ports[2].acquired == 1 && ports[2].returned == 0);
+    assert(ports[0].returned == 1 && ports[1].returned == 1);
+    // The other output becomes available on the following callback. Keep the
+    // first output owned, and supply fresh input buffers for that graph cycle.
+    for (unsigned p = 0; p < 2; p++) {
+        ports[p].acquired = ports[p].returned = 0;
+        for (unsigned i = 0; i < 16; i++) ports[p].samples[i] = (float)(p + 1);
+    }
+    ports[3].available = 1;
+    process(&worker, &position);
+    assert(calls == 1 && quits == 0);
+    assert(ports[2].samples[0] == 0.25f && ports[3].samples[0] == 0.5f);
+    assert(!worker.pending_outputs[0] && !worker.pending_outputs[1]);
     check_returns();
+
+    worker = setup();
+    ports[3].available = 0;
+    process(&worker, &position);
+    remove_buffer(&worker, &ports[2], &ports[2].buffer);
+    assert(!worker.pending_outputs[0]);
 
     worker = setup();
     ports[2].data.maxsize = sizeof(float);

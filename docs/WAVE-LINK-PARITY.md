@@ -204,6 +204,18 @@ return, with independent signed channels and poisoned output buffers. This
 passes locally on Windows; it narrows the chain-processing investigation but
 does not validate PipeWire transport or the Linux plugin binary.
 
+Run 47365671118 finally produced graceful shutdown diagnostics. The two-plugin
+worker received input peak 0.25 and could generate output peak 0.0625, but 987
+of its 988 callbacks lacked a complete set of output buffers. Its first nonzero
+output was only at callback 986. The single-plugin worker also reported 963
+missing-output callbacks out of 1879 despite passing its steady PCM check.
+The asynchronous stereo worker now retains an available output buffer until its
+partner becomes available, instead of recycling the first channel with silence
+and perpetuating out-of-phase availability. A buffer-removal callback clears
+retained references during renegotiation. The C regression covers staggered
+output availability and retained-buffer removal. Linux/live acceptance of this
+correction is still pending.
+
 Diagnostic run 47361553554 (before the ownership correction) recorded silence
 with both stereo links active at every stage: tone → fixture sink → plugin →
 recorder. Thus the failure snapshot no longer loses the recorder links, but it

@@ -27,6 +27,7 @@ struct worker {
     struct pw_main_loop *loop;
     struct pw_filter *filter;
     void *inputs[2], *outputs[2], *userdata;
+    struct pw_buffer *pending_outputs[2];
     unsigned channels, rate, capacity;
     int status;
     int stopping;
@@ -61,6 +62,13 @@ static void state_changed(void *opaque, enum pw_filter_state old,
     }
 }
 
+static void remove_buffer(void *opaque, void *port, struct pw_buffer *buffer) {
+    struct worker *worker = opaque;
+    for (unsigned channel = 0; channel < worker->channels; channel++)
+        if (worker->outputs[channel] == port && worker->pending_outputs[channel] == buffer)
+            worker->pending_outputs[channel] = NULL;
+}
+
 static void process(void *opaque, struct spa_io_position *position) {
     struct worker *worker = opaque;
     if (!position) return;
@@ -85,7 +93,10 @@ static void process(void *opaque, struct spa_io_position *position) {
     if (!frames) return;
     for (unsigned channel = 0; channel < worker->channels; channel++) {
         in_buffers[channel] = pw_filter_dequeue_buffer(worker->inputs[channel]);
-        out_buffers[channel] = pw_filter_dequeue_buffer(worker->outputs[channel]);
+        out_buffers[channel] = worker->pending_outputs[channel];
+        if (!out_buffers[channel])
+            out_buffers[channel] = pw_filter_dequeue_buffer(worker->outputs[channel]);
+        worker->pending_outputs[channel] = out_buffers[channel];
         if (in_buffers[channel]) {
             struct spa_buffer *buffer = in_buffers[channel]->buffer;
             if (buffer->n_datas != 1 || !buffer->datas[0].data ||
@@ -126,9 +137,10 @@ static void process(void *opaque, struct spa_io_position *position) {
     for (unsigned channel = 0; channel < worker->channels; channel++) {
         if (!output[channel]) {
             if (worker->diagnostics) worker->missing_outputs++;
-            for (unsigned other = 0; other < worker->channels; other++)
-                if (output[other]) memset(output[other], 0, frames * sizeof(float));
-            goto release_buffers;
+            /* Async output ports can become writable on different cycles.
+             * Retain the available channel until a complete stereo frame can
+             * be published; recycling it now can keep both ports out of phase. */
+            goto release_inputs;
         }
     }
     /* Input and output mappings can alias. Rust copies every input into its
@@ -162,15 +174,19 @@ invalid_buffer:
     }
 release_buffers:
     for (unsigned channel = 0; channel < worker->channels; channel++) {
-        if (in_buffers[channel])
-            pw_filter_queue_buffer(worker->inputs[channel], in_buffers[channel]);
         if (out_buffers[channel])
             pw_filter_queue_buffer(worker->outputs[channel], out_buffers[channel]);
+        worker->pending_outputs[channel] = NULL;
     }
+release_inputs:
+    for (unsigned channel = 0; channel < worker->channels; channel++)
+        if (in_buffers[channel])
+            pw_filter_queue_buffer(worker->inputs[channel], in_buffers[channel]);
 }
 
 static const struct pw_filter_events events = {
-    PW_VERSION_FILTER_EVENTS, .state_changed = state_changed, .process = process
+    PW_VERSION_FILTER_EVENTS, .state_changed = state_changed, .process = process,
+    .remove_buffer = remove_buffer
 };
 
 int openwave_plugin_filter(const char *name, const char *owner, unsigned channels,
