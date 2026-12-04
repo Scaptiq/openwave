@@ -138,6 +138,20 @@ int main(void) {
     process(&worker, &position);
     assert(calls == 0 && quits == 1 && worker.status == 3);
     for (unsigned p = 0; p < 4; p++) assert(!ports[p].acquired);
-    puts("PipeWire buffer lifetime and failure paths passed");
+
+    worker = setup();
+    state_changed(&worker, PW_FILTER_STATE_UNCONNECTED, PW_FILTER_STATE_UNCONNECTED, NULL);
+    state_changed(&worker, PW_FILTER_STATE_CONNECTING, PW_FILTER_STATE_PAUSED, NULL);
+    state_changed(&worker, PW_FILTER_STATE_PAUSED, PW_FILTER_STATE_STREAMING, NULL);
+    assert(quits == 0 && worker.status == 0);
+    state_changed(&worker, PW_FILTER_STATE_STREAMING, PW_FILTER_STATE_UNCONNECTED, "server lost");
+    assert(quits == 1 && worker.status == 5);
+
+    worker = setup();
+    quit(&worker, SIGTERM);
+    assert(quits == 1 && worker.stopping);
+    state_changed(&worker, PW_FILTER_STATE_STREAMING, PW_FILTER_STATE_UNCONNECTED, NULL);
+    assert(quits == 1 && worker.status == 0);
+    puts("PipeWire buffer lifetime, failure paths and disconnect lifecycle passed");
     return 0;
 }

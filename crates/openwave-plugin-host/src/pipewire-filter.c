@@ -17,6 +17,7 @@ struct worker {
     void *inputs[2], *outputs[2], *userdata;
     unsigned channels, rate, capacity;
     int status;
+    int stopping;
     int diagnostics;
     uint64_t cycles, frames_seen, missing_inputs, missing_outputs;
     uint64_t first_input_cycle, first_output_cycle;
@@ -27,6 +28,7 @@ struct worker {
 static void quit(void *opaque, int signal_number) {
     (void)signal_number;
     struct worker *worker = opaque;
+    worker->stopping = 1;
     pw_main_loop_quit(worker->loop);
 }
 
@@ -35,8 +37,14 @@ static void state_changed(void *opaque, enum pw_filter_state old,
     struct worker *worker = opaque;
     if (worker->diagnostics)
         fprintf(stderr, "filter state %d -> %d: %s\n", old, state, error ? error : "");
+    if (worker->stopping) return;
     if (state == PW_FILTER_STATE_ERROR) {
         worker->status = 4;
+        pw_main_loop_quit(worker->loop);
+    } else if (state == PW_FILTER_STATE_UNCONNECTED && old != PW_FILTER_STATE_UNCONNECTED) {
+        /* Server loss and remote node removal are terminal for this instance.
+         * The supervisor creates a new worker against the next graph. */
+        worker->status = 5;
         pw_main_loop_quit(worker->loop);
     }
 }
@@ -198,6 +206,7 @@ int openwave_plugin_filter(const char *name, const char *owner, unsigned channel
     worker.status = 0;
     pw_main_loop_run(worker.loop);
 done:
+    worker.stopping = 1;
     /* Opt-in aggregate transport evidence; never perform I/O in process(). */
     if (worker.diagnostics)
         fprintf(stderr, "filter transport: status=%d cycles=%" PRIu64

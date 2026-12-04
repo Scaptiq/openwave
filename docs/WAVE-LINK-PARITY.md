@@ -181,6 +181,14 @@ return, asserts exclusive ownership during processing, and checks silence/error
 paths and mapped-buffer bounds. This complements rather than replaces live PCM
 acceptance; its first CI result is pending.
 
+Run 47362663523 passed native behavior (including gain-lock scene recall after
+an in-flight toggle) and the deterministic buffer ownership test. Installed PCM
+acceptance was still pending at that observation. The worker now also treats a
+transition back to `UNCONNECTED` as terminal server/node loss, rather than
+remaining alive without a graph. Normal signal-driven teardown is distinguished
+from failure. Callback lifecycle regression coverage is added; live server-restart
+recovery remains to be verified.
+
 Diagnostic run 47361553554 (before the ownership correction) recorded silence
 with both stereo links active at every stage: tone → fixture sink → plugin →
 recorder. Thus the failure snapshot no longer loses the recorder links, but it
