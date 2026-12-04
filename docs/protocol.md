@@ -233,6 +233,15 @@ values when unrelated fields change. This needs a separate exact-length
 read/modify/write path through the existing device owner: the 38-byte input
 configuration path cannot carry this block. Validate every edit before any
 write, gate model/firmware, verify readback and retain unrelated bytes.
+The core codec now accepts exactly 61 bytes, preserves raw RGBW observations,
+and applies only explicitly requested fields. A whole edit batch is validated
+before mutation. Brightness edits accept 3..100 percent (wire 8..255); observed
+values outside that range remain intact until explicitly edited. Color edits
+write RGB with white disabled, except white itself uses the white channel.
+Local tests cover all brightness inputs, invalid batches, independent modes,
+reserved-byte preservation and exact lengths. This codec is not yet connected
+to the device owner or UI.
+
 No LED transfers or writes are currently enabled. Actual color, brightness,
 mode changes and reconnection behavior still require physical acceptance.
 
