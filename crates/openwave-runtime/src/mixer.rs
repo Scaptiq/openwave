@@ -938,7 +938,7 @@ struct PersistentSink {
 enum RouteKey {
     Cell(SourceId, MixId),
     Capture(MixId),
-    Output(MixId),
+    Output(MixId, usize),
 }
 #[derive(Clone, Debug, PartialEq)]
 struct RouteSpec {
@@ -2228,32 +2228,44 @@ impl Reconciler {
             {
                 errors.push(issue(format!("capture:{id}"), error));
             }
-            let decision = routing::resolve_output_with_wave(
-                desired.matrix.output(id),
-                &graph.outputs,
-                graph.default_sink.as_deref(),
-                preferred_wave.as_deref(),
-            )?;
-            if let OutputDecision::Monitor(output) = decision {
-                if output.is_wave && !wave_ready(output, &graph.captures, &self.readiness) {
-                    continue;
-                }
-                let key = RouteKey::Output(id.clone());
-                wanted_routes.insert(key.clone());
-                let spec = RouteSpec {
-                    source,
-                    target: Some(output.identity.clone()),
-                    description: None,
-                };
-                if let Err(error) = self.route(
-                    graph,
-                    key,
-                    spec,
-                    format!("openwave_loop_output_{id}"),
-                    1.0,
-                    false,
-                ) {
-                    errors.push(issue(format!("output:{id}"), error));
+            let choices: Vec<&str> = desired
+                .matrix
+                .outputs
+                .get(id)
+                .map(|selection| selection.choices().iter().map(String::as_str).collect())
+                .unwrap_or_else(|| vec![desired.matrix.output(id)]);
+            for (index, choice) in choices.into_iter().enumerate() {
+                let decision = routing::resolve_output_with_wave(
+                    choice,
+                    &graph.outputs,
+                    graph.default_sink.as_deref(),
+                    preferred_wave.as_deref(),
+                )?;
+                if let OutputDecision::Monitor(output) = decision {
+                    if output.is_wave && !wave_ready(output, &graph.captures, &self.readiness) {
+                        continue;
+                    }
+                    let key = RouteKey::Output(id.clone(), index);
+                    wanted_routes.insert(key.clone());
+                    let spec = RouteSpec {
+                        source: source.clone(),
+                        target: Some(output.identity.clone()),
+                        description: None,
+                    };
+                    if let Err(error) = self.route(
+                        graph,
+                        key,
+                        spec,
+                        if index == 0 {
+                            format!("openwave_loop_output_{id}")
+                        } else {
+                            format!("openwave_loop_output_{id}_{index}")
+                        },
+                        1.0,
+                        false,
+                    ) {
+                        errors.push(issue(format!("output:{id}"), error));
+                    }
                 }
             }
         }

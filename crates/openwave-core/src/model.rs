@@ -300,7 +300,7 @@ impl Default for LevelState {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MatrixState {
     pub cells: IndexMap<String, LevelState>,
-    pub outputs: IndexMap<MixId, String>,
+    pub outputs: IndexMap<MixId, crate::outputs::OutputSelection>,
     pub volumes: IndexMap<MixId, LevelState>,
     pub extra: Map<String, Value>,
 }
@@ -314,7 +314,7 @@ impl MatrixState {
     pub fn output(&self, mix: &MixId) -> &str {
         self.outputs
             .get(mix)
-            .map(String::as_str)
+            .map(crate::outputs::OutputSelection::primary)
             .unwrap_or(if mix.as_str() == "personal" {
                 "auto"
             } else {
@@ -338,10 +338,7 @@ impl MatrixState {
         let mut state = Self::default();
         for (id, value) in outputs {
             let id = MixId::new(id)?;
-            let value = value.as_str().filter(|v| !v.is_empty()).ok_or_else(|| {
-                OperationError::invalid("Output must be a nonempty sink name, auto or none")
-            })?;
-            state.outputs.insert(id, value.into());
+            state.outputs.insert(id, serde_json::from_value(value)?);
         }
         for (id, value) in crate::model::object(volumes, "volumes")? {
             state
@@ -359,6 +356,9 @@ impl MatrixState {
         Ok(state)
     }
     pub fn to_value(&self) -> Result<Value> {
+        for selection in self.outputs.values() {
+            selection.validate()?;
+        }
         let mut value = self.extra.clone();
         for (key, cell) in &self.cells {
             value.insert(key.clone(), serde_json::to_value(cell)?);
@@ -846,7 +846,14 @@ impl AppSnapshot {
         for mix in self.desired.mixes.keys() {
             outputs.insert(
                 mix.to_string(),
-                Value::String(self.desired.matrix.output(mix).into()),
+                self.desired
+                    .matrix
+                    .outputs
+                    .get(mix)
+                    .map(|selection| {
+                        serde_json::to_value(selection).expect("output selection serialization")
+                    })
+                    .unwrap_or_else(|| Value::String(self.desired.matrix.output(mix).into())),
             );
         }
         let sources: Vec<_> = self.desired.sources.values().map(|source| serde_json::json!({

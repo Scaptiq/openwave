@@ -116,7 +116,18 @@ impl Controller {
             outputs: Some(
                 mixes
                     .keys()
-                    .map(|id| (id.to_string(), Some(matrix.output(id).into())))
+                    .map(|id| {
+                        (
+                            id.to_string(),
+                            Some(
+                                matrix
+                                    .outputs
+                                    .get(id)
+                                    .cloned()
+                                    .unwrap_or_else(|| matrix.output(id).into()),
+                            ),
+                        )
+                    })
                     .collect(),
             ),
             volumes: Some(
@@ -376,11 +387,16 @@ impl Controller {
                                 .ok()
                                 .filter(|id| self.store.mixes.value().contains_key(id));
                             let choice = choice
-                                .as_deref()
-                                .filter(|choice| !choice.is_empty())
-                                .unwrap_or("auto");
-                            if let Some(mix) = mix.filter(|_| !choice.starts_with("openwave_")) {
-                                matrix.outputs.insert(mix, choice.into());
+                                .clone()
+                                .filter(|choice| !choice.primary().is_empty())
+                                .unwrap_or_else(|| "auto".into());
+                            if let Some(mix) = mix.filter(|_| {
+                                choice
+                                    .choices()
+                                    .iter()
+                                    .all(|choice| !choice.starts_with("openwave_"))
+                            }) {
+                                matrix.outputs.insert(mix, choice);
                             } else {
                                 skipped.push(OperationIssue {
                                     target: format!("output {key}"),

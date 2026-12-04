@@ -84,6 +84,10 @@ pub enum AppCommand {
         mix: MixId,
         choice: String,
     },
+    SetOutputs {
+        mix: MixId,
+        choices: Vec<String>,
+    },
     SetMaster {
         mix: MixId,
         level: f64,

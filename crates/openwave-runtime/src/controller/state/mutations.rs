@@ -248,7 +248,18 @@ impl Controller {
                 self.require_mix(&mix)?;
                 routing::validate_output_choice(&choice)?;
                 let mut matrix = self.store.matrix.value().clone();
-                matrix.outputs.insert(mix, choice);
+                matrix.outputs.insert(mix, choice.into());
+                self.commit_matrix(matrix)?;
+            }
+            AppCommand::SetOutputs { mix, choices } => {
+                self.require_mix(&mix)?;
+                let selection = openwave_core::outputs::OutputSelection::Multiple(choices);
+                selection.validate()?;
+                for choice in selection.choices() {
+                    routing::validate_output_choice(choice)?;
+                }
+                let mut matrix = self.store.matrix.value().clone();
+                matrix.outputs.insert(mix, selection);
                 self.commit_matrix(matrix)?;
             }
             AppCommand::SetMaster { mix, level, muted } => {

@@ -119,7 +119,7 @@ pub struct Scene {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cells: Option<IndexMap<String, LevelPatch>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub outputs: Option<IndexMap<String, Option<String>>>,
+    pub outputs: Option<IndexMap<String, Option<crate::outputs::OutputSelection>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volumes: Option<IndexMap<String, LevelPatch>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -339,10 +339,8 @@ impl Scene {
             cells: section(&mut map, "cells", LevelPatch::from_value)?,
             outputs: section(&mut map, "outputs", |value| match value {
                 Value::Null => Ok(None),
-                Value::String(value) => Ok(Some(value)),
-                _ => Err(OperationError::invalid(
-                    "output must be a sink name or null",
-                )),
+                Value::String(value) => Ok(Some(value.into())),
+                value => serde_json::from_value(value).map(Some).map_err(Into::into),
             })?,
             volumes: section(&mut map, "volumes", LevelPatch::from_value)?,
             hardware: section(&mut map, "hardware", HardwarePatch::from_value)?,
@@ -360,7 +358,11 @@ impl Scene {
             cell_key(key)?;
             patch.validate()
         })?;
-        validate_section(&self.outputs, |_, _| Ok(()))?;
+        validate_section(&self.outputs, |_, selection| match selection {
+            Some(crate::outputs::OutputSelection::Single(value)) if value.is_empty() => Ok(()),
+            Some(selection) => selection.validate(),
+            None => Ok(()),
+        })?;
         validate_section(&self.volumes, |_, patch| patch.validate())?;
         validate_section(&self.hardware, |_, patch| patch.validate())
     }

@@ -717,6 +717,46 @@ fn app_effects_save_and_recall_through_the_same_source_pipeline() {
 }
 
 #[test]
+fn fanout_output_choices_survive_save_clear_and_recall() {
+    let mut f = Fixture::new(json!({"name":"Recall","outputs":{"personal":"none"}}), None);
+    let edit = f.submit(AppCommand::SetOutputs {
+        mix: MixId::new("personal").unwrap(),
+        choices: vec!["headphones".into(), "speakers".into()],
+    });
+    assert!(matches!(f.outcome(edit), CommandOutcome::Applied { .. }));
+    let save = f.submit(AppCommand::SaveScene {
+        name: "Two outputs".into(),
+    });
+    assert!(matches!(f.outcome(save), CommandOutcome::Applied { .. }));
+    assert_eq!(
+        f.read("scenes.json")["scenes"]["two-outputs"]["outputs"]["personal"],
+        json!(["headphones", "speakers"])
+    );
+    let clear = f.apply();
+    let (_, failed) = scene_result(f.outcome(clear));
+    assert!(failed.is_empty());
+    assert_eq!(f.read("mixes.json")["outputs"]["personal"], "none");
+    let recall = f.submit(AppCommand::ApplyScene {
+        scene: SceneId::new("two-outputs").unwrap(),
+    });
+    let (skipped, failed) = scene_result(f.outcome(recall));
+    assert!(skipped.is_empty() && failed.is_empty());
+    assert_eq!(
+        f.read("mixes.json")["outputs"]["personal"],
+        json!(["headphones", "speakers"])
+    );
+    let invalid = f.submit(AppCommand::SetOutputs {
+        mix: MixId::new("personal").unwrap(),
+        choices: vec!["auto".into(), "speakers".into()],
+    });
+    assert!(matches!(f.outcome(invalid), CommandOutcome::Rejected(_)));
+    assert_eq!(
+        f.read("mixes.json")["outputs"]["personal"],
+        json!(["headphones", "speakers"])
+    );
+}
+
+#[test]
 fn duplicate_serial_and_ambiguous_legacy_entries_are_skipped_without_device_admission() {
     let mut f = Fixture::new(
         json!({"name":"Recall","hardware":{

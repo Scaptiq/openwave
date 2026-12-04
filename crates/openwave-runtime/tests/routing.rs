@@ -2054,6 +2054,53 @@ fn replaced_owned_module_id_cannot_authorize_foreign_unload() {
 }
 
 #[test]
+fn fanout_keeps_remaining_output_live_when_another_disappears() {
+    let mut f = Fixture::new();
+    let speakers = f.world.lock().unwrap().sink("speakers", None, None);
+    f.desired.matrix.outputs.insert(
+        mid("personal"),
+        openwave_core::outputs::OutputSelection::Multiple(vec![
+            "headphones".into(),
+            "speakers".into(),
+        ]),
+    );
+    f.apply();
+    f.until(|w| {
+        w.route("openwave_personal_mix", "headphones", None)
+            && w.route("openwave_personal_mix", "speakers", None)
+    });
+    let headphone_route = f
+        .world
+        .lock()
+        .unwrap()
+        .identity("openwave_loop_output_personal");
+    f.world.lock().unwrap().remove_node(speakers);
+    f.until(|w| {
+        w.route("openwave_personal_mix", "headphones", None)
+            && !w.route("openwave_personal_mix", "speakers", None)
+    });
+    assert_eq!(
+        f.world
+            .lock()
+            .unwrap()
+            .identity("openwave_loop_output_personal"),
+        headphone_route
+    );
+    f.world.lock().unwrap().sink("speakers", None, None);
+    f.until(|w| {
+        w.route("openwave_personal_mix", "headphones", None)
+            && w.route("openwave_personal_mix", "speakers", None)
+    });
+    assert_eq!(
+        f.world
+            .lock()
+            .unwrap()
+            .identity("openwave_loop_output_personal"),
+        headphone_route
+    );
+}
+
+#[test]
 fn foreign_route_node_never_receives_level_or_links() {
     let mut f = Fixture::new();
     f.world
