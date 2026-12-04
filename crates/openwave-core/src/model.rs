@@ -918,6 +918,7 @@ impl AppSnapshot {
             .collect();
         Ok(serde_json::to_string(&serde_json::json!({
             "sources": sources, "mixes": mixes, "cells": cells, "outputs": outputs,
+            "smart_switch": self.desired.matrix.smart_switch()?,
             "volumes": volumes, "groups": crate::routing::source_groups(&self.desired.sources),
         }))?)
     }

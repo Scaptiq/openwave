@@ -555,10 +555,30 @@ pactl unload-module "$(cat /work/evidence/fixture-output-secondary-module.txt)"
 /smoke-control record fixture_output /work/evidence/fanout-after-unplug.f32 0.00025
 /smoke-control fixture-output secondary > /work/evidence/fixture-output-secondary-module.txt
 /smoke-control record fixture_output_secondary /work/evidence/fanout-after-replug.f32 0.00025
+# Configure automatic output selection through the real accessible controls.
+# Secondary is preferred; primary must take over while it is disconnected.
+/smoke-control ui click 'Personal output' 'toggle button'
+/smoke-control ui click 'Smart Switch'
+/smoke-control ui click 'Add Fixture Secondary Output'
+assert_state '.smart_switch.priority == ["fixture_output_secondary"]'
+/smoke-control ui click 'Add Fixture Output'
+assert_state '.smart_switch.priority == ["fixture_output_secondary", "fixture_output"]'
+/smoke-control ui click 'Automatically listen to this mix' 'check box'
+xdotool key Escape
+assert_state '.smart_switch.enabled and .outputs.personal == "fixture_output_secondary"'
+/smoke-control record fixture_output_secondary /work/evidence/smart-switch-preferred.f32 0.00025
+pactl unload-module "$(cat /work/evidence/fixture-output-secondary-module.txt)"
+assert_state '.smart_switch.enabled and .outputs.personal == "fixture_output"'
+/smoke-control record fixture_output /work/evidence/smart-switch-fallback.f32 0.00025
+/smoke-control fixture-output secondary > /work/evidence/fixture-output-secondary-module.txt
+assert_state '.smart_switch.enabled and .outputs.personal == "fixture_output_secondary"'
+/smoke-control record fixture_output_secondary /work/evidence/smart-switch-replug.f32 0.00025
 /smoke-control ui click 'Personal output' 'toggle button'
 /smoke-control ui click 'Not monitored' 'check box'
 xdotool key Escape
 assert_state '.outputs.personal == "none"'
+assert_state '.smart_switch.enabled == false'
+/smoke-control record fixture_output_secondary /work/evidence/smart-switch-manual-off.f32 0
 /smoke-control action toggle-source-mute "'music'"
 assert_state '.sources[] | select(.id == "music") | .muted'
 /smoke-control record openwave_capture_personal /work/evidence/source-muted.f32 0

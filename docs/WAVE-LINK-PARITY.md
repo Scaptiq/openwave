@@ -7,6 +7,15 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Nix source run 47413133759 at `a4942f0` passed, including the controller case
+with consecutive priority edits. GTK cases are ignored in that source build.
+The installed audio harness now configures Smart Switch using accessible UI
+controls, then checks preferred output, unplug fallback, replug return and
+manual-off silence. Four additional PCM reports use the existing tolerances
+(28 expected in a complete run). The public read-only snapshot now includes
+the policy to let clients observe its actual persisted state. This new audio
+sequence is implemented but has not yet passed Linux execution.
+
 Nix source run 47412801097 at `3b75140` passed after the controller visibility
 correction. This builds the first Smart Switch controls and executes the initial
 controller hotplug regression; ignored GTK tests are not UI acceptance.
