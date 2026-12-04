@@ -91,6 +91,31 @@ OpenWave's native implementation has passed device-free protocol, transport and 
 
 ## Engineer-only probe
 
+### MK.2 status block: reference for the next telemetry implementation
+
+The pinned [OpenXLR status observations](https://github.com/emaspa/openxlr/blob/7f2f512b312851a044bd08b6da607b4c218a64bf/src/OpenXLR.Core/Devices/Mk2Status.cs)
+describe read-only block `0x0006`, exactly 17 bytes, on Wave XLR MK.2 firmware
+1.0.15. OpenWave does not yet poll or display this block.
+
+| Bytes | Encoding | Reported meaning |
+|---|---|---|
+| 0, bit 0 | Boolean | Microphone connected |
+| 0, bit 1 | Boolean | Headphones connected |
+| 10–13 | Little-endian uint32 | Sample rate in Hz |
+| 14, bit 0 | Boolean | Device storing settings |
+| 15–16 | Little-endian uint16 | Raw microphone-detection reading |
+
+Remaining bytes and bits are unknown. The detection reading is not an audio
+level and must not drive the PCM meters. These external observations do not
+establish the local unit's behavior or another model's layout. Implementation
+must reject incorrect lengths, retain unavailable status on unsupported
+firmware/devices, and report telemetry read failures without substituting
+false connection flags. Poll through the existing serialized device owner;
+do not add a competing USB client. Verify microphone/headphone changes,
+sample-rate reporting, settings-storage transitions and disconnect recovery
+before claiming hardware acceptance. This block does not identify the write
+mapping for the separate inline-booster compatibility setting.
+
 ### MK.2 hardware equalizer codec
 
 The separate `hardware_eq` core codec implements the four five-byte EQ bands at
