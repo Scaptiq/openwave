@@ -7,6 +7,17 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+The device owner now has a guarded EQ-calibration transaction. It compares the
+measured input and reviewed EQ/low-cut state against fresh USB settings, refuses
+unsupported firmware or non-exact candidate values, writes the four EQ bands,
+EQ-enable and low-cut together, and verifies the entire settings block. Other
+controls and reserved bits are preserved; unchanged values skip the write and
+uncertain writes are not retried. Sixteen calibration and seven EQ tests pass
+locally, including rejection of silent rounding/clamping. USB fault tests cover
+stale input/EQ/low-cut, unknown layouts, short reads, write/ack/readback failures,
+no-op writes and unrelated settings. Linux acceptance and command/UI integration
+of this EQ transaction are pending; no physical write has been performed.
+
 Nix source run 47408574600 at `ce14c53` caught a Rust callback error in the
 dialog-generation correction: GTK requires an `Fn` callback, so its frame counter
 cannot be mutated directly. The counter now uses `Cell`, preserving the same

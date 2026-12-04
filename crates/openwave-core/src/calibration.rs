@@ -377,6 +377,33 @@ pub struct Mk2EqProposal {
     pub shelf_boost_limited: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mk2EqReference {
+    pub input: InputReference,
+    pub equalizer: crate::hardware_eq::Equalizer,
+    pub low_cut: bool,
+}
+impl Mk2EqReference {
+    pub fn from_state(state: &crate::protocol::DeviceState) -> Result<Self> {
+        let unavailable = || OperationError::invalid("Current MK.2 EQ settings are unavailable");
+        let reference = Self {
+            input: InputReference::from_state(state),
+            equalizer: state.hardware_eq.ok_or_else(unavailable)?,
+            low_cut: state.low_cut.ok_or_else(unavailable)?,
+        };
+        reference.validate()?;
+        Ok(reference)
+    }
+    pub fn validate(self) -> Result<()> {
+        if self.input.muted || self.input.gain_raw > 80 {
+            return Err(OperationError::invalid(
+                "Calibration requires an unmuted MK.2 input",
+            ));
+        }
+        self.equalizer.validate_exact()
+    }
+}
+
 pub fn propose_mk2_eq(floor: &Metrics, speech: &Metrics) -> Result<Mk2EqProposal> {
     use crate::hardware_eq::{self, Band, Filter};
     let (noise, quiet, loud) = analyze_levels(&floor.peaks_db, &speech.peaks_db, true)?;

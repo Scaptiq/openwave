@@ -217,3 +217,32 @@ fn every_valid_q_and_gain_wire_value_round_trips() {
         }
     }
 }
+
+#[test]
+fn exact_calibration_eq_rejects_silent_clamping_and_quantization() {
+    use openwave_core::hardware_eq::{self, Band, Filter};
+    let band = Band {
+        enabled: true,
+        filter: Filter::Bell,
+        gain_db: 0.0,
+        frequency_hz: 1000.0,
+        q: 1.0,
+    };
+    let mut bytes = [0; 38];
+    for index in 0..4 {
+        band.write(&mut bytes, index).unwrap();
+    }
+    let eq = hardware_eq::decode(&bytes).unwrap();
+    eq.validate_exact().unwrap();
+    for field in 0..3 {
+        for value in [f64::NAN, f64::INFINITY, -100.0, 100000.0, 0.13] {
+            let mut changed = eq;
+            match field {
+                0 => changed.bands[0].gain_db = value,
+                1 => changed.bands[0].frequency_hz = value,
+                _ => changed.bands[0].q = value,
+            }
+            assert!(changed.validate_exact().is_err(), "field {field}: {value}");
+        }
+    }
+}

@@ -91,6 +91,24 @@ pub struct Equalizer {
     pub bands: [Band; 4],
 }
 
+impl Equalizer {
+    /// Calibration review must show the exact values that will be written.
+    /// Unlike manual slider normalization, never clamp or quantize silently.
+    pub fn validate_exact(self) -> Result<()> {
+        let mut bytes = [0; 38];
+        set_enabled(&mut bytes, self.enabled);
+        for (index, band) in self.bands.into_iter().enumerate() {
+            band.write(&mut bytes, index)?;
+        }
+        if decode(&bytes) != Some(self) {
+            return Err(OperationError::invalid(
+                "Calibration EQ must use exact supported values",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Reject unknown observations instead of coercing them into a writable state.
 pub fn decode(bytes: &[u8; 38]) -> Option<Equalizer> {
     let mut bands = Vec::with_capacity(4);

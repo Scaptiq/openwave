@@ -524,6 +524,53 @@ impl VendorDevice {
         Ok(observed.state())
     }
 
+    /// One verified settings-block transaction for explicitly reviewed EQ.
+    pub fn apply_calibration_eq(
+        &mut self,
+        reference: openwave_core::calibration::Mk2EqReference,
+        equalizer: openwave_core::hardware_eq::Equalizer,
+        low_cut: bool,
+    ) -> Result<DeviceState> {
+        use openwave_core::calibration::Mk2EqReference;
+        reference.validate()?;
+        equalizer.validate_exact()?;
+        if self.unit.profile != ProfileId::WaveXlrMk2
+            || !openwave_core::hardware_status::supported(
+                self.unit.profile,
+                &self.read_info()?.firmware,
+            )
+        {
+            return Err(OperationError::new(
+                ErrorCode::Unsupported,
+                "Calibration EQ requires supported Wave XLR MK.2 firmware",
+            ));
+        }
+        let before = self.read_config()?;
+        let state = before.state();
+        if Mk2EqReference::from_state(&state)? != reference {
+            return Err(OperationError::invalid(
+                "Microphone input or EQ changed since review; repeat calibration",
+            ));
+        }
+        let mut desired = before.clone();
+        for (index, band) in equalizer.bands.into_iter().enumerate() {
+            desired.apply(DeviceSetting::HardwareEqBand(index as u8, band))?;
+        }
+        desired.apply(DeviceSetting::HardwareEqEnabled(equalizer.enabled))?;
+        desired.apply(DeviceSetting::LowCut(low_cut))?;
+        if desired.as_bytes() == before.as_bytes() {
+            return Ok(state);
+        }
+        self.write_changes(&before, &desired)?;
+        let observed = self.read_config()?;
+        if observed.as_bytes() != desired.as_bytes() {
+            return Err(OperationError::unavailable(
+                "Calibration EQ readback differs from the accepted settings",
+            ));
+        }
+        Ok(observed.state())
+    }
+
     /// Exact-length LED observation, restricted to the measured model/firmware.
     pub fn read_led(&mut self) -> Result<openwave_core::hardware_led::LedBlock> {
         use openwave_core::{hardware_led, hardware_status};

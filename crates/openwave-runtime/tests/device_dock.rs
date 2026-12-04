@@ -11,6 +11,127 @@ mod device {
         }
     }
 
+    fn eq_fixture() -> (
+        SyncedDevice,
+        Arc<Mutex<DockMemory>>,
+        openwave_core::calibration::Mk2EqReference,
+    ) {
+        use openwave_core::{
+            calibration::Mk2EqReference,
+            hardware_eq::{Band, Filter},
+        };
+        let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+        backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+        let mut bytes = [0xa5; 38];
+        bytes[0] = 30;
+        bytes[1] = 0x12; // phantom and low cut, unmuted
+        let band = Band {
+            enabled: false,
+            filter: Filter::Bell,
+            gain_db: 0.0,
+            frequency_hz: 1000.0,
+            q: 1.0,
+        };
+        for index in 0..4 {
+            band.write(&mut bytes, index).unwrap();
+        }
+        fixture_lock(&memory).blocks.insert(4, bytes.to_vec());
+        let reference =
+            Mk2EqReference::from_state(&backend.vendor.read_config().unwrap().state()).unwrap();
+        fixture_lock(&memory).reads.clear();
+        (backend, memory, reference)
+    }
+
+    #[test]
+    fn calibration_eq_preserves_other_settings_and_requires_readback() {
+        use openwave_core::calibration::Mk2EqReference;
+        for failure in 0..4 {
+            let (mut backend, memory, reference) = eq_fixture();
+            let mut eq = reference.equalizer;
+            eq.bands[0].gain_db = -3.0;
+            eq.bands[0].enabled = true;
+            eq.enabled = false;
+            {
+                let mut m = fixture_lock(&memory);
+                m.blocks.get_mut(&4).unwrap()[3] ^= 0x20;
+                m.blocks.get_mut(&5).unwrap()[0] = 70;
+                m.fail_write = (failure == 1).then_some(4);
+                m.short_write = failure == 2;
+                m.ignore_write = failure == 3;
+            }
+            let original = fixture_lock(&memory).blocks.clone();
+            let result = backend.vendor.apply_calibration_eq(reference, eq, false);
+            assert_eq!(result.is_ok(), failure == 0);
+            {
+                let m = fixture_lock(&memory);
+                assert_eq!(m.writes, [4]);
+                assert_eq!(&m.blocks[&4][3..18], &original[&4][3..18]);
+                assert_eq!(m.blocks[&4][0], original[&4][0]);
+                assert_eq!(m.blocks[&4][1] & !0x10, original[&4][1] & !0x10);
+                assert_eq!(m.blocks[&4][2] & !1, original[&4][2] & !1);
+                for index in [18, 23, 28, 33] {
+                    assert_eq!(m.blocks[&4][index] & 0xf0, original[&4][index] & 0xf0);
+                }
+                assert_eq!(m.blocks[&5], original[&5]);
+                assert_eq!(m.blocks[&1], original[&1]);
+            }
+            if let Ok(state) = result {
+                assert_eq!(state.hardware_eq, Some(eq));
+                assert_eq!(state.low_cut, Some(false));
+                backend
+                    .vendor
+                    .apply_calibration_eq(Mk2EqReference::from_state(&state).unwrap(), eq, false)
+                    .unwrap();
+                assert_eq!(fixture_lock(&memory).writes, [4]);
+            }
+        }
+    }
+
+    #[test]
+    fn calibration_eq_refuses_stale_unknown_or_invalid_settings_without_writes() {
+        for failure in 0..10 {
+            let (mut backend, memory, reference) = eq_fixture();
+            let mut eq = reference.equalizer;
+            {
+                let mut m = fixture_lock(&memory);
+                let bytes = m.blocks.get_mut(&4).unwrap();
+                match failure {
+                    0 => bytes[0] += 1,
+                    1 => bytes[1] ^= 1,
+                    2 => bytes[1] ^= 2,
+                    3 => bytes[1] ^= 0x10,
+                    4 => bytes[2] ^= 1,
+                    5 => bytes[19] = 4,
+                    6 => bytes[18] = 0x0e, // unknown filter type
+                    7 => m.short = Some(4),
+                    8 => eq.bands[0].gain_db = 0.13,
+                    _ => backend.vendor.usb_info.as_mut().unwrap().firmware = "2.0.0".into(),
+                }
+            }
+            assert!(
+                backend
+                    .vendor
+                    .apply_calibration_eq(reference, eq, false)
+                    .is_err()
+            );
+            let m = fixture_lock(&memory);
+            assert!(m.writes.is_empty());
+            if failure >= 8 {
+                assert!(m.reads.is_empty());
+            }
+        }
+        let (mut backend, memory, reference) = eq_fixture();
+        backend.vendor.unit.profile = ProfileId::XlrDockMk2;
+        assert!(
+            backend
+                .vendor
+                .apply_calibration_eq(reference, reference.equalizer, false)
+                .is_err()
+        );
+        assert!(fixture_lock(&memory).reads.is_empty());
+        assert!(fixture_lock(&memory).writes.is_empty());
+    }
+
     fn dynamics_fixture() -> (SyncedDevice, Arc<Mutex<DockMemory>>, Mk2DynamicsReference) {
         use openwave_core::hardware_dsp::DspParameter;
         let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
