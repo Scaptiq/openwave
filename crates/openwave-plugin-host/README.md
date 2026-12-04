@@ -2,8 +2,8 @@
 
 This separate executable loads native VST3 modules with `vst3-host` 0.11.2.
 The verified transport processes **offline** interleaved little-endian float32 PCM.
-A first Linux `openwave-plugin-live` PipeWire worker is implemented but awaits
-Linux build and real live-PCM acceptance. Neither is connected to the mixer or
+A first Linux `openwave-plugin-live` PipeWire worker passed live-PCM acceptance
+with the upstream gain fixture in run `47351333948`. Neither is connected to the mixer or
 installed as a user-facing effect host yet.
 Third-party code executes only in the worker process. The future supervisor
 must enforce deadlines and reap crashed/hung workers; this binary alone is
@@ -113,6 +113,9 @@ verification. Windows tests cover the shared engine, not this Linux transport.
 Linux CI now supplies the live executable and the locked gain fixture to the
 private installed-app smoke session. Before launching the app, it links the
 fixture monitor into the plugin and records both processed output channels,
-requiring a 0.0625 peak from the 0.25 source and 0.25 gain. The check is wired in
-but has not passed yet. It validates transport only; mixer integration and
-plugin-chain behavior need their own checks.
+requiring a 0.0625 peak from the 0.25 source and 0.25 gain. Run `47351333948`
+measured exactly 0.0625 on both channels across 40 checked 100 ms channel windows.
+The later GUI stage failed on the checkbox role locator, so this is not a full
+workflow pass. The live check validates transport only; mixer integration and
+plugin-chain behavior need their own checks. The replacement stateful fixture
+still awaits its own Linux run.

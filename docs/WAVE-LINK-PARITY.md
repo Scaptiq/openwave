@@ -63,6 +63,13 @@ establish gapless switching or seamless parameter edits.
 
 ## Plugin host investigation
 
+The separate Linux live worker passed its two-channel gain PCM check in
+[run 47351333948](https://github.com/Scaptiq/openwave/actions/runs/47351333948).
+This establishes one plugin's live PipeWire transport, not mixer/UI integration,
+arbitrary plugin compatibility or full parity. That run later failed because
+GTK exposed the output checkbox role as `checkbox` while the test required
+`check box`; the locator now recognizes both exact role spellings.
+
 The existing [PipeWire filter chain](https://pipewire.pages.freedesktop.org/pipewire/page_module_filter_chain.html)
 hosts LADSPA, LV2 and built-in filters, not VST3. Adding an LV2 picker alone
 would therefore leave the VST3 requirement open. Linux-native VST3 modules are

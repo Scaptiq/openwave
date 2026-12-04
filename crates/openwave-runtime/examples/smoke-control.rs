@@ -802,7 +802,13 @@ fn accessible_find(
             .0;
             candidates.push(format!("role={role:?}, state={state:?}"));
             if state.first().is_some_and(|bits| bits & exposed == exposed)
-                && required_role.is_none_or(|required| role == required)
+                && required_role.is_none_or(|required| {
+                    role == required
+                        // GTK 4.14 reports "checkbox"; other AT-SPI providers
+                        // use "check box". Both denote this same boolean control.
+                        || matches!((required, role.as_str()),
+                            ("check box", "checkbox") | ("checkbox", "check box"))
+                })
             {
                 found.push((
                     destination.clone(),
