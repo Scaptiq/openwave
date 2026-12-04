@@ -10,6 +10,8 @@ use std::{
 };
 use vst3_host::discovery::DetailedPluginInfo;
 
+pub mod discovery;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const MAX_REPORT: u64 = 16 * 1024 * 1024;
 

@@ -15,7 +15,23 @@ cannot corrupt the result or fill an unread pipe. It returns factory class IDs
 and the default audio class's bus information; it does not assert that every
 class has that bus layout. Call it on a background task. This is crash isolation,
 not filesystem/network confinement or containment of plugin-spawned descendants.
-Directory enumeration, caching and the mixer-facing plugin picker remain open.
+Directory enumeration is available through `discovery::inventory` (no code
+loading) and `discovery::scan` (isolated inspection of each candidate). Symlink
+aliases and overlapping roots are deduplicated; directory cycles terminate.
+Searches stop at VST3 bundle boundaries and report depth/entry/module limits.
+Failed modules are retained as diagnostics while later modules are inspected.
+Caching and the mixer-facing plugin picker remain open.
+
+```sh
+cargo build -p openwave-plugin-host --bins
+target/debug/openwave-plugin-scan --root "$HOME/.vst3" --root /usr/lib/vst3 \
+  --timeout 10 --report catalog.json
+```
+
+Search roots are explicit; use paths appropriate to your installation. The
+scanner finds its probe next to itself unless `--probe` supplies another path.
+The catalog contains successful `plugins` and individual `failures`. Success
+does not imply every plugin loaded: consumers must display those failures.
 
 ```sh
 cargo run -p openwave-plugin-host -- \

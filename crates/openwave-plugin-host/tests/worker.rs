@@ -43,6 +43,31 @@ fn real_vst3_gain_processes_stereo_and_rejects_mismatched_state() {
     );
     assert_eq!(inspected.details.buses.audio_inputs[0].channel_count, 2);
     assert_eq!(inspected.details.buses.audio_outputs[0].channel_count, 2);
+    // One broken module must not suppress a later valid plugin in a scan.
+    let scan_root = root.path().join("plugins");
+    fs::create_dir(&scan_root).unwrap();
+    fs::write(scan_root.join("A-broken.vst3"), b"not a native module").unwrap();
+    fs::copy(&module, scan_root.join("Z-gain.vst3")).unwrap();
+    let catalog_path = root.path().join("catalog.json");
+    let scan = Command::new(env!("CARGO_BIN_EXE_openwave-plugin-scan"))
+        .arg("--root")
+        .arg(&scan_root)
+        .arg("--report")
+        .arg(&catalog_path)
+        .output()
+        .unwrap();
+    assert!(
+        scan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&scan.stderr)
+    );
+    let catalog: Value = serde_json::from_slice(&fs::read(catalog_path).unwrap()).unwrap();
+    assert_eq!(catalog["plugins"].as_array().unwrap().len(), 1, "{catalog}");
+    assert_eq!(
+        catalog["failures"].as_array().unwrap().len(),
+        1,
+        "{catalog}"
+    );
     let samples: Vec<f32> = (0..4099)
         .flat_map(|i| {
             let value = (i as f32 * 0.1).sin() * 0.2;
