@@ -391,8 +391,9 @@ stop silence and routing restoration after restart. An earlier run
 `47441740787` timed out waiting for Shuffle activation with zero voices and no
 playback-projected error. This intermittent failure is not considered resolved
 by the later successful run. The smoke case now captures the general controller
-snapshot too, so command-admission errors are retained for diagnosis without
-relaxing the playback or PCM assertions.
+snapshot too for routing context, without relaxing playback or PCM assertions.
+That general remote projection does not include controller issues; admission
+errors are exposed by the subsequent dedicated Soundboard error-target change.
 
 Nix source run `47442798138` passed the foreground-shortcut implementation.
 The ignored GTK case now additionally sends actual X11 key events to its focused
@@ -441,3 +442,15 @@ also recorded in `gtk-test-33.log`. The literal brackets are now escaped, and th
 GTK test requires the mapped label to contain the actual `<Control>F8` text.
 The remaining editor controls were legible, with later fields reached by scrolling.
 The corrected explanation's installed/visual verification is pending.
+
+Run `47443879136` passed all 33 GTK cases, including real X11 shortcut key events
+(the shortcut case completed in 2.03 seconds). The later cached Shuffle case
+again timed out at zero voices, so the complete installed run failed. No claim
+of resolved Shuffle reliability follows from the earlier successful runs.
+
+Sound and category ActionRow titles now explicitly disable markup. Libadwaita's
+[PreferencesRow markup property](https://gnome.pages.gitlab.gnome.org/libadwaita/doc/main/property.PreferencesRow.use-markup.html)
+defaults to enabled, which can interpret or discard user names containing markup
+characters. The GTK case checks the actual label text for `<b>Applause</b> & echo`
+and `<Music> & effects`, preserving the entered names literally. Installed
+verification of this correction remains pending.

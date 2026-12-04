@@ -410,6 +410,25 @@ mod tests {
         assert!(
             matches!(commands.borrow_mut().remove(0), AppCommand::RemoveSound { expected } if expected.id == "applause" && expected.name == "Applause")
         );
+        let mut literal = (*removal.latest.borrow().clone()).clone();
+        let mut library = (**literal.soundboard.known().unwrap()).clone();
+        library.sounds[0].name = "<b>Applause</b> & echo".into();
+        library.categories[0].name = "<Music> & effects".into();
+        literal.soundboard = Observation::Known(Arc::new(library));
+        removal.render(Arc::new(literal));
+        for title in ["<b>Applause</b> & echo", "<Music> & effects"] {
+            let row = descendants::<adw::ActionRow>(&removal.window)
+                .into_iter()
+                .find(|row| row.title() == title)
+                .unwrap();
+            assert!(
+                descendants::<gtk::Label>(&row)
+                    .iter()
+                    .any(|label| label.text() == title),
+                "user-provided names must render literally, including markup characters"
+            );
+        }
+        assert!(commands.borrow().is_empty());
         removal.window.destroy();
     }
 }
@@ -709,7 +728,10 @@ impl SoundboardWindow {
                 .title("Manage categories")
                 .build();
             for (index, category) in library.categories.iter().enumerate() {
-                let row = adw::ActionRow::builder().title(&category.name).build();
+                let row = adw::ActionRow::builder()
+                    .use_markup(false)
+                    .title(&category.name)
+                    .build();
                 for (direction, icon, enabled, before) in [
                     (
                         "up",
@@ -879,6 +901,7 @@ impl SoundboardWindow {
             list.add_css_class("boxed-list");
             for (index, &sound) in sounds.iter().enumerate() {
                 let row = adw::ActionRow::builder()
+                    .use_markup(false)
                     .title(&sound.name)
                     .subtitle(format!(
                         "{:.1} seconds",
