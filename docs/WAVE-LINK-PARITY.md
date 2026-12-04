@@ -15,7 +15,33 @@ per-input effects for both hardware and software sources. Its
 adds onboard DSP, Clipguard 2.0, VST Insert, Auto Gain, mode-specific LED colors
 and Stream Deck controls. These pages are the baseline, not evidence that newer
 Wave Link releases have no additional features. Release-note reconciliation is
-still required before a completion claim.
+still required before a completion claim. The 2026-12-04 audit also reviewed
+the official Windows 3.3, 3.4 and 3.5 release notes. The following additions
+are explicitly outstanding; this is not yet a complete cross-platform audit.
+
+### Current-release additions
+
+[Wave Link 3.5 (2026-11-11)](https://help.elgato.com/hc/en-us/articles/52924923512977-Elgato-Wave-Link-3-5-Windows-Release-Notes)
+adds capabilities beyond the initial baseline:
+
+| Requirement | Remaining acceptance |
+|---|---|
+| Soundboard | Import, trim, fades, looping, categories, shuffle and shortcut control; independent mix routing. Not implemented. |
+| Smart Switch | User-ordered output preference with automatic disconnect/reconnect selection. Explicit output lists alone do not satisfy this. |
+| Audio Flow | Interactive signal tracing and routing/mute issue explanations. Diagnostics alone do not satisfy this. |
+| Wave Cast | Bidirectional network transport of five mixes and remote configuration. A separate paid Elgato component; equivalent functionality remains an explicit gap. |
+| Backup/restore | Automatic and manual complete configuration snapshots, including upgrade recovery. Scenes alone are insufficient. |
+| OBS integration | Audio configuration backup and restoration through OBS WebSocket, including device relinking. Missing. |
+| Monitor selection and layout | Explicit current listening-mix selection and horizontal compact layout still need acceptance. |
+| Localization | System/selected language handling across the advertised 14 languages. Missing. |
+
+[3.3](https://help.elgato.com/hc/en-us/articles/50957117157265-Elgato-Wave-Link-3-3-Windows-Release-Notes)
+adds VOXARA-specific voice processing and lighting;
+[3.4](https://help.elgato.com/hc/en-us/articles/51888062551441-Elgato-Wave-Link-3-4-Windows-Release-Notes)
+adds Wave Go support. These broaden the hardware baseline; generic USB audio
+enumeration must not be presented as complete device-control parity. MK.2
+remains the first hardware validation priority. Older 3.1/3.2 and macOS release
+deltas still need reconciliation before the final scope audit.
 
 ## Acceptance matrix
 
