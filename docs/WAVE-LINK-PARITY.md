@@ -7,6 +7,14 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+The soundboard core now includes one shuffle bag per category, exhausting its
+members before refill and avoiding immediate repeats across cycles when multiple
+choices exist. Added members join the active cycle; removed members cannot be
+drawn, and UI reorder does not reset progress. Empty/single-member categories
+and invalid random-selector results are covered without partially changing
+state. Seven local soundboard tests pass. Runtime randomness, category storage,
+import and UI remain unimplemented; this is core behavior only.
+
 Soundboard implementation has started with a deterministic 48 kHz stereo
 playback core: Play/Stop, Restart, Overlap and Loop, optional simultaneous
 different sounds, trimmed frame ranges, linear fades, per-voice/master gain and

@@ -6,6 +6,71 @@ use std::sync::Arc;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const MAX_VOICES: usize = 64;
 
+/// One bag per category. Randomness is supplied by the runtime, keeping tests
+/// reproducible without choosing a predictable production random generator.
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub struct ShuffleBag {
+    remaining: Vec<String>,
+    played: std::collections::BTreeSet<String>,
+    last: Option<String>,
+}
+impl ShuffleBag {
+    /// Play every current member once before refilling. Additions join the
+    /// current cycle; removed entries cannot be selected. Reordering the UI
+    /// does not reset a cycle. With two or more choices, avoid an immediate
+    /// repeat across cycle boundaries as well.
+    pub fn next(
+        &mut self,
+        members: &[String],
+        mut choose: impl FnMut(usize) -> usize,
+    ) -> Result<Option<String>> {
+        let unique: std::collections::BTreeSet<_> = members.iter().cloned().collect();
+        if unique.len() != members.len()
+            || members
+                .iter()
+                .any(|id| id.is_empty() || id.len() > 128 || id.contains('\0'))
+        {
+            return Err(OperationError::invalid(
+                "Invalid soundboard shuffle members",
+            ));
+        }
+        if members.is_empty() {
+            *self = Self::default();
+            return Ok(None);
+        }
+        let mut candidate = self.clone();
+        candidate.remaining.retain(|id| unique.contains(id));
+        candidate.played.retain(|id| unique.contains(id));
+        for id in &unique {
+            if !candidate.played.contains(id) && !candidate.remaining.contains(id) {
+                candidate.remaining.push(id.clone());
+            }
+        }
+        if candidate.remaining.is_empty() {
+            candidate.remaining.extend(unique);
+            candidate.played.clear();
+        }
+        let choices: Vec<_> = candidate
+            .remaining
+            .iter()
+            .enumerate()
+            .filter(|(_, id)| candidate.remaining.len() == 1 || candidate.last.as_ref() != Some(id))
+            .map(|(index, _)| index)
+            .collect();
+        let picked = choose(choices.len());
+        let Some(&index) = choices.get(picked) else {
+            return Err(OperationError::invalid(
+                "Shuffle selector returned an invalid choice",
+            ));
+        };
+        let id = candidate.remaining.swap_remove(index);
+        candidate.played.insert(id.clone());
+        candidate.last = Some(id.clone());
+        *self = candidate;
+        Ok(Some(id))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlaybackMode {
     PlayStop,

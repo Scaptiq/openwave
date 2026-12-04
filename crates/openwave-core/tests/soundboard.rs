@@ -168,3 +168,60 @@ fn restart_rewinds_and_trim_excludes_outside_frames() {
     assert_eq!(restarted, [[0.1; 2], [0.2; 2], [0.3; 2], [0.0; 2]]);
     assert!(Clip::new("overflow".into(), vec![[f32::MAX; 2]]).is_err());
 }
+
+#[test]
+fn category_shuffle_exhausts_each_cycle_without_boundary_repeats() {
+    let members = vec!["a".into(), "b".into(), "c".into()];
+    let mut bag = ShuffleBag::default();
+    let mut previous = None;
+    for _ in 0..10 {
+        let mut cycle = std::collections::BTreeSet::new();
+        for _ in 0..3 {
+            let next = bag.next(&members, |count| count - 1).unwrap().unwrap();
+            assert_ne!(previous.as_ref(), Some(&next));
+            assert!(cycle.insert(next.clone()));
+            previous = Some(next);
+        }
+        assert_eq!(cycle.len(), 3);
+    }
+}
+
+#[test]
+fn shuffle_handles_category_edits_empty_and_single_sound() {
+    let mut bag = ShuffleBag::default();
+    assert_eq!(
+        bag.next(&["a".into(), "b".into()], |_| 0)
+            .unwrap()
+            .as_deref(),
+        Some("a")
+    );
+    // a was already played, b was removed, and new c must join this cycle.
+    assert_eq!(
+        bag.next(&["c".into(), "a".into()], |_| 0)
+            .unwrap()
+            .as_deref(),
+        Some("c")
+    );
+    assert_eq!(
+        bag.next(&["a".into(), "c".into()], |_| 0)
+            .unwrap()
+            .as_deref(),
+        Some("a")
+    );
+    let before = bag.clone();
+    assert!(bag.next(&["a".into(), "c".into()], |count| count).is_err());
+    assert_eq!(bag, before);
+    assert!(bag.next(&["a".into(), "a".into()], |_| 0).is_err());
+    assert_eq!(bag, before);
+    assert_eq!(
+        bag.next(&[], |_| panic!("empty category draws no randomness"))
+            .unwrap(),
+        None
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            bag.next(&["only".into()], |_| 0).unwrap().as_deref(),
+            Some("only")
+        );
+    }
+}
