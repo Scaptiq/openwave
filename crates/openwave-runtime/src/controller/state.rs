@@ -135,6 +135,7 @@ struct Controller {
 
 pub(super) fn start(
     root: PathBuf,
+    version: Option<String>,
     factory: impl FnOnce() -> Result<Box<dyn Backend>> + Send + 'static,
 ) -> Result<(RuntimeHandle, RuntimeEvents)> {
     let configuration_lease = crate::backup::restore::ConfigurationLease::acquire(&root)?;
@@ -142,6 +143,15 @@ pub(super) fn start(
     // backend is allowed to start audio/device workers. Failure leaves the
     // journal intact and returns without loading a mixed configuration.
     crate::backup::restore::recover_restore(&root)?;
+    let version_backup = version
+        .map(|version| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| OperationError::invalid("System clock is before the Unix epoch"))?
+                .as_secs();
+            crate::backup::versions::snapshot_before_version(&root, &version, now)
+        })
+        .transpose();
     let (commands, receive) = mpsc::channel();
     let (snapshot_send, snapshots) = async_channel::bounded(1);
     let (completion_send, completions) = async_channel::unbounded();
@@ -164,7 +174,10 @@ pub(super) fn start(
                 snapshots: snapshot_send,
                 completions: completion_send,
             };
-            let store = ConfigStore::load(&root);
+            let store = match version_backup {
+                Ok(_) => ConfigStore::load(&root),
+                Err(error) => ConfigStore::load_read_only(&root, error),
+            };
             match factory() {
                 Ok(backend) => Controller::new(store, backend, shared, events).run(receive),
                 Err(error) => {

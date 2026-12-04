@@ -7,6 +7,15 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Production launch now runs the version-transition snapshot under the
+configuration lease, after pending-restore recovery and before store loading or
+seeding. Failed required snapshots load all stores read-only without creating
+missing mix definitions; diagnostics remain visible and routing/persisted edits
+are blocked. The existing injected-backend entry point keeps its no-transition
+semantics; a version-aware entry point exercises the production policy in two
+new controller regressions, checking pre-seeding archive contents and the
+read-only failure path. Linux execution and installed acceptance are pending.
+
 The runtime now has a pre-version-change snapshot operation. It captures the
 first encounter with existing configuration and each version transition,
 including downgrades; repeated starts at the same version create no duplicate.

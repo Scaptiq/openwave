@@ -336,7 +336,16 @@ impl RuntimeHandle {
         root: PathBuf,
         factory: impl FnOnce() -> Result<Box<dyn Backend>> + Send + 'static,
     ) -> Result<(Self, RuntimeEvents)> {
-        state::start(root, factory)
+        state::start(root, None, factory)
+    }
+    /// Inject a backend while exercising the same version-transition policy as
+    /// production launch. `start_with` isolates runtime behavior without a release transition.
+    pub fn start_with_version(
+        root: PathBuf,
+        version: &str,
+        factory: impl FnOnce() -> Result<Box<dyn Backend>> + Send + 'static,
+    ) -> Result<(Self, RuntimeEvents)> {
+        state::start(root, Some(version.into()), factory)
     }
     pub fn wait_stopped(&self) -> std::result::Result<(), ShutdownError> {
         let worker = self
@@ -465,7 +474,7 @@ impl RuntimeHandle {
     ) -> Result<(Self, RuntimeEvents)> {
         crate::process::require_user()?;
         let root = crate::paths::config_dir()?;
-        Self::start_with(root, move || {
+        Self::start_with_version(root, openwave_core::VERSION, move || {
             Ok(Box::new(native::NativeBackend::new(
                 paths,
                 allowed_bus_owner,

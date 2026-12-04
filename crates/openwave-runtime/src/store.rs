@@ -161,7 +161,14 @@ pub struct ConfigStore {
 }
 impl ConfigStore {
     pub fn load(root: &Path) -> Self {
-        Self {
+        Self::load_guarded(root, None)
+    }
+    /// Failed required backups allow inspection but no seeding or persisted edits.
+    pub fn load_read_only(root: &Path, error: OperationError) -> Self {
+        Self::load_guarded(root, Some(error))
+    }
+    fn load_guarded(root: &Path, blocked: Option<OperationError>) -> Self {
+        let mut store = Self {
             sources: Stored::load(
                 root.join("sources.json"),
                 Sources::new(),
@@ -174,7 +181,7 @@ impl ConfigStore {
                 default_mixes(),
                 normalize_mixes,
                 serde_value,
-                true,
+                blocked.is_none(),
             ),
             matrix: Stored::load(
                 root.join("mixes.json"),
@@ -197,7 +204,21 @@ impl ConfigStore {
                 scenes::encode_store,
                 false,
             ),
+        };
+        if let Some(error) = blocked {
+            let error = OperationError::new(
+                ErrorCode::CorruptStore,
+                format!(
+                    "Configuration is read-only because the required version backup failed: {error}"
+                ),
+            );
+            store.sources.unreadable.get_or_insert(error.clone());
+            store.mixes.unreadable.get_or_insert(error.clone());
+            store.matrix.unreadable.get_or_insert(error.clone());
+            store.preferences.unreadable.get_or_insert(error.clone());
+            store.scenes.unreadable.get_or_insert(error);
         }
+        store
     }
     pub fn routing_available(&self) -> bool {
         self.sources.writable() && self.mixes.writable() && self.matrix.writable()

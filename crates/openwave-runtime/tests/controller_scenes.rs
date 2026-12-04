@@ -93,6 +93,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new(scene: Value, corrupt: Option<(&str, &str)>) -> Self {
+        Self::with_version(scene, corrupt, None)
+    }
+    fn with_version(scene: Value, corrupt: Option<(&str, &str)>, version: Option<&str>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let sources = json!({
             "a":{"kind":"device","name":"Mic A","node_name":"mic_a","level":0.7,"muted":true,"group":"Mics","channels":1,"custom":"retain"},
@@ -120,14 +123,20 @@ impl Fixture {
         let path = root.path().to_owned();
         let fail_shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let backend_failure = fail_shutdown.clone();
-        let (handle, events) = RuntimeHandle::start_with(path.clone(), move || {
+        let factory = move || {
             Ok(Box::new(FixtureBackend {
                 fail_shutdown: backend_failure,
                 root: path,
                 incoming: receiver,
                 outgoing: sender,
-            }))
-        })
+            }) as Box<dyn Backend>)
+        };
+        let (handle, events) = match version {
+            Some(version) => {
+                RuntimeHandle::start_with_version(root.path().into(), version, factory)
+            }
+            None => RuntimeHandle::start_with(root.path().into(), factory),
+        }
         .unwrap();
         let (completion_send, completed) = mpsc::channel();
         let (inspection_send, inspections) = mpsc::channel();
@@ -1608,4 +1617,61 @@ fn stale_preview_and_failed_worker_drain_never_publish_restore() {
     }));
     f.fail_shutdown
         .store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[test]
+fn versioned_start_backs_up_configuration_before_seeding_mix_definitions() {
+    let f = Fixture::with_version(json!({"name":"Existing scene"}), None, Some("2.0.0"));
+    let backup = std::fs::read_dir(f.root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("openwave-before-version-")
+        })
+        .unwrap();
+    let saved = openwave_runtime::backup::read_archive(&backup).unwrap();
+    assert!(saved.files["mixdefs.json"].is_none());
+    assert_eq!(saved.files["sources.json"], Some(f.read("sources.json")));
+    assert!(f.root.path().join("mixdefs.json").exists());
+    assert_eq!(f.read(".openwave-config-version.json")["version"], "2.0.0");
+}
+
+#[test]
+fn failed_version_backup_exposes_read_only_diagnostics_without_seeding_or_routing() {
+    let mut f = Fixture::with_version(
+        json!({"name":"Existing scene"}),
+        Some(("sources.json", "{broken")),
+        Some("2.0.0"),
+    );
+    assert!(
+        f.handle
+            .snapshot()
+            .errors
+            .iter()
+            .any(|issue| issue.message.contains("required version backup failed"))
+    );
+    assert!(!f.root.path().join("mixdefs.json").exists());
+    assert!(!f.root.path().join(".openwave-config-version.json").exists());
+    let matrix = std::fs::read(f.root.path().join("mixes.json")).unwrap();
+    let id = f.submit(AppCommand::SetOutput {
+        mix: MixId::new("personal").unwrap(),
+        choice: "speakers".into(),
+    });
+    assert!(matches!(f.outcome(id), CommandOutcome::Rejected(_)));
+    assert_eq!(
+        std::fs::read(f.root.path().join("mixes.json")).unwrap(),
+        matrix
+    );
+    assert_eq!(
+        std::fs::read(f.root.path().join("sources.json")).unwrap(),
+        b"{broken"
+    );
+    assert!(
+        !f.outgoing
+            .try_iter()
+            .any(|command| matches!(command, BackendCommand::Routing { .. }))
+    );
 }
