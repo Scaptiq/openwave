@@ -1,13 +1,12 @@
 # VST3 worker
 
 This separate executable loads native VST3 modules with `vst3-host` 0.11.2.
-The verified transport processes **offline** interleaved little-endian float32 PCM.
-A first Linux `openwave-plugin-live` PipeWire worker passed live-PCM acceptance
-with the upstream gain fixture in run `47351333948`. Neither is connected to the mixer or
-installed as a user-facing effect host yet.
-Third-party code executes only in the worker process. The future supervisor
-must enforce deadlines and reap crashed/hung workers; this binary alone is
-neither a sandbox nor a timeout mechanism.
+The offline transport processes interleaved little-endian float32 PCM. Linux
+also has an installed `openwave-plugin-live` PipeWire worker, supervised by the
+mixer as one effect chain per source, after built-in DSP and before mix sends.
+Third-party code executes in separate worker processes. This separation is
+crash isolation, not a filesystem/network sandbox. See the acceptance evidence
+and outstanding limitations below before treating live audio as verified.
 
 Module inspection is available through the library's `inspect(module, probe,
 timeout)` API and the `openwave-plugin-probe` helper. The supervisor uses a
@@ -22,7 +21,8 @@ loading) and `discovery::scan` (isolated inspection of each candidate). Symlink
 aliases and overlapping roots are deduplicated; directory cycles terminate.
 Searches stop at VST3 bundle boundaries and report depth/entry/module limits.
 Failed modules are retained as diagnostics while later modules are inspected.
-Caching and the mixer-facing plugin picker remain open.
+The app's chain editor supports module inspection and class selection; a cached
+catalog spanning discovery roots remains open.
 
 ```sh
 cargo build -p openwave-plugin-host --bins
@@ -79,9 +79,12 @@ class IDs and processor/controller gain persistence. Linux CI builds/runs this
 test independently of the passing local Windows test. This verifies the worker's
 state transport, not scene integration or arbitrary third-party compatibility.
 
-Remaining integration: mixer discovery UI/cache and per-source chain ownership,
-live PipeWire transport, bypass and crash recovery, parameter/editor UI,
-scene persistence, latency handling, installation and end-to-end live audio.
+Implemented integration includes per-source chain ownership, explicit bypass,
+worker restart, a generic parameter editor, scene configuration persistence and
+installation. Active chains fail closed while their worker is unavailable.
+Remaining work includes catalog caching, embedded native plugin editors,
+runtime opaque-state capture, seamless parameter changes, dynamic latency
+handling and full end-to-end live-audio acceptance with third-party effects.
 
 ## Ordered chains
 
@@ -103,8 +106,10 @@ authoritative: old parameter overrides are cleared in the saved request.
 The stateful fixture has gain and bias parameters. The worker integration test
 checks gain-then-bias versus bias-then-gain, two instances' state recall, per-entry
 bypass including an unavailable module, all-bypassed dry audio, duplicate IDs and
-active-module failure. This has passed locally on Windows; Linux chain and live
-chain acceptance remain pending. The app does not expose these chains yet.
+active-module failure. These tests pass on Windows and Linux. The app exposes
+chain ordering, removal, bypass and normalized parameter editing; the generic
+editor distinguishes discrete choices and read-only values. Changes are staged
+until Apply and rejected if their base configuration has become stale.
 
 ## Live worker under development
 
@@ -129,16 +134,21 @@ error. Rust panics do not unwind into C. Plugin aborts still terminate the worke
 
 Callbacks currently run on the worker main loop, not with `RT_PROCESS`, because
 the selected host library's processing path is not a hard-real-time guarantee.
-Live audio reliability, graph disconnects, state capture at runtime, supervision
-from the mixer and performance under load all still require implementation or
-verification. Windows tests cover the shared engine, not this Linux transport.
+Ports explicitly negotiate two buffers without the `format.dsp` shorthand's
+locked single-buffer alternative. Acquired buffers remain owned until processing
+finishes; staggered stereo output buffers are retained until both are available.
+Server disconnection terminates the worker so the mixer can recreate it.
+Windows tests cover the shared engine, not this Linux transport. Reliability
+under load and runtime state capture still need further work.
 
 Linux CI now supplies the live executable and the locked gain fixture to the
 private installed-app smoke session. Before launching the app, it links the
 fixture monitor into the plugin and records both processed output channels,
-requiring a 0.0625 peak from the 0.25 source and 0.25 gain. Run `47351333948`
-measured exactly 0.0625 on both channels across 40 checked 100 ms channel windows.
-The later GUI stage failed on the checkbox role locator, so this is not a full
-workflow pass. The live check validates transport only; mixer integration and
-plugin-chain behavior need their own checks. The replacement stateful fixture
-still awaits its own Linux run.
+requiring a 0.0625 peak from the 0.25 source and 0.25 gain, then repeats with two
+0.5-gain instances. Peak-only historical results were insufficient: later
+recordings exposed silent blocks despite correct peaks. Acceptance now also
+requires the expected RMS in every 10 ms window of both channels over two
+seconds. Run `47371915823` at `596df0c` passed both standalone recordings and all
+16 isolated GTK tests. Its installed-app dry mixer recording failed continuity,
+so this is not a full workflow or integrated-plugin acceptance. Simultaneous
+source/mix/output taps are being used to locate that remaining loss.
