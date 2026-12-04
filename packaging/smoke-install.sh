@@ -192,6 +192,7 @@ cleanup() {
     fi
     if ((status != 0)) && [[ ${DISPLAY-} == :99 ]]; then
         timeout 5 import -window root /work/evidence/failure-ui.png 2>/dev/null || true
+        timeout 10 /smoke-control ui dump > /work/evidence/failure-accessibility.txt 2>/dev/null || true
     fi
     # Captured PIDs are direct unreaped children. Never kill by executable/name.
     for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
@@ -424,6 +425,7 @@ assert_state '.volumes.personal.volume == 0.5'
 /smoke-control identity openwave_capture_personal > /work/evidence/publication-after-master.json
 cmp /work/evidence/publication-before.json /work/evidence/publication-after-master.json
 /smoke-control ui click 'Personal output' 'toggle button'
+/smoke-control ui dump > /work/evidence/accessibility-output-picker.txt
 /smoke-control ui click 'Fixture Output' 'check box'
 xdotool key Escape
 assert_state '.outputs.personal == "fixture_output"'

@@ -733,6 +733,7 @@ fn accessible_find(
         0_usize,
     )]);
     let mut found = Vec::new();
+    let mut candidates = Vec::new();
     let mut visited = std::collections::HashSet::new();
     while let Some((destination, path, depth)) = queue.pop_front() {
         if depth > 40 || !visited.insert((destination.clone(), path.clone())) {
@@ -797,6 +798,7 @@ fn accessible_find(
             .get::<(String,)>()
             .ok_or("Invalid accessible role")?
             .0;
+            candidates.push(format!("role={role:?}, state={state:?}"));
             if state.first().is_some_and(|bits| bits & exposed == exposed)
                 && required_role.is_none_or(|required| role == required)
             {
@@ -838,8 +840,8 @@ fn accessible_find(
     }
     if found.len() != 1 {
         return Err(format!(
-            "Expected one accessible named {name:?}, found {}",
-            found.len()
+            "Expected one accessible named {name:?} with role {required_role:?}, found {}; named candidates: {candidates:?}",
+            found.len(),
         )
         .into());
     }
