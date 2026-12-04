@@ -7,6 +7,16 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Configuration backup now has a versioned core archive for the five stores owned
+by ConfigStore: sources, mix definitions, routing matrix, UI preferences and
+scenes. It retains original JSON and explicit file absence, validates each
+present store with its existing decoder, rejects incomplete/foreign file sets
+and unsupported versions, and limits encoded/decoded archives to 64 MiB. Two
+local tests pass. This is format support only: consistent runtime export,
+preview, recovery-safe restore, automatic/pre-upgrade snapshots and UI are not
+implemented. Installed plugin binaries and unsaved live device/plugin state
+are not captured by this archive foundation.
+
 Smart Switch now commits only if the resulting policy or routing matrix changes.
 Duplicate adds and stale drops onto a removed preference therefore do not issue
 a new routing revision. The controller regression checks unchanged persisted

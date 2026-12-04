@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod calibration;
 pub mod capture_tap;
 pub mod effects;
