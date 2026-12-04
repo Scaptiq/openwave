@@ -389,6 +389,42 @@ mod drag_tests {
         let target_rect = target_row
             .compute_bounds(&window)
             .expect("mapped target bounds");
+        eprintln!(
+            "drag source={source_rect:?}, target={target_rect:?}, window={}x{}",
+            window.width(),
+            window.height()
+        );
+        let controllers = source.observe_controllers();
+        for index in 0..controllers.n_items() {
+            if let Some(drag) = controllers
+                .item(index)
+                .and_then(|item| item.downcast::<gtk::DragSource>().ok())
+            {
+                drag.connect_drag_begin(|_, _| eprintln!("priority drag began"));
+                drag.connect_drag_end(|_, _, delete| {
+                    eprintln!("priority drag ended: delete={delete}")
+                });
+                drag.connect_drag_cancel(|_, _, reason| {
+                    eprintln!("priority drag cancelled: {reason:?}");
+                    false
+                });
+            }
+        }
+        if std::env::var("OPENWAVE_SMOKE_SANDBOX").as_deref() == Ok("1") {
+            assert!(
+                std::process::Command::new("timeout")
+                    .args([
+                        "5",
+                        "import",
+                        "-window",
+                        "root",
+                        "/work/evidence/smart-switch-before-drag.png"
+                    ])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
         let x = (source_rect.x() + 24.0).round() as i32;
         let y = (source_rect.y() + source_rect.height() / 2.0).round() as i32;
         let destination = (target_rect.y() + target_rect.height() * 0.75).round() as i32;
@@ -454,6 +490,24 @@ mod drag_tests {
         let deadline = Instant::now() + Duration::from_secs(2);
         while commands.borrow().is_empty() && Instant::now() < deadline {
             pump();
+        }
+        if commands.borrow().is_empty()
+            && std::env::var("OPENWAVE_SMOKE_SANDBOX").as_deref() == Ok("1")
+        {
+            let _ = std::process::Command::new("timeout")
+                .args([
+                    "5",
+                    "import",
+                    "-window",
+                    "root",
+                    "/work/evidence/smart-switch-failed-drag.png",
+                ])
+                .status();
+            let pointer = std::process::Command::new("xdotool")
+                .arg("getmouselocation")
+                .output()
+                .unwrap();
+            eprintln!("pointer: {}", String::from_utf8_lossy(&pointer.stdout));
         }
         window.close();
         let commands = commands.borrow();

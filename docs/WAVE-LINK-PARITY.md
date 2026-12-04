@@ -7,6 +7,12 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Installed run 47413853791 at `0399b56` failed the pointer-driven Smart Switch
+drag case: zero placement commands were observed, instead of one. No drag fix
+is claimed. The test now retains pre-drag/failure images, mapped source/target
+bounds, pointer position and drag begin/end/cancel events to distinguish missed
+input from gesture or drop negotiation failure. The original assertion remains.
+
 Installed run 47413382297 at `6c0b2cd` retained the expanded Smart Switch menu
 image before failing the known collapsed-expander fixture assertion. Inspection
 found clipped output and priority lists caused by nested scrolling allocations.
