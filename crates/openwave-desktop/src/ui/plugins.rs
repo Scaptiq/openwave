@@ -422,14 +422,27 @@ mod tests {
                     .success()
             );
         }
-        descendants::<gtk::Switch>(&dialog)[0].set_active(false);
+        // The helper traverses descendants in reverse sibling order. Identify
+        // the intended row explicitly rather than treating traversal as order.
+        let row_named = |name: &str| {
+            descendants::<gtk::Label>(&dialog)
+                .into_iter()
+                .find(|label| label.text() == name)
+                .unwrap()
+                .parent()
+                .unwrap()
+        };
+        let first = row_named("First gain");
+        descendants::<gtk::Switch>(&first)[0].set_active(false);
         assert!(apply.is_sensitive());
-        descendants::<gtk::Button>(&dialog)
+        let down = descendants::<gtk::Button>(&first)
             .into_iter()
             .find(|button| button.tooltip_text().as_deref() == Some("Move plugin down"))
-            .unwrap()
-            .emit_clicked();
-        descendants::<gtk::Button>(&dialog)
+            .unwrap();
+        assert!(down.is_sensitive());
+        down.emit_clicked();
+        assert!(!descendants::<gtk::Switch>(&row_named("First gain"))[0].is_active());
+        descendants::<gtk::Button>(&row_named("Second gain"))
             .into_iter()
             .find(|button| button.tooltip_text().as_deref() == Some("Remove plugin"))
             .unwrap()

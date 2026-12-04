@@ -235,6 +235,15 @@ alternate without depriving the graph of a buffer each other quantum. This
 change awaits the new RMS-gated Linux run; the GTK editor failure also remains
 open.
 
+The GTK chain-test failure was traced to test selection, not a confirmed bypass
+implementation defect: `descendants` traverses siblings in reverse order, so
+the test toggled and removed the second instance while expecting the first to
+be bypassed. It now locates rows by their visible fixture names, asserts that
+the intended move is enabled and verifies bypass after the move. A completed
+rerun is pending. The parameter-dialog interaction test passed in 47367516872;
+its screenshot and the chain-editor screenshot were inspected with controls and
+labels visible, without clipping at the tested size.
+
 Diagnostic run 47361553554 (before the ownership correction) recorded silence
 with both stereo links active at every stage: tone → fixture sink → plugin →
 recorder. Thus the failure snapshot no longer loses the recorder links, but it
