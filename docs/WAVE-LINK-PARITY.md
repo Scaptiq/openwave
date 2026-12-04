@@ -156,6 +156,16 @@ error and silence, consistent with the existing effect failure policy.
 
 ## Local read-only hardware check
 
+Linux live-plugin acceptance remains failing intermittently. Run 47359147626
+recorded 240128 stereo frames of exact silence; run 47359766329 first received
+the correct 0.0625 peak at 4.384 seconds, beyond the existing three-second onset
+deadline. The earlier mapped-buffer alias correction is therefore insufficient.
+The smoke runner now captures the graph with the recorder still present on
+failure. `OPENWAVE_PLUGIN_DIAGNOSTICS=1` enables aggregate callback counts,
+missing-buffer counts, first nonzero cycles and input/output peaks in the worker
+shutdown log; it is enabled in the isolated smoke session only. These diagnostics
+do not relax PCM assertions and do not yet establish the cause or a fix.
+
 The MK.2 device gain-lock bit now has firmware-guarded decoding, patching and a
 separate sidebar switch. Local protocol tests cover all flag combinations and
 preservation of the rest of the block. Linux transport/GTK tests are registered;

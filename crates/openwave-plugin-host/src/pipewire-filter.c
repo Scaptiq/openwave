@@ -5,6 +5,8 @@
 #include <pipewire/filter.h>
 #include <spa/param/latency-utils.h>
 #include <signal.h>
+#include <inttypes.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -15,6 +17,10 @@ struct worker {
     void *inputs[2], *outputs[2], *userdata;
     unsigned channels, rate, capacity;
     int status;
+    int diagnostics;
+    uint64_t cycles, frames_seen, missing_inputs, missing_outputs;
+    uint64_t first_input_cycle, first_output_cycle;
+    float input_peak, output_peak;
     process_fn process;
 };
 
@@ -26,8 +32,9 @@ static void quit(void *opaque, int signal_number) {
 
 static void state_changed(void *opaque, enum pw_filter_state old,
         enum pw_filter_state state, const char *error) {
-    (void)old; (void)error;
     struct worker *worker = opaque;
+    if (worker->diagnostics)
+        fprintf(stderr, "filter state %d -> %d: %s\n", old, state, error ? error : "");
     if (state == PW_FILTER_STATE_ERROR) {
         worker->status = 4;
         pw_main_loop_quit(worker->loop);
@@ -38,6 +45,10 @@ static void process(void *opaque, struct spa_io_position *position) {
     struct worker *worker = opaque;
     if (!position) return;
     unsigned frames = position->clock.duration;
+    if (worker->diagnostics) {
+        worker->cycles++;
+        worker->frames_seen += frames;
+    }
     const float *input[2] = {NULL, NULL};
     float *output[2] = {NULL, NULL};
     for (unsigned channel = 0; channel < worker->channels; channel++) {
@@ -53,8 +64,21 @@ static void process(void *opaque, struct spa_io_position *position) {
         return;
     }
     if (!frames) return;
+    if (worker->diagnostics) {
+        for (unsigned channel = 0; channel < worker->channels; channel++) {
+            if (!input[channel]) { worker->missing_inputs++; continue; }
+            for (unsigned frame = 0; frame < frames; frame++) {
+                float value = input[channel][frame];
+                if (value < 0) value = -value;
+                if (value > worker->input_peak) worker->input_peak = value;
+                if (value > 0 && !worker->first_input_cycle)
+                    worker->first_input_cycle = worker->cycles;
+            }
+        }
+    }
     for (unsigned channel = 0; channel < worker->channels; channel++) {
         if (!output[channel]) {
+            if (worker->diagnostics) worker->missing_outputs++;
             for (unsigned other = 0; other < worker->channels; other++)
                 if (output[other]) memset(output[other], 0, frames * sizeof(float));
             return;
@@ -68,6 +92,17 @@ static void process(void *opaque, struct spa_io_position *position) {
         worker->status = 2;
         pw_main_loop_quit(worker->loop);
     }
+    if (worker->diagnostics) {
+        for (unsigned channel = 0; channel < worker->channels; channel++) {
+            for (unsigned frame = 0; frame < frames; frame++) {
+                float value = output[channel][frame];
+                if (value < 0) value = -value;
+                if (value > worker->output_peak) worker->output_peak = value;
+                if (value > 0 && !worker->first_output_cycle)
+                    worker->first_output_cycle = worker->cycles;
+            }
+        }
+    }
 }
 
 static const struct pw_filter_events events = {
@@ -80,6 +115,8 @@ int openwave_plugin_filter(const char *name, const char *owner, unsigned channel
     if (!name || !owner || !callback || channels < 1 || channels > 2 || !capacity) return 1;
     struct worker worker = {.channels = channels, .rate = rate, .capacity = capacity,
         .process = callback, .userdata = userdata, .status = 1};
+    const char *diagnostics = getenv("OPENWAVE_PLUGIN_DIAGNOSTICS");
+    worker.diagnostics = diagnostics && strcmp(diagnostics, "1") == 0;
     pw_init(NULL, NULL);
     worker.loop = pw_main_loop_new(NULL);
     if (!worker.loop) { pw_deinit(); return 1; }
@@ -117,6 +154,15 @@ int openwave_plugin_filter(const char *name, const char *owner, unsigned channel
     worker.status = 0;
     pw_main_loop_run(worker.loop);
 done:
+    /* Opt-in aggregate transport evidence; never perform I/O in process(). */
+    if (worker.diagnostics)
+        fprintf(stderr, "filter transport: status=%d cycles=%" PRIu64
+            " frames=%" PRIu64 " missing_inputs=%" PRIu64 " missing_outputs=%" PRIu64
+            " first_input_cycle=%" PRIu64 " first_output_cycle=%" PRIu64
+            " input_peak=%.9g output_peak=%.9g\n", worker.status, worker.cycles,
+            worker.frames_seen, worker.missing_inputs, worker.missing_outputs,
+            worker.first_input_cycle, worker.first_output_cycle,
+            worker.input_peak, worker.output_peak);
     if (worker.filter) pw_filter_destroy(worker.filter);
     pw_main_loop_destroy(worker.loop);
     pw_deinit();

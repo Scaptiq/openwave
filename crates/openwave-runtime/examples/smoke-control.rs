@@ -402,6 +402,14 @@ fn record(source: &str, file: &str, expected: f64) -> Result {
     // early is ambiguous: its intentional SIGINT shutdown also returns 1.
     // An early measurement failure cancels only the captured timeout child.
     if outcome.is_err() {
+        // Capture the graph before stopping the recorder: the outer shell's
+        // failure snapshot otherwise loses the very links under measurement.
+        // Diagnostics must neither replace the PCM failure nor hang cleanup.
+        if let Ok(snapshot) = Command::new("timeout").args(["3", "pw-dump"]).output() {
+            if snapshot.status.success() {
+                let _ = fs::write(format!("{file}.failure-graph.json"), snapshot.stdout);
+            }
+        }
         if let Some(pid) = rustix::process::Pid::from_raw(child.id() as i32) {
             let _ = rustix::process::kill_process(pid, rustix::process::Signal::INT);
         }

@@ -374,6 +374,7 @@ start_watcher() {
     wait_command test -s /work/watcher-ready
 }
 start_audio
+export OPENWAVE_PLUGIN_DIAGNOSTICS=1
 if [[ -x /plugin-worker ]]; then
     /smoke-control inspect-plugin /plugin-gain.so > /work/evidence/installed-plugin-inspection.txt
     # Independent live-transport test before the application starts. Only
