@@ -7,6 +7,22 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Soundboard implementation has started with a deterministic 48 kHz stereo
+playback core: Play/Stop, Restart, Overlap and Loop, optional simultaneous
+different sounds, trimmed frame ranges, linear fades, per-voice/master gain and
+explicit stop controls. Five local tests pass, including callback-size
+independence, exact trim/restart boundaries and invalid-trigger atomicity.
+Normalized finite input and a 64-voice overlap limit bound summed levels; the
+sum is not automatically normalized. These are OpenWave implementation choices,
+not claims about Elgato's internal DSP. There is no import, persistence, runtime
+audio output or user-facing soundboard yet.
+
+The behavior baseline was rechecked against Elgato's
+[Soundboard guide](https://www.elgato.com/ca/en/explorer/products/wave/how-to-make-a-free-soundboard/):
+four retrigger modes, category shuffle without repeats within a cycle, foreground
+and optional background shortcuts, channel routing, seven import formats and
+a 50 MB per-file limit. Those additional requirements remain in scope.
+
 Installed run 47421178702 at `0d0ae2b` failed the restore-dialog regression at
 its generic GTK observation deadline. The retained preview screenshot verifies
 that counts, changes, restart guidance and both Close/Restore responses fit and

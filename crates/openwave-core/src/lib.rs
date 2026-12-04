@@ -16,6 +16,7 @@ pub mod protocol;
 pub mod routing;
 pub mod scenes;
 pub mod smart_switch;
+pub mod soundboard;
 
 pub const VERSION: &str = env!("OPENWAVE_VERSION");
 pub const RUST_COMPILER: &str = env!("OPENWAVE_BUILD_RUSTC");
