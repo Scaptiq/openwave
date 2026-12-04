@@ -7,6 +7,19 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Installed run 47414810350 at `236436e` passed the connected-capture confirmation
+and manual-picker GTK case before failing the already-known pointer-drag case.
+Thus that dialog/picker behavior has installed GTK evidence, while the overall
+run and Smart Switch drag acceptance remain failed.
+
+Runtime backup capture now reads only the five configuration stores through an
+opened directory descriptor, rejects symlink/nonregular entries, enforces an
+aggregate byte limit and validates the archive. A repeated read rejects detected
+external changes; callers must serialize application edits, and this is not a
+transaction lock against other processes. Linux tests for missing files,
+extension preservation, corrupt data and symlinks are added but not yet run.
+Controller export, destination writing and restore remain unimplemented.
+
 Configuration backup now has a versioned core archive for the five stores owned
 by ConfigStore: sources, mix definitions, routing matrix, UI preferences and
 scenes. It retains original JSON and explicit file absence, validates each

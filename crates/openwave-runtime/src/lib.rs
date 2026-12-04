@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod backup;
 pub mod calibration;
 pub mod controller;
 pub mod desktop;
