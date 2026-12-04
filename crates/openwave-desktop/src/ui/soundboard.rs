@@ -213,6 +213,10 @@ mod tests {
         second.name = "Intro".into();
         second.category = Some("music".into());
         library.sounds.push(second);
+        let mut third = library.sounds[0].clone();
+        third.id = "another-effect".into();
+        third.name = "Another effect".into();
+        library.sounds.push(third);
         grouped.soundboard = Observation::Known(Arc::new(library.clone()));
         view.render(Arc::new(grouped.clone()));
         let group_names = || {
@@ -226,6 +230,15 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(group_names(), vec!["Effects", "Music"]);
+        let arrange = descendants::<gtk::MenuButton>(&view.window)
+            .into_iter()
+            .find(|button| button.widget_name() == "soundboard-arrange-another-effect")
+            .unwrap();
+        gtk::prelude::WidgetExt::activate_action(&arrange, "sound.up", None).unwrap();
+        assert!(
+            matches!(commands.borrow_mut().remove(0), AppCommand::PlaceSound { sound, category: Some(category), before: Some(before) }
+            if sound == "another-effect" && category == "effects" && before == "applause")
+        );
         library.categories.swap(0, 1);
         grouped.soundboard = Observation::Known(Arc::new(library.clone()));
         view.render(Arc::new(grouped.clone()));
@@ -684,7 +697,7 @@ impl SoundboardWindow {
             let list = gtk::ListBox::new();
             list.set_selection_mode(gtk::SelectionMode::None);
             list.add_css_class("boxed-list");
-            for sound in sounds {
+            for (index, &sound) in sounds.iter().enumerate() {
                 let row = adw::ActionRow::builder()
                     .title(&sound.name)
                     .subtitle(format!("{:.1} seconds", sound.frames as f64 / 48000.0))
@@ -772,6 +785,52 @@ impl SoundboardWindow {
                 let (submit, id) = (self.submit.clone(), sound.id.clone());
                 stop.connect_clicked(move |_| submit(AppCommand::StopSound { sound: id.clone() }));
                 row.add_suffix(&stop);
+                let actions = gio::SimpleActionGroup::new();
+                let menu = gio::Menu::new();
+                for (name, label, enabled, before) in [
+                    (
+                        "up",
+                        "Move up",
+                        index > 0,
+                        index.checked_sub(1).map(|i| sounds[i].id.clone()),
+                    ),
+                    (
+                        "down",
+                        "Move down",
+                        index + 1 < sounds.len(),
+                        sounds.get(index + 2).map(|sound| sound.id.clone()),
+                    ),
+                ] {
+                    let action = gio::SimpleAction::new(name, None);
+                    action.set_enabled(enabled);
+                    let (submit, id, category) = (
+                        self.submit.clone(),
+                        sound.id.clone(),
+                        sound.category.clone(),
+                    );
+                    action.connect_activate(move |_, _| {
+                        submit(AppCommand::PlaceSound {
+                            sound: id.clone(),
+                            category: category.clone(),
+                            before: before.clone(),
+                        })
+                    });
+                    actions.add_action(&action);
+                    menu.append(Some(label), Some(&format!("sound.{name}")));
+                }
+                let more = gtk::MenuButton::builder()
+                    .icon_name("view-more-symbolic")
+                    .menu_model(&menu)
+                    .valign(gtk::Align::Center)
+                    .tooltip_text(format!("Arrange {}", sound.name))
+                    .build();
+                more.set_widget_name(&format!("soundboard-arrange-{}", sound.id));
+                more.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "Arrange {}",
+                    sound.name
+                ))]);
+                more.insert_action_group("sound", Some(&actions));
+                row.add_suffix(&more);
                 list.append(&row);
             }
             group.add(&list);

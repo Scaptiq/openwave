@@ -147,4 +147,53 @@ impl Library {
             .map(|sound| sound.id.clone())
             .collect()
     }
+    /// Reorder within the observed category without changing metadata. All
+    /// references are checked before mutation, including a stale destination.
+    pub fn place_sound(
+        &mut self,
+        id: &str,
+        category: Option<&str>,
+        before: Option<&str>,
+    ) -> Result<()> {
+        let index = self
+            .sounds
+            .iter()
+            .position(|sound| sound.id == id)
+            .ok_or_else(|| OperationError::unavailable("Sound was removed"))?;
+        if self.sounds[index].category.as_deref() != category {
+            return Err(OperationError::invalid(
+                "Sound changed category; refresh before moving",
+            ));
+        }
+        if let Some(before) = before {
+            let destination = self
+                .sounds
+                .iter()
+                .find(|sound| sound.id == before)
+                .ok_or_else(|| OperationError::unavailable("Destination sound was removed"))?;
+            if destination.category.as_deref() != category {
+                return Err(OperationError::invalid(
+                    "Destination sound changed category",
+                ));
+            }
+        }
+        if before == Some(id) {
+            return Ok(());
+        }
+        let sound = self.sounds.remove(index);
+        let destination = match before {
+            Some(id) => self
+                .sounds
+                .iter()
+                .position(|sound| sound.id == id)
+                .expect("checked destination"),
+            None => self
+                .sounds
+                .iter()
+                .rposition(|sound| sound.category.as_deref() == category)
+                .map_or(index.min(self.sounds.len()), |index| index + 1),
+        };
+        self.sounds.insert(destination, sound);
+        Ok(())
+    }
 }

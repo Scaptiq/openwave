@@ -27,6 +27,11 @@ pub enum EditTiming {
 }
 #[derive(Debug, Clone)]
 pub enum AppCommand {
+    PlaceSound {
+        sound: String,
+        category: Option<String>,
+        before: Option<String>,
+    },
     CreateSoundCategory {
         name: String,
     },

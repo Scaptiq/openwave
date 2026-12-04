@@ -300,3 +300,11 @@ with the existing 100 ms peak and 10 ms RMS windows. The controller state
 reported no Soundboard errors. Remaining mixer PCM checks through restart also
 passed. This establishes that path, not later per-sound stop/category UI or
 physical Wave XLR MK.2 behavior.
+
+Individual sounds now expose Move up/down in an Arrange menu, backed by a
+semantic placement command and local `place-sound` action. Moves retain all
+metadata and resolve against the current order within the observed category.
+Missing destinations and changed categories reject the entire move. Four core
+library tests pass locally, including ordering, unchanged other categories,
+stale-target rejection and serialization. GTK action dispatch and the new menu's
+layout still await the Linux runner.

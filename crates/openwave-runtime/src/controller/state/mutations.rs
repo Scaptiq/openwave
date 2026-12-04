@@ -25,6 +25,15 @@ impl Controller {
     }
     fn execute(&mut self, id: CommandId, command: AppCommand) -> Result<()> {
         match command {
+            AppCommand::PlaceSound {
+                sound,
+                category,
+                before,
+            } => {
+                self.edit_soundboard_library(|library| {
+                    library.place_sound(&sound, category.as_deref(), before.as_deref())
+                })?;
+            }
             AppCommand::CreateSoundCategory { name } => {
                 self.edit_soundboard_library(|library| {
                     library

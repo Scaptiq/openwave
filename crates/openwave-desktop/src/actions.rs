@@ -32,6 +32,10 @@ impl ActionRegistry {
         for (name, signature) in [
             ("play-sound", String::static_variant_type()),
             ("stop-sound", String::static_variant_type()),
+            (
+                "place-sound",
+                <(String, String, String)>::static_variant_type(),
+            ),
             ("create-sound-category", String::static_variant_type()),
             (
                 "rename-sound-category",
@@ -184,6 +188,14 @@ fn parameter<T: glib::variant::FromVariant>(value: &Variant) -> Result<T> {
 
 fn command(name: &str, value: &Variant) -> Result<AppCommand> {
     Ok(match name {
+        "place-sound" => {
+            let (sound, category, before): (String, String, String) = parameter(value)?;
+            AppCommand::PlaceSound {
+                sound,
+                category: (!category.is_empty()).then_some(category),
+                before: (!before.is_empty()).then_some(before),
+            }
+        }
         "create-sound-category" => AppCommand::CreateSoundCategory {
             name: parameter(value)?,
         },
@@ -303,6 +315,9 @@ mod tests {
     use super::*;
     #[test]
     fn soundboard_actions_validate_types_paths_and_levels() {
+        assert!(
+            matches!(command("place-sound", &("sound", "", "next").to_variant()).unwrap(), AppCommand::PlaceSound { sound, category: None, before: Some(before) } if sound == "sound" && before == "next")
+        );
         assert!(
             matches!(command("create-sound-category", &"Effects".to_variant()).unwrap(), AppCommand::CreateSoundCategory { name } if name == "Effects")
         );
