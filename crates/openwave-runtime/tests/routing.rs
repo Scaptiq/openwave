@@ -1741,6 +1741,25 @@ fn plugins_follow_builtin_dsp_and_fail_closed_for_every_mix() {
         w.route(plugin, "openwave_chat_mix", Some((0.5, false)))
             && w.route(plugin, "openwave_personal_mix", Some((0.75, false)))
     });
+    let original_node = f.world.lock().unwrap().node_id(plugin).unwrap();
+    // A restart would now fail, making even a temporary metadata-triggered
+    // replacement visible rather than accepting a new worker with the same name.
+    f.world.lock().unwrap().fail_filter = true;
+    f.desired.sources.get_mut(&sid("music")).unwrap().plugins[0].name = "Voice polish".into();
+    f.apply();
+    let renamed = f.observation(|o| o.revision == f.revision);
+    assert!(
+        !renamed
+            .errors
+            .iter()
+            .any(|error| error.target == "plugins:music")
+    );
+    {
+        let w = f.world.lock().unwrap();
+        assert_eq!(w.node_id(plugin), Some(original_node));
+        assert!(w.route(plugin, "openwave_chat_mix", Some((0.5, false))));
+        assert!(w.route(plugin, "openwave_personal_mix", Some((0.75, false))));
+    }
     {
         let mut w = f.world.lock().unwrap();
         let fx = w.node_id("openwave_fx_music").unwrap();

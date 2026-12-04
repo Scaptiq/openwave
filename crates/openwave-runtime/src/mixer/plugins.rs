@@ -81,10 +81,14 @@ impl Reconciler {
                 continue;
             }
             wanted.insert(id.clone());
-            let spec = Spec {
-                raw,
-                entries: source.plugins.clone(),
-            };
+            // Display names belong to the saved/UI configuration, not the
+            // processing identity. Renaming must preserve the live worker,
+            // its opaque runtime state and every downstream audio link.
+            let mut entries = source.plugins.clone();
+            for entry in &mut entries {
+                entry.name.clear();
+            }
+            let spec = Spec { raw, entries };
             if let Some(chain) = self.plugins.get_mut(id)
                 && (chain.spec != spec || !chain.child.running()?)
             {
