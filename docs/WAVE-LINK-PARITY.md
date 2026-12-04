@@ -7,6 +7,24 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+The backup preview now offers an explicit "Restore and close OpenWave" action;
+Close remains the default. Confirmation submits the exact inspected archive,
+not the selected filename. The controller rejects stale previews and pending
+edits before shutdown, drains workers without normalizing preferences, rechecks
+persisted configuration, then runs the durable restore under its lifetime lock.
+Success closes OpenWave; reopening loads the restored configuration. A retained
+pre-restore archive remains in the configuration folder. Drain failure writes
+no restore journal; later failures leave edits frozen and provide restart
+recovery guidance. New controller regressions cover successful restore/stop,
+retained backup, stale preview and failed drain. Linux execution and installed
+UI/visual acceptance of this end-to-end integration are still pending.
+
+Nix source run 47420080387 at `b55c330` passed interruption recovery at every
+store boundary, stale-preview/corrupt-journal refusal, completed restore with
+backup retention and symlink refusal, and the fanout reordering regression.
+These are simulated backend/filesystem tests, not physical-device acceptance
+or proof that the installed PCM gap is gone.
+
 Controller startup now acquires a private, no-follow configuration lock and
 retains it until its worker exits. The lock is never unlinked; explicit unlock
 handles descriptors inherited briefly by forked helpers. A second controller

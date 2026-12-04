@@ -27,6 +27,9 @@ pub enum EditTiming {
 }
 #[derive(Debug, Clone)]
 pub enum AppCommand {
+    RestoreBackup {
+        inspection: Arc<crate::backup::RestoreInspection>,
+    },
     InspectBackup {
         archive: PathBuf,
     },

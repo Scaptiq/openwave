@@ -156,6 +156,7 @@ struct AppUi {
     uninstall_command: Cell<Option<CommandId>>,
     backup_command: Cell<Option<CommandId>>,
     inspect_command: Cell<Option<CommandId>>,
+    restore_command: Cell<Option<CommandId>>,
     backup_chooser_open: Cell<bool>,
     uninstall_result: Cell<bool>,
     uninstall: RefCell<Option<Rc<UninstallDialog>>>,
@@ -309,6 +310,7 @@ impl AppUi {
                 uninstall_command: Cell::new(None),
                 backup_command: Cell::new(None),
                 inspect_command: Cell::new(None),
+                restore_command: Cell::new(None),
                 backup_chooser_open: Cell::new(false),
                 uninstall_result: Cell::new(false),
                 uninstall: RefCell::new(None),
@@ -771,8 +773,30 @@ impl AppUi {
                         .body(backup_preview_text(&inspection.preview))
                         .build();
                     dialog.add_response("close", "Close");
+                    dialog.add_response("restore", "Restore and close OpenWave");
+                    dialog.set_response_appearance("restore", adw::ResponseAppearance::Destructive);
                     dialog.set_default_response(Some("close"));
                     dialog.set_close_response("close");
+                    let weak = Rc::downgrade(self);
+                    dialog.connect_response(Some("restore"), move |_, _| {
+                        let Some(ui) = weak.upgrade().filter(|ui| !ui.shutdown_requested.get())
+                        else {
+                            return;
+                        };
+                        if ui.restore_command.get().is_some() {
+                            return;
+                        }
+                        match ui.handle.submit(AppCommand::RestoreBackup {
+                            inspection: inspection.clone(),
+                        }) {
+                            Ok(id) => {
+                                ui.restore_command.set(Some(id));
+                                ui.shutdown_requested.set(true);
+                                ui.set_status("Stopping audio and restoring configuration...");
+                            }
+                            Err(error) => ui.error("Restore was not accepted", &error.to_string()),
+                        }
+                    });
                     dialog.present(Some(&self.window));
                 }
             }
@@ -783,7 +807,23 @@ impl AppUi {
                 }
             }
             RuntimeEvent::CommandFinished { id, result } => {
-                if self.inspect_command.get() == Some(id) {
+                if self.restore_command.get() == Some(id) {
+                    self.restore_command.set(None);
+                    match result {
+                        CommandOutcome::Applied { .. } => {
+                            self.set_status("Configuration restored. Closing OpenWave...")
+                        }
+                        CommandOutcome::Rejected(error) => {
+                            self.shutdown_requested.set(false);
+                            self.set_status("Configuration restore could not complete.");
+                            self.error("Restore could not complete", &error.to_string());
+                        }
+                        _ => {
+                            self.shutdown_requested.set(false);
+                            self.set_status("Configuration restore cancelled.");
+                        }
+                    }
+                } else if self.inspect_command.get() == Some(id) {
                     self.inspect_command.set(None);
                     self.set_status("Backup preview unavailable. Configuration unchanged.");
                     if let CommandOutcome::Rejected(error) = result {
@@ -1400,7 +1440,7 @@ fn backup_preview_text(preview: &openwave_core::backup::RestorePreview) -> Strin
         };
         text.push_str(&format!("\n{label}: {action}"));
     }
-    text.push_str("\n\nPreview only. Your configuration has not been changed.\nRestoring backups is not available yet.");
+    text.push_str("\n\nYour configuration has not been changed. Restoring stops audio and closes OpenWave. Reopen it to use the restored configuration. A backup of your current settings is kept in the configuration folder.");
     text
 }
 
@@ -1741,7 +1781,10 @@ mod tests {
         );
         assert!(dialog.body().contains("Routing and levels: Unchanged"));
         assert_eq!(dialog.default_response().as_deref(), Some("close"));
-        assert!(!dialog.has_response("restore"));
+        assert_eq!(
+            dialog.response_label("restore"),
+            "Restore and close OpenWave"
+        );
         ui.event(RuntimeEvent::CommandFinished {
             id: CommandId(910),
             result: CommandOutcome::Applied { revision: 1 },

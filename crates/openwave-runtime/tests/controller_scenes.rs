@@ -27,6 +27,7 @@ use std::{
 // This backend belongs only to the fixture; controller ownership and all stores
 // are real, and no production audio, device, service or setup worker is started.
 struct FixtureBackend {
+    fail_shutdown: Arc<std::sync::atomic::AtomicBool>,
     root: PathBuf,
     incoming: mpsc::Receiver<BackendEvent>,
     outgoing: mpsc::Sender<BackendCommand>,
@@ -44,6 +45,12 @@ impl Backend for FixtureBackend {
         self.incoming.try_recv().ok()
     }
     fn shutdown(&mut self) -> std::result::Result<(), ShutdownError> {
+        if self.fail_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(ShutdownError {
+                message: "fixture drain failed".into(),
+                issues: vec![],
+            });
+        }
         Ok(())
     }
     fn prepare_removal(&mut self, _: &UninstallPlan, _: bool) -> Result<()> {
@@ -74,6 +81,7 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
     }
 }
 struct Fixture {
+    fail_shutdown: Arc<std::sync::atomic::AtomicBool>,
     root: tempfile::TempDir,
     handle: RuntimeHandle,
     incoming: mpsc::Sender<BackendEvent>,
@@ -110,8 +118,11 @@ impl Fixture {
         let (incoming, receiver) = mpsc::channel();
         let (sender, outgoing) = mpsc::channel();
         let path = root.path().to_owned();
+        let fail_shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let backend_failure = fail_shutdown.clone();
         let (handle, events) = RuntimeHandle::start_with(path.clone(), move || {
             Ok(Box::new(FixtureBackend {
+                fail_shutdown: backend_failure,
                 root: path,
                 incoming: receiver,
                 outgoing: sender,
@@ -133,6 +144,7 @@ impl Fixture {
             }
         });
         let fixture = Self {
+            fail_shutdown,
             root,
             handle,
             incoming,
@@ -1499,4 +1511,101 @@ fn corrupt_restore_journal_blocks_startup_without_seeding_or_starting_backend() 
     for name in openwave_core::backup::CONFIG_FILES {
         assert!(!root.path().join(name).exists());
     }
+}
+
+fn restore_candidate(f: &Fixture) -> Arc<openwave_runtime::backup::RestoreInspection> {
+    let current = openwave_runtime::backup::capture_configuration(f.root.path(), 0).unwrap();
+    let mut target = current.clone();
+    target.files.insert(
+        "sources.json".into(),
+        Some(json!({"restored":{"kind":"app","name":"Restored"}})),
+    );
+    target.files.insert("scenes.json".into(), None);
+    Arc::new(openwave_runtime::backup::RestoreInspection {
+        preview: target.preview_against(&current).unwrap(),
+        current,
+        target,
+    })
+}
+
+#[test]
+fn confirmed_backup_restore_stops_controller_and_retains_previous_configuration() {
+    let mut f = Fixture::new(json!({"name":"Old scene"}), None);
+    let inspection = restore_candidate(&f);
+    let id = f.submit(AppCommand::RestoreBackup {
+        inspection: inspection.clone(),
+    });
+    assert!(matches!(f.outcome(id), CommandOutcome::Applied { .. }));
+    f.handle.wait_stopped().unwrap();
+    assert_eq!(f.handle.snapshot().lifecycle, Lifecycle::Stopped);
+    assert_eq!(
+        openwave_runtime::backup::capture_configuration(f.root.path(), 0)
+            .unwrap()
+            .files,
+        inspection.target.files
+    );
+    let backup = std::fs::read_dir(f.root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("openwave-before-restore-")
+        })
+        .unwrap();
+    assert_eq!(
+        openwave_runtime::backup::read_archive(&backup)
+            .unwrap()
+            .files,
+        inspection.current.files
+    );
+    assert!(f.handle.submit(AppCommand::Reconnect).is_err());
+}
+
+#[test]
+fn stale_preview_and_failed_worker_drain_never_publish_restore() {
+    let mut f = Fixture::new(json!({"name":"Old scene"}), None);
+    let inspection = restore_candidate(&f);
+    let edit = f.submit(AppCommand::SetOutput {
+        mix: MixId::new("personal").unwrap(),
+        choice: "speakers".into(),
+    });
+    assert!(matches!(f.outcome(edit), CommandOutcome::Applied { .. }));
+    let before = openwave_runtime::backup::capture_configuration(f.root.path(), 0).unwrap();
+    let id = f.submit(AppCommand::RestoreBackup { inspection });
+    assert!(matches!(f.outcome(id), CommandOutcome::Rejected(_)));
+    assert_ne!(f.handle.snapshot().lifecycle, Lifecycle::Frozen);
+    assert_eq!(
+        openwave_runtime::backup::capture_configuration(f.root.path(), 0).unwrap(),
+        before
+    );
+
+    let inspection = restore_candidate(&f);
+    f.fail_shutdown
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let id = f.submit(AppCommand::RestoreBackup { inspection });
+    let outcome = f.outcome(id);
+    f.fail_shutdown
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(outcome, CommandOutcome::Rejected(_)));
+    assert_eq!(
+        openwave_runtime::backup::capture_configuration(f.root.path(), 0).unwrap(),
+        before
+    );
+    assert!(
+        !f.root
+            .path()
+            .join(".openwave-restore-pending.json")
+            .exists()
+    );
+    assert!(!std::fs::read_dir(f.root.path()).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("openwave-before-restore-")
+    }));
+    f.fail_shutdown
+        .store(false, std::sync::atomic::Ordering::SeqCst);
 }

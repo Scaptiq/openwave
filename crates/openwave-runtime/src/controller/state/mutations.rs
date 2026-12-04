@@ -25,6 +25,25 @@ impl Controller {
     }
     fn execute(&mut self, id: CommandId, command: AppCommand) -> Result<()> {
         match command {
+            AppCommand::RestoreBackup { inspection } => {
+                if !self.pending.is_empty() {
+                    return Err(OperationError::unavailable(
+                        "Finish pending control edits before restoring a backup",
+                    ));
+                }
+                inspection.target.encode()?;
+                inspection.current.validate()?;
+                let root = self.store.matrix.path().parent().ok_or_else(|| {
+                    OperationError::invalid("Configuration directory is unavailable")
+                })?;
+                if crate::backup::capture_configuration(root, 0)?.files != inspection.current.files
+                {
+                    return Err(OperationError::unavailable(
+                        "Configuration changed after preview; preview the backup again",
+                    ));
+                }
+                self.shutdown(id, None, Some(inspection));
+            }
             AppCommand::InspectBackup { archive } => {
                 if !self.pending.is_empty() {
                     return Err(OperationError::unavailable(
@@ -544,7 +563,7 @@ impl Controller {
                 self.dirty = true;
             }
             AppCommand::Reconnect => self.backend.dispatch(BackendCommand::Rescan)?,
-            AppCommand::Shutdown => self.shutdown(id, None),
+            AppCommand::Shutdown => self.shutdown(id, None, None),
             AppCommand::PrepareUninstall { canonical_identity } => {
                 if self.backend.identity().as_os_str() != std::ffi::OsStr::new(&canonical_identity)
                 {
@@ -553,7 +572,7 @@ impl Controller {
                         "Uninstall request targets a different installation",
                     ));
                 }
-                self.shutdown(id, None);
+                self.shutdown(id, None, None);
             }
             AppCommand::ConfirmUninstall {
                 plan,
@@ -576,7 +595,7 @@ impl Controller {
                     });
                     return Err(error);
                 }
-                self.shutdown(id, Some((plan, delete_settings)));
+                self.shutdown(id, Some((plan, delete_settings)), None);
             }
         }
         Ok(())
@@ -939,7 +958,7 @@ impl Controller {
             self.dirty = true;
         }
     }
-    fn freeze(&mut self) {
+    fn freeze(&mut self, save_preferences: bool) {
         if self.frozen {
             return;
         }
@@ -957,7 +976,7 @@ impl Controller {
         self.handovers.clear();
         self.cancel_pending(|_| true);
         self.cancel_calibration();
-        if self.store.preferences.writable() {
+        if save_preferences && self.store.preferences.writable() {
             if let Err(error) = self
                 .store
                 .preferences
@@ -969,8 +988,15 @@ impl Controller {
         self.dirty = true;
         self.publish();
     }
-    fn shutdown(&mut self, id: CommandId, removal: Option<(Arc<UninstallPlan>, bool)>) {
-        self.freeze();
+    fn shutdown(
+        &mut self,
+        id: CommandId,
+        removal: Option<(Arc<UninstallPlan>, bool)>,
+        restore: Option<Arc<crate::backup::RestoreInspection>>,
+    ) {
+        // A confirmed restore compares persisted state from the preview; do not
+        // create/normalize preferences as a side effect of stopping workers.
+        self.freeze(restore.is_none());
         self.view.lifecycle = Lifecycle::Draining;
         self.dirty = true;
         self.publish();
@@ -1015,10 +1041,36 @@ impl Controller {
             }
             self.finish(
                 id,
-                CommandOutcome::Rejected(OperationError::unavailable(error.to_string())),
+                CommandOutcome::Rejected(OperationError::unavailable(if restore.is_some() {
+                    format!("Workers could not stop; configuration was not restored. Close OpenWave to retry shutdown. {error}")
+                } else { error.to_string() })),
             );
-            self.events.shutdown(Err(error));
+            if restore.is_none() {
+                self.events.shutdown(Err(error));
+            }
             return;
+        }
+        if let Some(inspection) = restore {
+            let result = self
+                .store
+                .matrix
+                .path()
+                .parent()
+                .ok_or_else(|| OperationError::invalid("Configuration directory is unavailable"))
+                .and_then(|root| crate::backup::restore::restore_configuration(root, &inspection));
+            match result {
+                Ok(backup) => log::info!(
+                    "Configuration restored; previous configuration retained at {}",
+                    backup.display()
+                ),
+                Err(error) => {
+                    self.view.lifecycle = Lifecycle::Frozen;
+                    self.issue("restore", &error);
+                    self.finish(id, CommandOutcome::Rejected(OperationError::unavailable(format!("Restore could not complete: {error}. Audio is stopped. Close OpenWave and reopen it to recover any pending restore."))));
+                    self.publish();
+                    return;
+                }
+            }
         }
         if let Some((plan, delete_settings)) = removal {
             let result = self.backend.remove(&plan, delete_settings).unwrap_or_else(|error| UninstallResult {
