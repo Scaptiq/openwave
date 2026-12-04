@@ -121,6 +121,15 @@ the raw detection reading remains confined to diagnostics. Runtime recovery
 and GTK rendering regressions have been added; Linux execution, screenshot
 review and physical validation of this integration are pending.
 
+For readback on Windows, `diagnostics/read-mk2-windows.ps1` accepts the optional
+`-IncludeStatus` switch together with the explicit MK.2 vendor-interface path.
+Its native helper refuses block 6 until a successful supported identity read,
+requests exactly 17 bytes, and never submits OUT transfers. The output adds
+decoded status without the identity serial. PowerShell parsing and native
+helper compilation were checked on 2026-12-04; no device was opened because
+`WavelinkSEService` was running. This is diagnostic-tool validation, not a
+physical status result.
+
 | Bytes | Encoding | Reported meaning |
 |---|---|---|
 | 0, bit 0 | Boolean | Microphone connected |
