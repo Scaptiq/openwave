@@ -5,7 +5,7 @@ mod library;
 mod output;
 mod worker;
 pub use decode::{DecodeBudget, DecodedMedia, decode_media};
-pub use library::LibraryStore;
+pub use library::{ImportPlan, LibraryStore, PreparedImport};
 use openwave_core::model::{OperationError, Result};
 pub use output::PlaybackOutput;
 use rustix::fs::{Mode, OFlags, open};

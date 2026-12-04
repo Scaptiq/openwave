@@ -125,6 +125,78 @@ fn imported_library_survives_restart_and_failed_import_does_not_change_metadata(
 }
 
 #[test]
+fn background_preparation_preserves_intervening_edits_and_rechecks_commit() {
+    use openwave_core::soundboard::library::Category;
+    use openwave_runtime::soundboard::LibraryStore;
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("selected.wav");
+    let cache = root.path().join("cache");
+    fs::create_dir(&cache).unwrap();
+    wav(&source);
+    let mut store = LibraryStore::open(root.path()).unwrap();
+    let plan = store.plan_import("Background".into(), None).unwrap();
+    let worker_source = source.clone();
+    let worker_cache = cache.clone();
+    let worker = std::thread::spawn(move || {
+        plan.prepare(
+            &worker_source,
+            &worker_cache,
+            budget(100000),
+            &AtomicBool::new(false),
+        )
+    });
+    let mut edited = store.current().clone();
+    edited.gain = 0.3;
+    edited.multiple = true;
+    store.save_metadata(edited.clone()).unwrap();
+    let prepared = worker.join().unwrap().unwrap();
+    assert_eq!(
+        store.current(),
+        &edited,
+        "preparation must not publish metadata"
+    );
+    let active = AtomicBool::new(false);
+    drop(store.commit_import(prepared, &active).unwrap());
+    assert_eq!(store.current().gain, 0.3);
+    assert!(store.current().multiple);
+    assert_eq!(store.current().sounds.len(), 1);
+
+    let prepared = store
+        .plan_import("Cancelled".into(), None)
+        .unwrap()
+        .prepare(&source, &cache, budget(100000), &active)
+        .unwrap();
+    let before = fs::read(root.path().join("soundboard.json")).unwrap();
+    assert!(
+        store
+            .commit_import(prepared, &AtomicBool::new(true))
+            .is_err()
+    );
+    assert_eq!(
+        fs::read(root.path().join("soundboard.json")).unwrap(),
+        before
+    );
+
+    let mut categories = store.current().clone();
+    categories.categories.push(Category {
+        id: "removed".into(),
+        name: "Removed".into(),
+    });
+    store.save_metadata(categories).unwrap();
+    let prepared = store
+        .plan_import("Late".into(), Some("removed".into()))
+        .unwrap()
+        .prepare(&source, &cache, budget(100000), &active)
+        .unwrap();
+    let mut edited = store.current().clone();
+    edited.remove_category("removed");
+    store.save_metadata(edited.clone()).unwrap();
+    assert!(store.commit_import(prepared, &active).is_err());
+    assert_eq!(store.current(), &edited);
+    assert_eq!(fs::read_dir(cache).unwrap().count(), 0);
+}
+
+#[test]
 fn seven_import_formats_decode_from_managed_blobs_without_audio_devices() {
     let root = tempfile::tempdir().unwrap();
     let original = root.path().join("original.wav");

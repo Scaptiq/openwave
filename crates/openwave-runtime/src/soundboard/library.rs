@@ -122,20 +122,14 @@ impl LibraryStore {
         self.publish(candidate)
     }
 
-    pub fn import(
-        &mut self,
-        source: &Path,
-        name: String,
-        category: Option<String>,
-        cache: &Path,
-        budget: DecodeBudget,
-        cancel: &AtomicBool,
-    ) -> Result<Arc<Clip>> {
+    /// Build a movable preparation request without doing disk IO. The caller
+    /// keeps configuration ownership until preparation has joined or cancelled.
+    pub fn plan_import(&self, name: String, category: Option<String>) -> Result<ImportPlan> {
         let mut candidate = self.library.clone();
         let id = uuid::Uuid::new_v4().to_string();
         // Validate user metadata before copying or decoding any media.
         candidate.sounds.push(Sound {
-            id: id.clone(),
+            id,
             name,
             category,
             asset: "0".repeat(64),
@@ -152,30 +146,44 @@ impl LibraryStore {
             shortcut: None,
         });
         candidate.validate()?;
-        if cancel.load(Ordering::Acquire) {
-            return Err(OperationError::new(
-                ErrorCode::Cancelled,
-                "Sound import cancelled",
+        Ok(ImportPlan {
+            root: self.root.clone(),
+            sound: candidate.sounds.pop().expect("validated import candidate"),
+        })
+    }
+
+    /// Publish against the current library, preserving intervening edits. A
+    /// removed category or another invalidated reference rejects the import.
+    pub fn commit_import(
+        &mut self,
+        prepared: PreparedImport,
+        cancel: &AtomicBool,
+    ) -> Result<Arc<Clip>> {
+        check_cancel(cancel)?;
+        if prepared.root != self.root {
+            return Err(OperationError::invalid(
+                "Prepared sound belongs to a different library",
             ));
         }
-        let assets = self.root.join("soundboard-assets");
-        let asset = stage_media(source, &assets)?;
-        let decoded = decode_media(&assets, &asset, cache, budget, cancel)?;
-        let frames = usize::try_from(decoded.frame_count())
-            .map_err(|_| OperationError::invalid("Sound exceeds supported frame count"))?;
-        let sound = candidate.sounds.last_mut().expect("import candidate");
-        sound.asset = asset.id;
-        sound.frames = frames;
-        sound.playback.end = frames;
-        let clip = Arc::new(decoded.into_clip(id)?);
-        if cancel.load(Ordering::Acquire) {
-            return Err(OperationError::new(
-                ErrorCode::Cancelled,
-                "Sound import cancelled",
-            ));
-        }
+        let mut candidate = self.library.clone();
+        candidate.sounds.push(prepared.sound);
         self.publish(candidate)?;
-        Ok(clip)
+        Ok(prepared.clip)
+    }
+
+    pub fn import(
+        &mut self,
+        source: &Path,
+        name: String,
+        category: Option<String>,
+        cache: &Path,
+        budget: DecodeBudget,
+        cancel: &AtomicBool,
+    ) -> Result<Arc<Clip>> {
+        let prepared = self
+            .plan_import(name, category)?
+            .prepare(source, cache, budget, cancel)?;
+        self.commit_import(prepared, cancel)
     }
 
     /// Rebuild a cache from the managed original after restart. Never trust a
@@ -211,6 +219,54 @@ impl LibraryStore {
             ));
         }
         Ok(Arc::new(decoded.into_clip(sound.id.clone())?))
+    }
+}
+
+/// No metadata writes occur during preparation. Fields are private so only a
+/// successfully decoded original can become a PreparedImport.
+pub struct ImportPlan {
+    root: PathBuf,
+    sound: Sound,
+}
+pub struct PreparedImport {
+    root: PathBuf,
+    sound: Sound,
+    clip: Arc<Clip>,
+}
+fn check_cancel(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(OperationError::new(
+            ErrorCode::Cancelled,
+            "Sound import cancelled",
+        ));
+    }
+    Ok(())
+}
+impl ImportPlan {
+    /// Execute on an import worker. The cache directory must outlive the returned
+    /// clip; the controller remains the sole owner of library metadata writes.
+    pub fn prepare(
+        mut self,
+        source: &Path,
+        cache: &Path,
+        budget: DecodeBudget,
+        cancel: &AtomicBool,
+    ) -> Result<PreparedImport> {
+        check_cancel(cancel)?;
+        let assets = self.root.join("soundboard-assets");
+        let asset = stage_media(source, &assets)?;
+        let decoded = decode_media(&assets, &asset, cache, budget, cancel)?;
+        self.sound.frames = usize::try_from(decoded.frame_count())
+            .map_err(|_| OperationError::invalid("Sound exceeds supported frame count"))?;
+        self.sound.playback.end = self.sound.frames;
+        self.sound.asset = asset.id;
+        let clip = Arc::new(decoded.into_clip(self.sound.id.clone())?);
+        check_cancel(cancel)?;
+        Ok(PreparedImport {
+            root: self.root,
+            sound: self.sound,
+            clip,
+        })
     }
 }
 

@@ -32,6 +32,14 @@ Neither operation decodes media on the controller thread. Asynchronous import,
 playback commands and the UI still need to be connected. Controller regression
 tests for these operations await Linux CI.
 
+Imports now have separate preparation and publication APIs. `plan_import`
+validates metadata without IO; its movable plan stages and decodes on an import
+thread without writing `soundboard.json`. `commit_import` appends the verified
+entry to the current library, rechecks category validity and cancellation, and
+preserves settings edited while decoding was running. Prepared entries cannot
+be committed to a different configuration root. The controller still needs to
+own the import job, cancellation and shutdown join before exposing this flow.
+
 The runtime decoder verifies the staged hash and uses a supervised FFmpeg
 process to produce a temporary 48 kHz stereo float PCM cache. It admits only
 MP3, WAV, OGG, MOV/M4A, AAC, FLAC and ASF/WMA demuxers and local-file input.
@@ -90,7 +98,9 @@ FFmpeg integration tests in run `47426030339`. Revision `6fc148f` passed Nix
 source run `47426543321`, including the seven-format cache-player test and
 positional-source/failure tests. Revision `39e9e35` passed Nix source run
 `47427558880`, including the worker tests and all three output helper-process
-tests. The new persistent-library tests still await Linux CI. The worker's exact
+tests. Revision `878140a` passed Nix source run `47428451929`, including library
+round-trip, external-edit/symlink refusal and import/restart verification. The
+new split-import concurrency test still awaits Linux CI. The worker's exact
 source and two integration tests also pass in an isolated Windows Rust harness:
 ordered controls/dropped acknowledgements, off-thread disk reads, bounded queue
 admission and recovery after a source failure. This does not test PipeWire.
