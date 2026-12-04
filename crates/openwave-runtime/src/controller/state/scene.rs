@@ -1,4 +1,5 @@
 use super::*;
+use openwave_core::effects;
 use scenes::{HardwareCandidate, HardwarePatch, LevelPatch, Scene, SourcePatch};
 
 impl Controller {
