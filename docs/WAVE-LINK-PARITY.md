@@ -18,8 +18,12 @@ Physical readback and acoustic validation remain outstanding.
 Read-only hardware meter diagnostics were added at `e3c9e6a`. The core codec
 and production transport/probe regressions passed in Nix source run
 [47390092273](https://github.com/Scaptiq/openwave/actions/runs/47390092273).
-The full Ubuntu installed run 47390092675 remains in progress. This does not yet provide UI dynamics meters
-or physical calibration evidence.
+The full Ubuntu installed run 47390092675 also passed: 18 GTK cases and
+21 PCM reports with 96,000 checked frames and 480-frame RMS windows each.
+Subsequent commits add serialized meter polling and a sidebar Hardware levels
+section; their acceptance remains pending. Build checks found a duplicate
+legacy method name and incorrect GTK test subtitle types; both were corrected
+by `b8d5883`. This is not physical calibration evidence.
 
 [Run 47377222283](https://github.com/Scaptiq/openwave/actions/runs/47377222283)
 at `99921fe` completed successfully on Linux. It covers the installed app,
