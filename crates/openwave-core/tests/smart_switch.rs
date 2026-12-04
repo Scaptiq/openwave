@@ -48,6 +48,43 @@ fn saved_priority_survives_unknown_graph_and_legacy_configs_default_to_disabled(
     assert!(MatrixState::from_value(json!({"smart_switch":{"enabled":true}})).is_err());
 }
 #[test]
+fn persisted_manual_override_is_atomic_and_scoped_to_the_listening_mix() {
+    let mut matrix = MatrixState::default();
+    let personal = MixId::new("personal").unwrap();
+    let policy = SmartSwitch {
+        enabled: true,
+        listening_mix: personal.clone(),
+        priority: vec!["headset".into()],
+    };
+    matrix.set_smart_switch(&policy).unwrap();
+    matrix
+        .assign_manual_outputs(MixId::new("chat").unwrap(), "speakers".into())
+        .unwrap();
+    assert!(matrix.smart_switch().unwrap().enabled);
+    let before = matrix.clone();
+    assert!(
+        matrix
+            .assign_manual_outputs(personal.clone(), "openwave_personal_mix".into())
+            .is_err()
+    );
+    assert_eq!(matrix, before);
+    matrix
+        .assign_manual_outputs(personal.clone(), "speakers".into())
+        .unwrap();
+    assert!(!matrix.smart_switch().unwrap().enabled);
+    assert_eq!(matrix.smart_switch().unwrap().priority, policy.priority);
+    assert_eq!(matrix.output(&personal), "speakers");
+    assert_eq!(matrix.output(&MixId::new("chat").unwrap()), "none");
+    assert!(
+        !MatrixState::from_value(matrix.to_value().unwrap())
+            .unwrap()
+            .smart_switch()
+            .unwrap()
+            .enabled
+    );
+}
+
+#[test]
 fn priority_follows_hotplug_and_transfers_only_the_selected_device() {
     let mut policy = SmartSwitch::disabled(MixId::new("personal").unwrap());
     policy.priority = vec!["headset".into(), "speakers".into()];

@@ -121,6 +121,19 @@ impl SmartSwitch {
 }
 
 impl MatrixState {
+    /// Manual output edits and scene output recall stop automatic switching
+    /// only when they address the mix being listened to.
+    pub fn assign_manual_outputs(&mut self, mix: MixId, selection: OutputSelection) -> Result<()> {
+        let mut policy = self.smart_switch()?;
+        let mut next = self.clone();
+        next.assign_outputs(mix.clone(), selection)?;
+        if policy.enabled && policy.listening_mix == mix {
+            policy.enabled = false;
+            next.set_smart_switch(&policy)?;
+        }
+        *self = next;
+        Ok(())
+    }
     /// Legacy configurations have automatic switching disabled.
     pub fn smart_switch(&self) -> Result<SmartSwitch> {
         match self.extra.get("smart_switch") {

@@ -16,9 +16,15 @@ Smart Switch now has a tested core policy and validated matrix persistence:
 ordered explicit device names, retained disconnected preferences, transfer of
 only the selected output between mixes, manual override, and distinction
 between unknown graph state and a successful empty observation. Legacy matrices
-default to disabled. All local core tests pass. Runtime hotplug reconciliation,
-listening-mix selection and user controls are still unimplemented, so this is
-not yet a usable automatic-output feature. The behavior baseline is
+default to disabled. The controller now accepts a validated policy and
+reconciles successful graph observations only at the current routing revision.
+Manual selection and scene output recall disable the policy for its listening
+mix; deleting that mix disables it and selects a remaining mix. Unknown or stale
+observations preserve routing. Four local Smart Switch tests and four existing
+output tests pass. A controller regression covers hotplug, stale/unknown graph
+events, recall and removal, but still requires Linux execution. User controls
+are still unimplemented, so this is not yet a usable automatic-output feature.
+The behavior baseline is
 [Elgato's Wave Link 3.5 description](https://www.elgato.com/us/en/explorer/products/wave/whats-new-in-wave-link-3-5/).
 
 Nix source run 47409882452 at `f2ff701` passed exact-EQ validation/admission

@@ -1201,3 +1201,119 @@ fn mk2_led_debounce_preserves_distinct_brightness_and_mode_targets() {
         assert!(observed.contains(&expected));
     }
 }
+
+#[test]
+fn smart_switch_hotplug_uses_current_graph_and_manual_scene_recall_stops_it() {
+    use openwave_core::smart_switch::SmartSwitch;
+    let mut f = Fixture::new(
+        json!({"name":"Recall","outputs":{"personal":"manual"}}),
+        None,
+    );
+    let personal = MixId::new("personal").unwrap();
+    let policy = SmartSwitch {
+        enabled: true,
+        listening_mix: personal.clone(),
+        priority: vec!["headset".into(), "speakers".into()],
+    };
+    let command = f.submit(AppCommand::SetSmartSwitch {
+        policy: policy.clone(),
+    });
+    assert!(matches!(f.outcome(command), CommandOutcome::Applied { .. }));
+    // No graph has arrived: enabling must preserve the previous route.
+    assert_eq!(f.read("mixes.json")["outputs"]["personal"], "none");
+    let latest_route = |f: &Fixture| {
+        f.outgoing
+            .try_iter()
+            .filter_map(|command| match command {
+                BackendCommand::Routing { revision, .. } => Some(revision),
+                _ => None,
+            })
+            .last()
+            .expect("routing command")
+    };
+    let observe = |f: &Fixture, revision: u64, names: &[&str], known: bool, marker: &str| {
+        f.incoming
+            .send(BackendEvent::Graph(MixerObservation {
+                observation: if known {
+                    Observation::Known(())
+                } else {
+                    Observation::Unknown(OperationError::unavailable("fixture graph unavailable"))
+                },
+                revision,
+                outputs: names
+                    .iter()
+                    .enumerate()
+                    .map(|(index, name)| OutputSnapshot {
+                        identity: NodeIdentity {
+                            server_cookie: 1,
+                            object_serial: index.to_string(),
+                        },
+                        node_id: index as u32 + 10,
+                        node_name: (*name).into(),
+                        name: (*name).into(),
+                        priority: 1,
+                        is_wave: false,
+                        properties: Default::default(),
+                    })
+                    .collect(),
+                ..Default::default()
+            }))
+            .unwrap();
+        // Backend FIFO barrier: the graph event has finished before this status.
+        f.incoming
+            .send(BackendEvent::Status {
+                service: marker.into(),
+                setup_required: false,
+                usb_update: false,
+            })
+            .unwrap();
+        f.wait_snapshot(|snapshot| snapshot.service_status == marker);
+    };
+    let first = latest_route(&f);
+    observe(&f, first, &["speakers"], true, "speakers-only");
+    assert_eq!(f.read("mixes.json")["outputs"]["personal"], "speakers");
+    let second = latest_route(&f);
+    observe(&f, first, &["headset"], true, "stale-headset");
+    assert_eq!(f.read("mixes.json")["outputs"]["personal"], "speakers");
+    observe(&f, second, &[], false, "unknown");
+    assert_eq!(f.read("mixes.json")["outputs"]["personal"], "speakers");
+    observe(
+        &f,
+        second,
+        &["speakers", "headset"],
+        true,
+        "headset-plugged",
+    );
+    assert_eq!(f.read("mixes.json")["outputs"]["personal"], "headset");
+    let third = latest_route(&f);
+    observe(&f, third, &[], true, "all-unplugged");
+    assert_eq!(f.read("mixes.json")["outputs"]["personal"], "none");
+    assert_eq!(
+        f.read("mixes.json")["smart_switch"]["priority"],
+        json!(["headset", "speakers"])
+    );
+    let fourth = latest_route(&f);
+    observe(&f, fourth, &["headset"], true, "replugged");
+    assert_eq!(f.read("mixes.json")["outputs"]["personal"], "headset");
+    let scene = f.apply();
+    let (_, failed) = scene_result(f.outcome(scene));
+    assert!(failed.is_empty());
+    assert_eq!(f.read("mixes.json")["smart_switch"]["enabled"], false);
+    let fifth = latest_route(&f);
+    observe(&f, fifth, &["headset"], true, "manual-retained");
+    assert_eq!(f.read("mixes.json")["outputs"]["personal"], "manual");
+    let command = f.submit(AppCommand::SetSmartSwitch { policy });
+    assert!(matches!(f.outcome(command), CommandOutcome::Applied { .. }));
+    let command = f.submit(AppCommand::SetOutput {
+        mix: personal.clone(),
+        choice: "speakers".into(),
+    });
+    assert!(matches!(f.outcome(command), CommandOutcome::Applied { .. }));
+    assert_eq!(f.read("mixes.json")["smart_switch"]["enabled"], false);
+    let command = f.submit(AppCommand::RemoveMix { mix: personal });
+    assert!(matches!(f.outcome(command), CommandOutcome::Applied { .. }));
+    assert_ne!(
+        f.read("mixes.json")["smart_switch"]["listening_mix"],
+        "personal"
+    );
+}

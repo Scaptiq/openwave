@@ -1008,6 +1008,25 @@ impl Controller {
                         if graph.revision == self.routing_revision {
                             self.follow_capture_mutes();
                         }
+                        if graph.revision == self.routing_revision {
+                            let result = (|| -> Result<()> {
+                                let mut matrix = self.store.matrix.value().clone();
+                                let policy = matrix.smart_switch()?;
+                                if policy.enabled {
+                                    self.require_mix(&policy.listening_mix)?;
+                                    if policy.reconcile_observation(
+                                        &mut matrix,
+                                        Some(&self.view.outputs),
+                                    )? {
+                                        self.commit_matrix(matrix)?;
+                                    }
+                                }
+                                Ok(())
+                            })();
+                            if let Err(error) = result {
+                                self.issue("routing: smart switch", error);
+                            }
+                        }
                         self.auto_add_captures();
                     }
                     self.refresh_calibration_validity();

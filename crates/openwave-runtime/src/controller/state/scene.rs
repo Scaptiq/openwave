@@ -407,7 +407,7 @@ impl Controller {
                                     .iter()
                                     .all(|choice| !choice.starts_with("openwave_"))
                             }) {
-                                matrix.assign_outputs(mix, choice)?;
+                                matrix.assign_manual_outputs(mix, choice)?;
                             } else {
                                 skipped.push(OperationIssue {
                                     target: format!("output {key}"),

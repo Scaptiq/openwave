@@ -88,6 +88,9 @@ pub enum AppCommand {
         mix: MixId,
         choices: Vec<String>,
     },
+    SetSmartSwitch {
+        policy: openwave_core::smart_switch::SmartSwitch,
+    },
     SetMaster {
         mix: MixId,
         level: f64,

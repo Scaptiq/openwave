@@ -248,7 +248,7 @@ impl Controller {
                 self.require_mix(&mix)?;
                 routing::validate_output_choice(&choice)?;
                 let mut matrix = self.store.matrix.value().clone();
-                matrix.assign_outputs(mix, choice.into())?;
+                matrix.assign_manual_outputs(mix, choice.into())?;
                 self.commit_matrix(matrix)?;
             }
             AppCommand::SetOutputs { mix, choices } => {
@@ -259,12 +259,21 @@ impl Controller {
                     routing::validate_output_choice(choice)?;
                 }
                 let mut matrix = self.store.matrix.value().clone();
-                matrix.assign_outputs(
+                matrix.assign_manual_outputs(
                     mix,
                     openwave_core::outputs::OutputSelection::from_choices(
                         selection.choices().to_vec(),
                     ),
                 )?;
+                self.commit_matrix(matrix)?;
+            }
+            AppCommand::SetSmartSwitch { policy } => {
+                self.require_mix(&policy.listening_mix)?;
+                let mut matrix = self.store.matrix.value().clone();
+                matrix.set_smart_switch(&policy)?;
+                if self.graph_revision == Some(self.routing_revision) {
+                    policy.reconcile_observation(&mut matrix, Some(&self.view.outputs))?;
+                }
                 self.commit_matrix(matrix)?;
             }
             AppCommand::SetMaster { mix, level, muted } => {
@@ -752,6 +761,12 @@ impl Controller {
             .retain(|key, _| parse_cell_key(key).is_ok_and(|(_, id)| id != *mix));
         matrix.outputs.shift_remove(mix);
         matrix.volumes.shift_remove(mix);
+        let mut policy = matrix.smart_switch()?;
+        if policy.listening_mix == *mix {
+            policy.enabled = false;
+            policy.listening_mix = mixes.keys().next().expect("remaining mix").clone();
+            matrix.set_smart_switch(&policy)?;
+        }
         let prepared_mixes = self.store.mixes.prepare(mixes)?;
         let prepared_matrix = self.store.matrix.prepare(matrix)?;
         self.store.mixes.publish(prepared_mixes)?;
