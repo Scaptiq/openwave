@@ -143,8 +143,10 @@ section: six stereo measurement points and expander/compressor reduction,
 detector and output. Measurement floor, initial read and failed reads are
 distinct; unsupported firmware hides the section and disconnect clears values.
 The GTK regression includes recovery and a screenshot at sidebar width.
-Its Linux/visual acceptance and hardware timing/accuracy validation remain
-outstanding.
+The full installed Ubuntu run 47392325948 at `b8d5883` passed 19 GTK cases
+and 21 strict PCM reports. The screenshot was inspected: all eight rows fit
+at sidebar width without overlap, with distinct stereo values and readable
+reduction values. Hardware timing/accuracy validation remains outstanding.
 
 The Windows read-only diagnostic accepts `-IncludeMeters` to capture the
 same 21-byte sample for comparison with the Linux decoder. Its native helper
