@@ -114,7 +114,10 @@ MK.2 lighting now has a lossless LED codec, firmware-gated verified writes,
 serialized controller edits and sidebar brightness/color controls. Nix source
 run 47395072242 at `29af07e` passed the controller/transport regressions,
 including independent debounce targets and recovery without audio changes.
-The newer UI at `a8fd98b` still awaits installed GTK and screenshot acceptance.
+The UI at `a8fd98b` passed installed run 47395678428 (20 GTK cases, 21 strict
+PCM reports) and Nix source run 47395678608. Its screenshot shows both sliders
+and all three color buttons without overlap; rendering and stale color-result
+admission are tested. This passing run predates the separate VST3 bypass fix.
 Physical LED color, brightness and persistence validation remains open.
 
 ## Reference and scope
@@ -191,7 +194,7 @@ Soundboard import also needs undo/redo. Earlier macOS releases and Windows
 | MK.2 onboard DSP and Clipguard | Low cut, expander, Voice Tune strength, compressor parameters, four-band EQ and Clipguard controls implemented with firmware/layout guards. | Current Linux/GTK tests pass; controlled hardware readback and acoustic comparisons for each effect, bypass, band type and parameter range. |
 | Auto Gain | Host PCM calibration can propose gain and source DSP with explicit acceptance. | Verify MK.2 raw measurement tap, gain mapping and the resulting hardware DSP proposal against the intended Auto Gain workflow. Current software proposal is not full Wave FX initialization. |
 | VST Insert | **Missing:** no hardware send/return signal path. | Determine documented endpoints/routing, round-trip plugin audio into the hardware capture path, check all consumers, latency, disconnect and failure recovery without feedback. |
-| Hardware meters, status and LEDs | PCM meters exist. MK.2 status diagnostics, serialized polling and sidebar indicators passed Linux/GTK acceptance at 22345d7. Hardware meter diagnostics passed the Nix source transport/probe regressions; the read-only hardware/dynamics display passed installed GTK acceptance at b8d5883. LED codec/transport/controller tests passed; the new lighting UI awaits installed acceptance. Physical LED behavior and dial-mode feedback remain open. | Firmware-scoped decoding and controls, physical mode/color/level checks and loss-of-device behavior. |
+| Hardware meters, status and LEDs | PCM meters exist. MK.2 status diagnostics, serialized polling and sidebar indicators passed Linux/GTK acceptance at 22345d7. Hardware meter diagnostics passed the Nix source transport/probe regressions; the read-only hardware/dynamics display passed installed GTK acceptance at b8d5883. LED codec/transport/controller tests passed; the lighting UI passed installed GTK and screenshot acceptance at a8fd98b. Physical LED behavior and dial-mode feedback remain open. | Firmware-scoped decoding and controls, physical mode/color/level checks and loss-of-device behavior. |
 | Remote / Stream Deck controls | Typed session-bus actions and scenes exist. | A tested Linux Stream Deck integration covering gain, effects, monitor modes and headphone level; D-Bus alone does not establish official plugin compatibility. |
 | Scenes | Source DSP, mixes and serial-bound hardware settings including EQ are saved/recalled; phantom excluded. | Current integration tests plus real multi-device recall, including pending edits and partial device failures. |
 

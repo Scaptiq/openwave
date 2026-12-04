@@ -272,7 +272,11 @@ Color dialogs capture the unit incarnation and refuse late results after a
 selection/reconnection change. Pending LED intents are projected into the UI.
 The GTK regression covers read-only rendering, local slider feedback and stale
 dialog rejection, and captures the lighting group for visual inspection.
-Linux/visual acceptance is pending. No physical LED operation has been performed.
+The installed Ubuntu run 47395678428 at `a8fd98b` passed 20 GTK cases and
+21 strict PCM reports. The screenshot was inspected: both brightness sliders
+and all three color buttons are visible and readable without overlap. The GTK
+case tests delayed color-result admission, not physical color accuracy. Nix
+source run 47395678608 also passed. No physical LED operation has been performed.
 Actual color, brightness,
 mode changes and reconnection behavior still require physical acceptance.
 
