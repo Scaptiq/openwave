@@ -1352,3 +1352,45 @@ fn smart_switch_hotplug_uses_current_graph_and_manual_scene_recall_stops_it() {
         "personal"
     );
 }
+
+#[test]
+fn backup_export_uses_persisted_stores_and_never_overwrites_existing_files() {
+    use openwave_core::backup::ConfigurationBackup;
+    let mut f = Fixture::new(json!({"name":"Recall","outputs":{"personal":"none"}}), None);
+    let destination = f.root.path().join("manual-backup.json");
+    let command = f.submit(AppCommand::ExportBackup {
+        destination: destination.clone(),
+    });
+    assert!(matches!(f.outcome(command), CommandOutcome::Applied { .. }));
+    let bytes = std::fs::read(&destination).unwrap();
+    let backup = ConfigurationBackup::decode(&bytes).unwrap();
+    for name in openwave_core::backup::CONFIG_FILES {
+        let expected = match std::fs::read(f.root.path().join(name)) {
+            Ok(bytes) => Some(serde_json::from_slice::<Value>(&bytes).unwrap()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("configuration read: {error}"),
+        };
+        assert_eq!(backup.files[name], expected);
+    }
+    let again = f.submit(AppCommand::ExportBackup {
+        destination: destination.clone(),
+    });
+    assert!(matches!(f.outcome(again), CommandOutcome::Rejected(_)));
+    assert_eq!(std::fs::read(&destination).unwrap(), bytes);
+    let config_destination = f.root.path().join("ui-state.json");
+    let command = f.submit(AppCommand::ExportBackup {
+        destination: config_destination,
+    });
+    assert!(matches!(f.outcome(command), CommandOutcome::Rejected(_)));
+
+    let mut corrupt = Fixture::new(json!({"name":"Recall"}), Some(("sources.json", "{broken")));
+    let destination = corrupt.root.path().join("must-not-exist.json");
+    let command = corrupt.submit(AppCommand::ExportBackup {
+        destination: destination.clone(),
+    });
+    assert!(matches!(
+        corrupt.outcome(command),
+        CommandOutcome::Rejected(_)
+    ));
+    assert!(!destination.exists());
+}

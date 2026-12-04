@@ -27,6 +27,9 @@ pub enum EditTiming {
 }
 #[derive(Debug, Clone)]
 pub enum AppCommand {
+    ExportBackup {
+        destination: PathBuf,
+    },
     AddSource {
         source: Source,
     },

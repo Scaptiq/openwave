@@ -25,6 +25,21 @@ impl Controller {
     }
     fn execute(&mut self, id: CommandId, command: AppCommand) -> Result<()> {
         match command {
+            AppCommand::ExportBackup { destination } => {
+                if !self.pending.is_empty() {
+                    return Err(OperationError::unavailable(
+                        "Finish pending control edits before exporting a backup",
+                    ));
+                }
+                let root = self.store.matrix.path().parent().ok_or_else(|| {
+                    OperationError::invalid("Configuration directory is unavailable")
+                })?;
+                let created = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| OperationError::invalid("System clock is before the Unix epoch"))?
+                    .as_secs();
+                crate::backup::export_configuration(root, &destination, created)?;
+            }
             AppCommand::AddSource { source } => {
                 self.store.sources.require_writable()?;
                 if self.store.sources.value().contains_key(&source.id) {

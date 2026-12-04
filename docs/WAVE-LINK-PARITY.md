@@ -7,6 +7,14 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Manual backup export is now a controller command. It rejects pending debounced
+control edits, captures the persisted stores, then publishes a new archive via
+a flushed/synced temporary file without replacing an existing destination.
+Configuration store paths are forbidden as backup destinations, including
+currently absent stores. Controller tests cover all five files, existing-file
+preservation, reserved paths and corrupt input; Linux execution is pending.
+The export UI, preview, restore and automatic/pre-upgrade backup remain open.
+
 Installed run 47414810350 at `236436e` passed the connected-capture confirmation
 and manual-picker GTK case before failing the already-known pointer-drag case.
 Thus that dialog/picker behavior has installed GTK evidence, while the overall

@@ -4,7 +4,46 @@ use openwave_core::{
     model::{OperationError, Result},
 };
 use rustix::fs::{Mode, OFlags, open, openat};
-use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{Read, Write},
+    path::Path,
+};
+
+/// Publish a new archive atomically; existing files are never overwritten.
+pub fn export_configuration(
+    root: &Path,
+    destination: &Path,
+    created_unix_seconds: u64,
+) -> Result<()> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| OperationError::invalid("Backup needs a destination directory"))?;
+    let parent = std::fs::canonicalize(parent)?;
+    if parent == std::fs::canonicalize(root)?
+        && destination
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| CONFIG_FILES.contains(&name))
+    {
+        return Err(OperationError::invalid(
+            "A backup cannot replace an application configuration file",
+        ));
+    }
+    let bytes = capture_configuration(root, created_unix_seconds)?.encode()?;
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".openwave-backup-")
+        .tempfile_in(&parent)?;
+    temporary.write_all(&bytes)?;
+    temporary.flush()?;
+    temporary.as_file().sync_all()?;
+    temporary
+        .persist_noclobber(destination)
+        .map_err(|error| OperationError::from(error.error))?;
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
 
 fn io_error(error: rustix::io::Errno) -> OperationError {
     std::io::Error::from(error).into()
