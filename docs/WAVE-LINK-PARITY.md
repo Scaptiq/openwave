@@ -16,8 +16,9 @@ readable without overlap; connection text and sample rate stay on one line.
 Physical readback and acoustic validation remain outstanding.
 
 Read-only hardware meter diagnostics were added at `e3c9e6a`. The core codec
-has local regression coverage; Linux probe/transport acceptance is pending in
-runs 47390092675 and 47390092273. This does not yet provide UI dynamics meters
+and production transport/probe regressions passed in Nix source run
+[47390092273](https://github.com/Scaptiq/openwave/actions/runs/47390092273).
+The full Ubuntu installed run 47390092675 remains in progress. This does not yet provide UI dynamics meters
 or physical calibration evidence.
 
 [Run 47377222283](https://github.com/Scaptiq/openwave/actions/runs/47377222283)
@@ -161,7 +162,7 @@ Soundboard import also needs undo/redo. Earlier macOS releases and Windows
 | MK.2 onboard DSP and Clipguard | Low cut, expander, Voice Tune strength, compressor parameters, four-band EQ and Clipguard controls implemented with firmware/layout guards. | Current Linux/GTK tests pass; controlled hardware readback and acoustic comparisons for each effect, bypass, band type and parameter range. |
 | Auto Gain | Host PCM calibration can propose gain and source DSP with explicit acceptance. | Verify MK.2 raw measurement tap, gain mapping and the resulting hardware DSP proposal against the intended Auto Gain workflow. Current software proposal is not full Wave FX initialization. |
 | VST Insert | **Missing:** no hardware send/return signal path. | Determine documented endpoints/routing, round-trip plugin audio into the hardware capture path, check all consumers, latency, disconnect and failure recovery without feedback. |
-| Hardware meters, status and LEDs | PCM meters exist. MK.2 status diagnostics, serialized polling and sidebar indicators passed Linux/GTK acceptance at 22345d7. Hardware meter diagnostics are implemented with Linux acceptance pending; UI dynamics meters, dial-mode feedback and LED customization remain missing. | Firmware-scoped decoding and controls, physical mode/color/level checks and loss-of-device behavior. |
+| Hardware meters, status and LEDs | PCM meters exist. MK.2 status diagnostics, serialized polling and sidebar indicators passed Linux/GTK acceptance at 22345d7. Hardware meter diagnostics passed the Nix source transport/probe regressions; UI dynamics meters, dial-mode feedback and LED customization remain missing. | Firmware-scoped decoding and controls, physical mode/color/level checks and loss-of-device behavior. |
 | Remote / Stream Deck controls | Typed session-bus actions and scenes exist. | A tested Linux Stream Deck integration covering gain, effects, monitor modes and headphone level; D-Bus alone does not establish official plugin compatibility. |
 | Scenes | Source DSP, mixes and serial-bound hardware settings including EQ are saved/recalled; phantom excluded. | Current integration tests plus real multi-device recall, including pending edits and partial device failures. |
 

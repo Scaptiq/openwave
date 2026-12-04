@@ -124,8 +124,10 @@ byte range. Unknown bytes 6, 7 and 14 are ignored.
 Core tests cover independent channels, all byte values, floor/reduction
 semantics, reserved-byte independence and invalid lengths. Linux probe and
 production-boundary regressions cover model/firmware gating, transfer lengths,
-privacy and absence of writes; their acceptance is pending. Actual device
-readback, acoustic correlation and UI dynamics meters remain outstanding.
+privacy and absence of writes. These passed in Nix source run
+[47390092273](https://github.com/Scaptiq/openwave/actions/runs/47390092273)
+at `e3c9e6a`. Actual device readback, acoustic correlation and UI dynamics
+meters remain outstanding.
 
 The Windows read-only diagnostic accepts `-IncludeMeters` to capture the
 same 21-byte sample for comparison with the Linux decoder. Its native helper
