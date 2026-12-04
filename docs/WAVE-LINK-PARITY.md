@@ -7,6 +7,22 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+The mixer now preserves output branches by physical identity within the same
+mix when selection indices change. Previously reducing `[primary, secondary]`
+to `[secondary]` retired both indexed branches and recreated the retained
+secondary route, a concrete interruption path during Smart Switch activation.
+Index permutations now move route ownership without restarting the child; a
+new branch gets a distinct node name if a retained branch still owns its old
+index-based name. Cross-mix handovers still retire the old assignment first.
+A routing regression covers selecting the second output, adding the first back
+and reordering while preserving the original secondary node identity. Linux
+and installed PCM acceptance of this correction are pending; six local core
+Smart Switch tests pass. It is not yet proven to eliminate the recorded gap.
+
+Nix run 47419176999 at `8327445` exposed a compile error in the new preview GTK
+test: AlertDialog's heading getter returns an optional string. The assertion
+now compares `as_deref()` with `Some(...)`; preview visual acceptance is pending.
+
 Run 47417534949 at `d950c97` passed all 27 installed GTK cases, including real
 pointer drag, Smart Switch controls and backup export feedback. Continuous
 pointer movement resolved the drag fixture's `NoTarget` failure in this run;

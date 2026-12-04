@@ -1732,7 +1732,7 @@ mod tests {
             .unwrap()
             .downcast::<adw::AlertDialog>()
             .unwrap();
-        assert_eq!(dialog.heading(), "Backup preview");
+        assert_eq!(dialog.heading().as_deref(), Some("Backup preview"));
         assert!(dialog.body().contains("Sources: 0 → 1"));
         assert!(
             dialog

@@ -2265,6 +2265,71 @@ fn output_handover_retires_old_mix_before_opening_new_assignment() {
 }
 
 #[test]
+fn fanout_reordering_and_selecting_second_output_preserve_live_connections() {
+    use openwave_core::outputs::OutputSelection;
+    let mut f = Fixture::new();
+    f.world.lock().unwrap().sink("speakers", None, None);
+    f.desired
+        .matrix
+        .assign_outputs(
+            mid("personal"),
+            OutputSelection::Multiple(vec!["headphones".into(), "speakers".into()]),
+        )
+        .unwrap();
+    f.apply();
+    f.until(|w| {
+        w.route("openwave_personal_mix", "headphones", None)
+            && w.route("openwave_personal_mix", "speakers", None)
+    });
+    let speakers = f
+        .world
+        .lock()
+        .unwrap()
+        .identity("openwave_loop_output_personal_1");
+    f.desired
+        .matrix
+        .assign_outputs(mid("personal"), "speakers".into())
+        .unwrap();
+    f.apply();
+    f.observation(|o| o.revision == f.revision);
+    f.cycles(3);
+    {
+        let w = f.world.lock().unwrap();
+        assert_eq!(w.identity("openwave_loop_output_personal_1"), speakers);
+        assert!(w.route("openwave_personal_mix", "speakers", None));
+        assert!(!w.route("openwave_personal_mix", "headphones", None));
+    }
+    // The added branch wants index 1, whose old node name is still in use by
+    // the retained speakers route. Both branches must work without replacing it.
+    f.desired
+        .matrix
+        .assign_outputs(
+            mid("personal"),
+            OutputSelection::Multiple(vec!["speakers".into(), "headphones".into()]),
+        )
+        .unwrap();
+    f.apply();
+    f.until(|w| {
+        w.route("openwave_personal_mix", "headphones", None)
+            && w.route("openwave_personal_mix", "speakers", None)
+    });
+    f.desired
+        .matrix
+        .assign_outputs(
+            mid("personal"),
+            OutputSelection::Multiple(vec!["headphones".into(), "speakers".into()]),
+        )
+        .unwrap();
+    f.apply();
+    f.observation(|o| o.revision == f.revision);
+    f.cycles(3);
+    let w = f.world.lock().unwrap();
+    assert_eq!(w.identity("openwave_loop_output_personal_1"), speakers);
+    assert!(w.route("openwave_personal_mix", "headphones", None));
+    assert!(w.route("openwave_personal_mix", "speakers", None));
+}
+
+#[test]
 fn foreign_route_node_never_receives_level_or_links() {
     let mut f = Fixture::new();
     f.world

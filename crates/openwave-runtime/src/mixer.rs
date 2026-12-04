@@ -1812,6 +1812,16 @@ impl Reconciler {
             self.drop_route(&key)?;
         }
         if !self.routes.contains_key(&key) {
+            // A retained output can have moved to another selection index while
+            // keeping its live node name. Allocate a distinct name for a new
+            // branch; never rename or tear down that retained route.
+            let name = if matches!(&key, RouteKey::Output(_, _))
+                && self.routes.values().any(|route| route.name == name)
+            {
+                format!("{name}_{}", uuid::Uuid::new_v4().simple())
+            } else {
+                name
+            };
             if graph.names.contains_key(&name) || graph.names.contains_key(&format!("{name}_cap")) {
                 return Err(identity_error(format!(
                     "Existing unowned route {name}; waiting for its exact owner to release it"
@@ -2297,23 +2307,48 @@ impl Reconciler {
         .into_iter()
         .map(|(key, output)| (key, output.clone()))
         .collect::<HashMap<_, _>>();
+        // Selection indices are presentation order, not connection identity.
+        // Preserve a live branch when its physical output remains on this mix.
+        let output_keys: Vec<_> = self
+            .routes
+            .keys()
+            .filter(|key| matches!(key, RouteKey::Output(_, _)))
+            .cloned()
+            .collect();
+        let mut moves = Vec::new();
+        let mut retired = Vec::new();
+        for key in output_keys {
+            let RouteKey::Output(mix, _) = &key else {
+                unreachable!()
+            };
+            let route = &self.routes[&key];
+            let destination = planned_outputs
+                .iter()
+                .find_map(|((planned_mix, index), output)| {
+                    (planned_mix == mix
+                        && ready.contains(mix)
+                        && route.spec.target.as_ref() == Some(&output.identity))
+                    .then(|| RouteKey::Output(mix.clone(), *index))
+                });
+            match destination {
+                Some(destination) if destination != key => moves.push((key, destination)),
+                Some(_) => {}
+                None => retired.push(key),
+            }
+        }
         // Retire old assignments before opening new ones: an output handover must
         // never briefly sum two independent mixes into the same physical device.
-        let retired: Vec<_> = self
-            .routes
-            .iter()
-            .filter_map(|(key, route)| {
-                let RouteKey::Output(mix, index) = key else {
-                    return None;
-                };
-                let target = planned_outputs
-                    .get(&(mix.clone(), *index))
-                    .map(|output| &output.identity);
-                (route.spec.target.as_ref() != target || !ready.contains(mix)).then(|| key.clone())
-            })
-            .collect();
         for key in retired {
             self.drop_route(&key)?;
+        }
+        // Remove all old keys before inserting, so a permutation cannot replace
+        // another still-live branch in the map.
+        let moved: Vec<_> = moves
+            .into_iter()
+            .map(|(old, new)| (new, self.routes.remove(&old).expect("planned route")))
+            .collect();
+        for (key, route) in moved {
+            self.routes.insert(key, route);
         }
         for (id, mix) in &desired.mixes {
             if !ready.contains(id) {
