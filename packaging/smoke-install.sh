@@ -493,7 +493,16 @@ assert_state '.sources[] | select(.id == "music") | .fx.eq_mid == -6.0'
 /smoke-control identity openwave_loop_5_music_personal > /work/evidence/send-before-bypass.json
 /smoke-control action apply-scene "'app-dry'"
 assert_state '.sources[] | select(.id == "music") | .fx.eq_mid == 0.0'
-/smoke-control record openwave_capture_personal /work/evidence/app-eq-bypass.f32 0.002
+# Retain upstream PCM for the same bypass interval. A published-output dropout
+# alone cannot distinguish source starvation, mix processing and capture loss.
+# As in the baseline probes, await every recorder even if one check fails.
+start bypass_intake_pid bypass-intake.log /smoke-control record openwave_src_music /work/evidence/app-eq-bypass-intake.f32 0.25
+start bypass_mix_pid bypass-mix.log /smoke-control record openwave_personal_mix /work/evidence/app-eq-bypass-mix.f32 0.002
+bypass_status=0
+/smoke-control record openwave_capture_personal /work/evidence/app-eq-bypass.f32 0.002 || bypass_status=$?
+finish bypass_intake_pid || bypass_status=1
+finish bypass_mix_pid || bypass_status=1
+((bypass_status == 0)) || exit "$bypass_status"
 /smoke-control identity openwave_loop_5_music_personal > /work/evidence/send-after-bypass.json
 cmp /work/evidence/send-before-bypass.json /work/evidence/send-after-bypass.json
 if [[ -f /plugin-gain.so ]]; then

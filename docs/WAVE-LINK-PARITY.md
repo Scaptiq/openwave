@@ -7,6 +7,20 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Run 47402052075 at `596c78f` failed the trim-routing regression: its baseline
+counted 5 level operations while the later assertion saw 9. The retune fixture
+previously returned as soon as route state matched, before the initializing
+reconciliation completed. It now waits for the current revision's final
+observation before recording mutation counters; trim assertions are unchanged.
+The resulting poisoned-mutex destructor panic was secondary to that assertion.
+Acceptance of this synchronization correction is pending.
+
+The EQ-bypass smoke stage now retains simultaneous source-intake and mix PCM
+alongside published-output PCM, just as the baseline stage already does. Every
+probe retains the same strict signal checks and is joined even if another probe
+fails. These extra probes provide localization evidence and add load; they do
+not themselves fix or explain the previously observed audio interruption.
+
 Run 47401779729 at `84c5cae` failed the original-user installation-lease retry
 at privilege/tests.rs:75 with Busy immediately after dropping the previous
 lease. A concurrently forked process can retain the same open-file description

@@ -2568,6 +2568,10 @@ fn retune_fixture() -> Fixture {
             Some((0.3, false)),
         )
     });
+    // The route predicate can become true midway through initialization.
+    // Baseline mutation counters only after this revision's full pass emits
+    // its observation, so late initial mute writes cannot look like trim work.
+    f.observation(|observation| observation.revision == f.revision);
     f
 }
 
