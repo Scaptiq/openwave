@@ -35,7 +35,19 @@ the other bits or change the monitor mix.
 This diagnostic does not establish a raw Auto Gain session: selecting a
 PipeWire hardware node alone does not bypass the onboard DSP. Temporary tap
 selection still needs serialized ownership, verified restoration on success
-and cancellation, and physical audio validation. No tap setter is exposed.
+and cancellation, and physical audio validation. No user-facing tap setter is exposed.
+
+The runtime now has a `VendorDevice::with_raw_capture` transaction primitive,
+not yet wired to calibration. It refuses unknown selector 3 and unmeasured
+models/firmware, verifies the temporary raw selection before calling the capture
+function, and restores after success, error/cancellation or panic. Restoration
+reads the block again and changes only the tap bits, retaining monitor movement
+and unrelated flags. Failed initial writes also enter restoration because an
+acknowledgement failure does not prove that the device stayed unchanged. A
+conflicting external tap change is reported rather than overwritten. Failed
+restoration suppresses successful capture results; it cannot guarantee recovery
+from an unplugged device. The owner must keep the callback bounded and cancellable.
+No physical tap writes have been performed as part of this implementation.
 
 All multibyte fields below are little-endian.
 

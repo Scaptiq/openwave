@@ -300,6 +300,101 @@ impl VendorDevice {
         }
         Ok(count)
     }
+    fn read_capture_block(&mut self) -> Result<[u8; openwave_core::capture_tap::LENGTH]> {
+        use openwave_core::{capture_tap, hardware_status};
+        if self.unit.profile != ProfileId::WaveXlrMk2
+            || !hardware_status::supported(self.unit.profile, &self.read_info()?.firmware)
+        {
+            return Err(OperationError::new(
+                ErrorCode::Unsupported,
+                "Raw capture requires MK.2 firmware 1.0.15 or newer in the 1.x family",
+            ));
+        }
+        let mut bytes = [0; capture_tap::LENGTH];
+        let count = self.read_raw(capture_tap::BLOCK, &mut bytes)?;
+        if count != bytes.len() {
+            return Err(short_transfer(count, bytes.len()));
+        }
+        Ok(bytes)
+    }
+
+    fn write_capture_block(
+        &mut self,
+        bytes: &[u8; openwave_core::capture_tap::LENGTH],
+    ) -> Result<()> {
+        let count = self
+            .transport
+            .write(openwave_core::capture_tap::BLOCK, bytes)?;
+        if count != bytes.len() {
+            return Err(short_transfer(count, bytes.len()));
+        }
+        if self.read_capture_block()? != *bytes {
+            return Err(OperationError::unavailable(
+                "MK.2 capture tap readback mismatch",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Run under the serialized device owner, including the capture callback.
+    /// The callback must honor cancellation; no other USB owner may run meanwhile.
+    /// This primitive is not yet connected to the calibration worker.
+    pub fn with_raw_capture<T>(&mut self, capture: impl FnOnce() -> Result<T>) -> Result<T> {
+        use openwave_core::capture_tap::{self, CaptureTap};
+        let before = self.read_capture_block()?;
+        match capture_tap::decode(&before)? {
+            CaptureTap::Unknown => {
+                return Err(OperationError::new(
+                    ErrorCode::Unsupported,
+                    "Unknown MK.2 capture tap; raw capture refused",
+                ));
+            }
+            CaptureTap::BeforeDsp => return capture(),
+            CaptureTap::AfterDsp { .. } => {}
+        }
+        let original = before[4] & 3;
+        let mut raw = before;
+        raw[4] &= !3;
+        // Even a failed acknowledgement may have changed the device. Restore
+        // from a fresh read on every exit after attempting the first write.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.write_capture_block(&raw)?;
+            capture()
+        }));
+        let restoration = (|| {
+            let mut current = self.read_capture_block()?;
+            match current[4] & 3 {
+                tap if tap == original => return Ok(()),
+                0 => {}
+                _ => {
+                    return Err(OperationError::unavailable(
+                        "MK.2 capture tap changed externally; restoration refused",
+                    ));
+                }
+            }
+            current[4] = (current[4] & !3) | original;
+            self.write_capture_block(&current)
+        })();
+        match result {
+            Ok(result) => match restoration {
+                Ok(()) => result,
+                Err(error) => Err(OperationError::unavailable(format!(
+                    "MK.2 capture tap restoration failed: {error}; capture: {}",
+                    result
+                        .as_ref()
+                        .map(|_| "completed".to_owned())
+                        .unwrap_or_else(|e| e.to_string())
+                ))),
+            },
+            Err(panic) => {
+                if let Err(error) = restoration {
+                    eprintln!("MK.2 capture tap restoration failed during panic: {error}");
+                }
+                std::panic::resume_unwind(panic)
+            }
+        }
+    }
+
     /// Exact-length LED observation, restricted to the measured model/firmware.
     pub fn read_led(&mut self) -> Result<openwave_core::hardware_led::LedBlock> {
         use openwave_core::{hardware_led, hardware_status};

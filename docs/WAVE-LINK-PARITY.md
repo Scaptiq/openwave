@@ -12,7 +12,9 @@ for the USB capture point before/after hardware DSP. Its core decoder passed
 locally for every selector-byte value and rejects incomplete or oversized
 blocks. The probe regression covers all four selections, unsupported firmware
 and models, incomplete reads, no serial output and no writes. Linux run
-47399218553 and Nix source run 47399218821 are pending. This does not implement
+47399218553 and Nix source run 47399218821 found a fall-through into the
+status read after capture-tap output. An explicit flush/return fixes this;
+replacement acceptance is pending. This does not implement
 Auto Gain tap switching: the calibration worker still needs integration with
 the serialized device owner and restoration on completion/cancellation before
 raw MK.2 measurements can be claimed. Physical capture validation is outstanding.
@@ -27,9 +29,12 @@ preserves live mix-send processes while a terminated plugin disappears from
 the graph snapshot, matching the existing built-in-DSP bypass behavior.
 A two-mix regression checks unchanged send identities and gains. It passed
 in Nix source run 47397085954 at `a6a11d0`, together with the existing built-in
-bypass and fail-closed plugin-chain regressions. The full installed PCM run
-47397085923 remains in progress; no timing or signal tolerance was relaxed.
-The Nix result alone does not establish that the measured interruption is gone.
+bypass and fail-closed plugin-chain regressions. The full installed run
+47397085923 passed at `a6a11d0`: 20 GTK cases and 21 PCM reports, each checking
+96,000 frames with 480-frame RMS windows. The bypass report reaches the dry
+0.002 peak on both channels within the existing deadline. No timing or signal
+tolerance was relaxed. This proves this run passed, not that every transition
+is seamless on every physical audio system.
 
 MK.2 status polling and sidebar rendering passed the full installed workflow
 [47388548376](https://github.com/Scaptiq/openwave/actions/runs/47388548376)

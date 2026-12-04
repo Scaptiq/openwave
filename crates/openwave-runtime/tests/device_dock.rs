@@ -12,6 +12,121 @@ mod device {
     }
 
     #[test]
+    fn raw_capture_restores_tap_and_preserves_changes_made_during_capture() {
+        for tap in 0..=2 {
+            for cancelled in [false, true] {
+                let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+                backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+                fixture_lock(&memory).blocks.get_mut(&1).unwrap()[4] = 0xa0 | tap;
+                let result = backend.vendor.with_raw_capture(|| {
+                    let mut m = fixture_lock(&memory);
+                    let block = m.blocks.get_mut(&1).unwrap();
+                    assert_eq!(block[4] & 3, 0);
+                    // Hardware monitor movement and unrelated flags must survive.
+                    block[0] = 123;
+                    block[4] |= 0x40;
+                    if cancelled {
+                        Err(OperationError::new(ErrorCode::Cancelled, "cancelled"))
+                    } else {
+                        Ok(42)
+                    }
+                });
+                assert_eq!(result.is_err(), cancelled);
+                let m = fixture_lock(&memory);
+                assert_eq!(m.blocks[&1], [123, 11, 22, 33, 0xe0 | tap, 55]);
+                assert_eq!(m.writes, if tap == 0 { vec![] } else { vec![1, 1] });
+            }
+        }
+    }
+
+    #[test]
+    fn raw_capture_refuses_unknown_layouts_and_unverified_switches() {
+        for profile in [
+            ProfileId::WaveXlrMk2,
+            ProfileId::XlrDockMk2,
+            ProfileId::Wave3,
+        ] {
+            for firmware in ["Unavailable", "1.0.14", "2.0.0", "1.0.15"] {
+                let (mut backend, memory) = fixture_for(profile);
+                backend.vendor.usb_info.as_mut().unwrap().firmware = firmware.into();
+                fixture_lock(&memory).blocks.get_mut(&1).unwrap()[4] = 3;
+                assert!(
+                    backend
+                        .vendor
+                        .with_raw_capture(|| -> Result<()> {
+                            panic!("unsupported tap must not record")
+                        })
+                        .is_err()
+                );
+                let m = fixture_lock(&memory);
+                assert!(m.writes.is_empty());
+                if profile != ProfileId::WaveXlrMk2 || firmware != "1.0.15" {
+                    assert!(m.reads.is_empty());
+                }
+            }
+        }
+        for failure in 0..4 {
+            let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+            backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+            {
+                let mut m = fixture_lock(&memory);
+                m.blocks.get_mut(&1).unwrap()[4] = 0xa2;
+                m.short = (failure == 0).then_some(1);
+                m.fail_write = (failure == 1).then_some(1);
+                m.ignore_write = failure == 2;
+                m.short_write = failure == 3;
+            }
+            assert!(
+                backend
+                    .vendor
+                    .with_raw_capture(|| -> Result<()> { panic!("unverified tap must not record") })
+                    .is_err()
+            );
+            let m = fixture_lock(&memory);
+            assert_eq!(m.blocks[&1][4], 0xa2);
+            assert_eq!(m.writes.len(), [0, 1, 1, 2][failure]);
+        }
+    }
+
+    #[test]
+    fn raw_capture_restores_on_panic_and_reports_restoration_failure() {
+        let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+        backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+        fixture_lock(&memory).blocks.get_mut(&1).unwrap()[4] = 0xa1;
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            backend
+                .vendor
+                .with_raw_capture(|| -> Result<()> { panic!("capture panic") })
+        }));
+        assert!(panic.is_err());
+        assert_eq!(fixture_lock(&memory).blocks[&1][4], 0xa1);
+
+        for failure in 0..3 {
+            let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+            backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+            fixture_lock(&memory).blocks.get_mut(&1).unwrap()[4] = 0xa1;
+            let result = backend.vendor.with_raw_capture(|| {
+                let mut m = fixture_lock(&memory);
+                match failure {
+                    0 => m.short = Some(1),
+                    1 => m.fail_write = Some(1),
+                    _ => m.blocks.get_mut(&1).unwrap()[4] = 0xa3,
+                }
+                Ok(42)
+            });
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("restoration failed")
+            );
+            let m = fixture_lock(&memory);
+            assert_eq!(m.blocks[&1][4], if failure == 2 { 0xa3 } else { 0xa0 });
+            assert_eq!(m.writes.len(), if failure == 1 { 2 } else { 1 });
+        }
+    }
+
+    #[test]
     fn status_block_passes_the_real_vendor_boundary_only_for_supported_mk2() {
         for profile in [ProfileId::WaveXlrMk2, ProfileId::XlrDockMk2] {
             for firmware in ["Unavailable", "1.0.14", "2.0.0", "1.0.15"] {
