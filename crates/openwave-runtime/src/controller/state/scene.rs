@@ -75,6 +75,7 @@ impl Controller {
                             None
                         },
                         hardware_clipguard: state.hardware_clipguard,
+                        hardware_gain_lock: state.hardware_gain_lock,
                         hardware_dynamics: state.hardware_dynamics.clone(),
                         hardware_eq: state.hardware_eq,
                         compressor: if profile.has_wave_fx() {
@@ -318,6 +319,10 @@ impl Controller {
                 ),
                 (entry.patch.compressor.is_some(), SettingField::Compressor),
                 (entry.patch.monitor_mix.is_some(), SettingField::Monitor),
+                (
+                    entry.patch.hardware_gain_lock.is_some(),
+                    SettingField::HardwareGainLock,
+                ),
             ] {
                 if present {
                     superseded.insert(PendingKey::Device(entry.unit, field));
@@ -597,6 +602,19 @@ impl Controller {
                     skip("monitor mix", "Unsupported or outside profile range");
                 } else {
                     settings.push(DeviceSetting::MonitorMix(monitor));
+                }
+            }
+            if let Some(enabled) = patch.hardware_gain_lock {
+                if self
+                    .units
+                    .get(&unit)
+                    .and_then(|unit| unit.state.known())
+                    .and_then(|state| state.hardware_gain_lock)
+                    .is_some()
+                {
+                    settings.push(DeviceSetting::HardwareGainLock(enabled));
+                } else {
+                    skip("hardware gain lock", "Unsupported or unknown firmware");
                 }
             }
             if let Err(error) = self.queue_device(Some(command), unit, settings) {

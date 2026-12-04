@@ -926,6 +926,67 @@ fn recall_supersedes_only_its_pending_cell_and_device_fields() {
 }
 
 #[test]
+fn device_gain_lock_scene_saves_recalls_and_supersedes_pending_edits() {
+    let mut f = Fixture::new(
+        json!({"name":"Recall","hardware":{"wave_xlr_mk2:A":{"hardware_gain_lock":true}}}),
+        None,
+    );
+    let mut a = unit(ProfileId::WaveXlrMk2, 1, "A", false);
+    if let Observation::Known(state) = &mut a.state {
+        state.hardware_gain_lock = Some(true);
+    }
+    f.connect(&[a.clone()], false);
+    let saved = f.submit(AppCommand::SaveScene {
+        name: "Locked".into(),
+    });
+    assert!(matches!(f.outcome(saved), CommandOutcome::Applied { .. }));
+    assert_eq!(
+        f.read("scenes.json")["scenes"]["locked"]["hardware"]["wave_xlr_mk2:A"]["hardware_gain_lock"],
+        json!(true)
+    );
+    let pending = f.submit(AppCommand::SetDeviceSetting {
+        unit: a.id,
+        setting: DeviceSetting::HardwareGainLock(false),
+        timing: EditTiming::Debounced,
+    });
+    let recalled = f.apply();
+    assert!(matches!(f.outcome(pending), CommandOutcome::Cancelled));
+    let job = f.job();
+    assert_eq!(job.1, a.id);
+    assert_eq!(job.2, vec![DeviceSetting::HardwareGainLock(true)]);
+    f.finish_job(&job, false);
+    let (skipped, failed) = scene_result(f.outcome(recalled));
+    assert!(skipped.is_empty() && failed.is_empty());
+}
+
+#[test]
+fn device_gain_lock_scene_skips_unknown_support_and_legacy_scene_leaves_lock_alone() {
+    for (patch, known, expect_skip) in [
+        (json!({"hardware_gain_lock":true}), false, true),
+        (json!({}), true, false),
+    ] {
+        let mut f = Fixture::new(
+            json!({"name":"Recall","hardware":{"wave_xlr_mk2:A":patch}}),
+            None,
+        );
+        let mut a = unit(ProfileId::WaveXlrMk2, 1, "A", false);
+        if let Observation::Known(state) = &mut a.state {
+            state.hardware_gain_lock = known.then_some(true);
+        }
+        f.connect(&[a], false);
+        let recalled = f.apply();
+        let (skipped, failed) = scene_result(f.outcome(recalled));
+        assert!(failed.is_empty());
+        assert_eq!(skipped.len(), usize::from(expect_skip));
+        assert!(
+            !f.outgoing
+                .try_iter()
+                .any(|command| matches!(command, BackendCommand::Device { .. }))
+        );
+    }
+}
+
+#[test]
 fn eq_scene_recalls_four_bands_and_enable_and_cancels_pending_eq_edits() {
     use openwave_core::hardware_eq::{Band, Equalizer, Filter};
     let band = Band {

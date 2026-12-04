@@ -21,6 +21,22 @@ fn hardware(value: Value) -> IndexMap<String, HardwarePatch> {
 }
 
 #[test]
+fn device_gain_lock_patch_preserves_absence_and_requires_boolean() {
+    let absent = HardwarePatch::from_value(json!({})).unwrap();
+    assert_eq!(absent.hardware_gain_lock, None);
+    assert_eq!(serde_json::to_value(absent).unwrap(), json!({}));
+    for enabled in [false, true] {
+        let value = json!({"hardware_gain_lock":enabled});
+        let patch = HardwarePatch::from_value(value.clone()).unwrap();
+        assert_eq!(patch.hardware_gain_lock, Some(enabled));
+        assert_eq!(serde_json::to_value(patch).unwrap(), value);
+    }
+    for invalid in [json!(null), json!(1), json!("true")] {
+        assert!(HardwarePatch::from_value(json!({"hardware_gain_lock":invalid})).is_err());
+    }
+}
+
+#[test]
 fn source_effect_patches_distinguish_preserve_clear_and_replace() {
     let absent = SourcePatch::from_value(json!({})).unwrap();
     assert_eq!(absent.fx, None);

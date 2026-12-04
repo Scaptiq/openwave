@@ -154,7 +154,7 @@ the processed source to the existing shared input path so all mix sends receive
 the same chain result. Missing or crashed active plugins must produce a visible
 error and silence, consistent with the existing effect failure policy.
 
-## Local read-only hardware check
+## Live plugin transport validation
 
 Linux live-plugin acceptance remains failing intermittently. Run 47359147626
 recorded 240128 stereo frames of exact silence; run 47359766329 first received
@@ -166,10 +166,15 @@ missing-buffer counts, first nonzero cycles and input/output peaks in the worker
 shutdown log; it is enabled in the isolated smoke session only. These diagnostics
 do not relax PCM assertions and do not yet establish the cause or a fix.
 
+## Local read-only hardware check
+
 The MK.2 device gain-lock bit now has firmware-guarded decoding, patching and a
 separate sidebar switch. Local protocol tests cover all flag combinations and
 preservation of the rest of the block. Linux transport/GTK tests are registered;
-the actual device lock behavior and scene integration remain unverified/open.
+the actual device lock behavior remains unverified. Scenes now save the observed
+lock, recall it only when the connected unit reports support, and supersede any
+pending lock edit. Legacy scenes leave the lock alone. Core schema tests pass
+locally; the new controller recall tests still require a completed Linux run.
 Another read-only attempt on 2026-12-04 returned Win32 error 5 before any USB
 transfer, so it supplied no new hardware-state evidence.
 

@@ -104,6 +104,8 @@ pub struct HardwarePatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hardware_clipguard: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub hardware_gain_lock: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub hardware_dynamics: Option<crate::hardware_dsp::Dynamics>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hardware_eq: Option<crate::hardware_eq::Equalizer>,
@@ -257,6 +259,7 @@ impl HardwarePatch {
             voice_tune: boolean(&mut map, "voice_tune")?,
             voice_tune_strength: integer(&mut map, "voice_tune_strength")?,
             hardware_clipguard: boolean(&mut map, "hardware_clipguard")?,
+            hardware_gain_lock: boolean(&mut map, "hardware_gain_lock")?,
             hardware_eq: map
                 .remove("hardware_eq")
                 .map(serde_json::from_value)
