@@ -232,6 +232,42 @@ mod device {
     }
 
     #[test]
+    fn mk2_clipguard_uses_connection_firmware_and_never_writes_unknown_layouts() {
+        for firmware in ["Unavailable", "1.0.14", "2.0.0", "1.0.15"] {
+            let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+            backend.vendor.usb_info.as_mut().unwrap().firmware = firmware.into();
+            let before = fixture_lock(&memory).blocks.clone();
+            let result = backend.apply(&[DeviceSetting::HardwareClipGuard(false)]);
+            let m = fixture_lock(&memory);
+            if firmware == "1.0.15" {
+                assert_eq!(result.unwrap().hardware_clipguard, Some(false));
+                assert_eq!(m.writes, [4]);
+                let mut expected = before;
+                expected.get_mut(&4).unwrap()[2] = (expected[&4][2] & !0x18) | 0x10;
+                assert_eq!(m.blocks, expected);
+            } else {
+                assert!(result.is_err());
+                assert!(m.writes.is_empty());
+                assert_eq!(m.blocks, before);
+            }
+        }
+    }
+
+    #[test]
+    fn mk2_firmware_is_decoded_once_and_cached_for_that_connection() {
+        let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+        backend.vendor.usb_info = None;
+        let mut identity = vec![0; 117];
+        identity[5..8].copy_from_slice(&[1, 0, 15]);
+        fixture_lock(&memory).blocks.insert(0, identity);
+        assert!(backend.poll().unwrap().0.hardware_clipguard.is_some());
+        backend.poll().unwrap();
+        let m = fixture_lock(&memory);
+        assert_eq!(m.reads.iter().filter(|&&selector| selector == 0).count(), 1);
+        assert!(m.writes.is_empty());
+    }
+
+    #[test]
     fn mk2_dsp_updates_preserve_other_controls_and_skip_unchanged_writes() {
         for (mask, setting) in [
             (0x10, DeviceSetting::LowCut as fn(bool) -> DeviceSetting),
