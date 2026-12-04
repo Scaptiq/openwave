@@ -15,8 +15,11 @@ The profiler's only nonzero ERR counter was 1 on `openwave_capture_record`,
 not evidence assigning this interruption to that node. The routing code now
 preserves live mix-send processes while a terminated plugin disappears from
 the graph snapshot, matching the existing built-in-DSP bypass behavior.
-A two-mix regression checks unchanged send identities and gains. Linux/PCM
-acceptance of this fix is pending; no timing or signal tolerance was relaxed.
+A two-mix regression checks unchanged send identities and gains. It passed
+in Nix source run 47397085954 at `a6a11d0`, together with the existing built-in
+bypass and fail-closed plugin-chain regressions. The full installed PCM run
+47397085923 remains in progress; no timing or signal tolerance was relaxed.
+The Nix result alone does not establish that the measured interruption is gone.
 
 MK.2 status polling and sidebar rendering passed the full installed workflow
 [47388548376](https://github.com/Scaptiq/openwave/actions/runs/47388548376)
