@@ -434,9 +434,12 @@ assert_state '.sources[] | select(.id == "music") | .level == 0.5'
 assert_state '.sources[] | select(.id == "music") | .fx.eq_mid == -6.0'
 /smoke-control wait-node openwave_fx_music
 /smoke-control record openwave_capture_personal /work/evidence/app-eq.f32 0.0010023745
+/smoke-control identity openwave_loop_5_music_personal > /work/evidence/send-before-bypass.json
 /smoke-control action apply-scene "'app-dry'"
 assert_state '.sources[] | select(.id == "music") | .fx.eq_mid == 0.0'
 /smoke-control record openwave_capture_personal /work/evidence/app-eq-bypass.f32 0.002
+/smoke-control identity openwave_loop_5_music_personal > /work/evidence/send-after-bypass.json
+cmp /work/evidence/send-before-bypass.json /work/evidence/send-after-bypass.json
 /smoke-control identity openwave_capture_personal > /work/evidence/publication-before.json
 screenshot matrix
 /smoke-control ui dump > /work/evidence/accessibility-matrix.txt

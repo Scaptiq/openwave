@@ -1702,6 +1702,43 @@ fn enabled_filter_requires_owned_output_and_raw_input_link() {
 }
 
 #[test]
+fn explicit_app_effect_bypass_keeps_live_send_nodes_and_levels() {
+    let mut f = Fixture::new();
+    f.app("music", "Player");
+    f.desired.sources.get_mut(&sid("music")).unwrap().fx = Some(FxSettings {
+        eq_low: 3.0,
+        ..Default::default()
+    });
+    f.cell("music", "chat", 0.5);
+    f.cell("music", "personal", 0.75);
+    f.apply();
+    f.until(|w| {
+        w.route("openwave_fx_music", "openwave_chat_mix", Some((0.5, false)))
+            && w.route(
+                "openwave_fx_music",
+                "openwave_personal_mix",
+                Some((0.75, false)),
+            )
+    });
+    let chat = routing::cell_route_name(&sid("music"), &mid("chat"));
+    let personal = routing::cell_route_name(&sid("music"), &mid("personal"));
+    let before = {
+        let w = f.world.lock().unwrap();
+        (w.identity(&chat), w.identity(&personal))
+    };
+    f.desired.sources.get_mut(&sid("music")).unwrap().fx = None;
+    f.apply();
+    let intake = routing::source_sink_name(&sid("music"));
+    f.until(|w| {
+        w.node_id("openwave_fx_music").is_none()
+            && w.route(&intake, "openwave_chat_mix", Some((0.5, false)))
+            && w.route(&intake, "openwave_personal_mix", Some((0.75, false)))
+    });
+    let w = f.world.lock().unwrap();
+    assert_eq!((w.identity(&chat), w.identity(&personal)), before);
+}
+
+#[test]
 fn app_effects_feed_all_mixes_and_never_fall_back_to_dry_on_filter_failure() {
     let mut f = Fixture::new();
     f.app("music", "Player");

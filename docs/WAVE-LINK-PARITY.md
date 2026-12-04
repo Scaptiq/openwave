@@ -44,6 +44,11 @@ contains residual EQ audio, then silence, then the correct dry level from about
 outgoing route's initial residual samples, but passing that check is **not**
 proof of seamless bypass. Preserve/hand over active audio routes during effect
 changes and verify interruption duration separately before claiming parity.
+The mixer now retains existing send processes for an explicit effect bypass,
+waits until the old filter identity disappears, then links dry audio into those
+same sends. Native and PCM regressions require send identity and gain/mute to
+survive this handover. This change still awaits Linux acceptance and does not
+establish gapless switching or seamless parameter edits.
 
 1. Hardware EQ native/GTK acceptance passed at `bf1f7d4`. App-input effects
    and persisted output fan-out passed the full Linux workflow at `df4647f`

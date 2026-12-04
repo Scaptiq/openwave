@@ -1728,6 +1728,34 @@ impl Reconciler {
         level: f64,
         muted: bool,
     ) -> Result<bool> {
+        if let Some(route) = self.routes.get_mut(&key)
+            && matches!(&key, RouteKey::Cell(_, _))
+            && route.spec.source != spec.source
+            && route.spec.target == spec.target
+            && route.spec.description == spec.description
+            && route.child.running()?
+        {
+            if graph.identity(&route.spec.source).is_none() {
+                // The old source and its links are gone. Keep this live send
+                // and its gain/mute instead of restarting a loopback process.
+                route.spec = spec.clone();
+            } else if let RouteKey::Cell(source, _) = &key
+                && !self.effects.contains_key(source)
+                && self
+                    .desired
+                    .sources
+                    .get(source)
+                    .is_some_and(|source| !source.fx.as_ref().is_some_and(|fx| fx.active()))
+                && graph
+                    .identity(&route.spec.source)
+                    .is_some_and(|node| node.name == effects::fx_node_name(source))
+            {
+                // Bypass just terminated the owned filter, but this snapshot
+                // predates termination. Wait for disappearance before linking
+                // dry audio, so the two sources are never summed in this send.
+                return Ok(false);
+            }
+        }
         let replace = match self.routes.get_mut(&key) {
             Some(route) => route.spec != spec || !route.child.running()?,
             None => false,
