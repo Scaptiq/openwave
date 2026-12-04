@@ -7,6 +7,15 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Nix source run 47414810313 at `236436e` passed the connected-removal/reconnect,
+shared-owner marker, unknown-graph removal and corrupt-preference refusal
+regressions. Run 47414992470 at `8aeb0c9` also passed the extended removal case
+that reconstructs a fresh controller from persisted files before rediscovery.
+These establish controller/persistence behavior on Linux. The connected-input
+dialog test is ignored in these source builds; installed GTK acceptance is
+still required. The actual pointer-drag and Smart Switch PCM checks remain
+separate outstanding gates.
+
 Installed run 47413853791 at `0399b56` failed the pointer-driven Smart Switch
 drag case: zero placement commands were observed, instead of one. No drag fix
 is claimed. The test now retains pre-drag/failure images, mapped source/target
