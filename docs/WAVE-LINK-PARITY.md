@@ -44,8 +44,12 @@ This is not a reliability or hardware-completion claim. Run 47376854537 at
 its diagnostic logger could not find `stdbuf` in the private PATH. Commit
 `f1401bc` exposes that required executable and retains line-buffered `pw-top`
 logging across the entire smoke session for subsequent investigation. Hardware
-MK.2 acceptance and the wider feature gaps below remain open. The Nix job still
-tests an upstream prebuilt package, not the fork's implementation.
+MK.2 acceptance and the wider feature gaps below remain open. The `nix-binary`
+job tests an upstream prebuilt package, not the fork's implementation. A new
+`Nix source package` workflow builds the current checkout through the locked
+flake and runs the installed-package check, including the private plugin
+executables and installation receipt. Its first execution is pending; adding
+the workflow does not itself establish a working Nix source package.
 
 ## Reference and scope
 

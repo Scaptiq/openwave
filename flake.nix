@@ -129,12 +129,24 @@
             mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"
             chmod 700 "$HOME" "$XDG_RUNTIME_DIR"
             cd "$TMPDIR"
-            for binary in openwave openwave-daemon openwave-diag; do
+            for binary in openwave openwave-daemon openwave-diag openwave-probe; do
               ${package}/bin/$binary --help
               expected="$binary"
               test "$(${package}/bin/$binary --version)" = "$expected ${package.version}"
             done
-            ${package}/bin/openwave-probe --help
+            for binary in openwave-maintenance openwave-plugin-live openwave-plugin-probe; do
+              ${package}/libexec/$binary --help
+              test "$(${package}/libexec/$binary --version)" = "$binary ${package.version}"
+            done
+            receipt=${package}/share/openwave/install-manifest.json
+            jq -e --arg prefix ${package} '
+              .schema == 2 and .application == "openwave" and
+              .method == "nix" and .prefix == $prefix and
+              all(.files[]; startswith($prefix + "/"))
+            ' "$receipt"
+            while IFS= read -r file; do
+              test -f "$file"
+            done < <(jq -r '.files[]' "$receipt")
             test -s ${package}/share/openwave/style.css
             test -s ${package}/lib/udev/rules.d/99-openwave.rules
             mkdir -p "$out"
