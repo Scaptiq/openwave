@@ -1,7 +1,9 @@
 //! Deterministic soundboard playback over decoded 48 kHz stereo frames.
 //! Import/resampling, persistence and device IO belong to the runtime layer.
 use crate::model::{OperationError, Result};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+pub mod library;
 
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const MAX_VOICES: usize = 64;
@@ -71,7 +73,8 @@ impl ShuffleBag {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PlaybackMode {
     PlayStop,
     Restart,
@@ -112,7 +115,8 @@ impl Clip {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Playback {
     pub mode: PlaybackMode,
     /// Half-open decoded frame range; end is excluded.
@@ -124,8 +128,11 @@ pub struct Playback {
 }
 impl Playback {
     fn validate(&self, clip: &Clip) -> Result<()> {
+        self.validate_frames(clip.frames.len())
+    }
+    pub fn validate_frames(&self, frames: usize) -> Result<()> {
         if self.start >= self.end
-            || self.end > clip.frames.len()
+            || self.end > frames
             || self.fade_in > self.end - self.start
             || self.fade_out > self.end - self.start
             || !self.gain.is_finite()

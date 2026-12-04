@@ -7,6 +7,15 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Soundboard metadata now has a versioned, size-bounded library model covering
+ordered sounds/categories, managed media/image hashes, frame length, trims,
+fades, playback mode, per-sound/master gain, output-source selection and shortcut
+preferences. Validation rejects duplicate IDs/exact shortcut strings, dangling
+categories, path-like assets and invalid ranges. Category removal keeps sounds
+uncategorised as an OpenWave data-preservation policy. Ten local playback/library
+tests pass. Runtime shortcut parsing/canonicalization, asset import/storage,
+backup integration and the actual library file are not implemented yet.
+
 The soundboard core now includes one shuffle bag per category, exhausting its
 members before refill and avoiding immediate repeats across cycles when multiple
 choices exist. Added members join the active cycle; removed members cannot be
