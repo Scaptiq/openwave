@@ -341,6 +341,7 @@ start_audio() {
     wait_command server_ready
     start policy_pid policy.log wireplumber "${policy_args[@]}"
     /smoke-control fixture-output > /work/evidence/fixture-output-module.txt
+    /smoke-control fixture-output secondary > /work/evidence/fixture-output-secondary-module.txt
     pactl set-default-sink fixture_output
     for suffix in a b; do
         pactl load-module module-null-sink "sink_name=fixture_capture_$suffix" channels=2 channel_map=front-left,front-right
@@ -423,11 +424,23 @@ assert_state '.volumes.personal.volume == 0.5'
 /smoke-control identity openwave_capture_personal > /work/evidence/publication-after-master.json
 cmp /work/evidence/publication-before.json /work/evidence/publication-after-master.json
 /smoke-control ui click 'Personal output' 'toggle button'
-/smoke-control ui click 'Fixture Output'
+/smoke-control ui click 'Fixture Output' 'check box'
+xdotool key Escape
 assert_state '.outputs.personal == "fixture_output"'
 /smoke-control wait-node openwave_loop_output_personal
 /smoke-control ui click 'Personal output' 'toggle button'
-/smoke-control ui click 'Not monitored'
+/smoke-control ui click 'Fixture Secondary Output' 'check box'
+xdotool key Escape
+assert_state '.outputs.personal == ["fixture_output", "fixture_output_secondary"]'
+/smoke-control record fixture_output /work/evidence/fanout-primary.f32 0.00025
+/smoke-control record fixture_output_secondary /work/evidence/fanout-secondary.f32 0.00025
+pactl unload-module "$(cat /work/evidence/fixture-output-secondary-module.txt)"
+/smoke-control record fixture_output /work/evidence/fanout-after-unplug.f32 0.00025
+/smoke-control fixture-output secondary > /work/evidence/fixture-output-secondary-module.txt
+/smoke-control record fixture_output_secondary /work/evidence/fanout-after-replug.f32 0.00025
+/smoke-control ui click 'Personal output' 'toggle button'
+/smoke-control ui click 'Not monitored' 'check box'
+xdotool key Escape
 assert_state '.outputs.personal == "none"'
 /smoke-control action toggle-source-mute "'music'"
 assert_state '.sources[] | select(.id == "music") | .muted'

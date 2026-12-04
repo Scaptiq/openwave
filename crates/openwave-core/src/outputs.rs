@@ -1,5 +1,5 @@
 //! Backward-compatible single-output and fan-out selections.
-use crate::model::{OperationError, Result};
+use crate::model::{MatrixState, MixId, OperationError, Result};
 use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -20,6 +20,13 @@ impl From<&str> for OutputSelection {
     }
 }
 impl OutputSelection {
+    pub fn from_choices(choices: Vec<String>) -> Self {
+        match choices.len() {
+            0 => "none".into(),
+            1 => Self::Single(choices.into_iter().next().expect("one choice")),
+            _ => Self::Multiple(choices),
+        }
+    }
     pub fn choices(&self) -> &[String] {
         match self {
             Self::Single(value) => std::slice::from_ref(value),
@@ -49,6 +56,37 @@ impl OutputSelection {
                 ));
             }
         }
+        Ok(())
+    }
+}
+
+impl MatrixState {
+    /// An explicit assignment transfers only those outputs, preserving all other feeds.
+    pub fn assign_outputs(&mut self, mix: MixId, selection: OutputSelection) -> Result<()> {
+        selection.validate()?;
+        for choice in selection.choices() {
+            crate::routing::validate_output_choice(choice)?;
+        }
+        let claimed: std::collections::HashSet<_> = selection
+            .choices()
+            .iter()
+            .filter(|choice| !matches!(choice.as_str(), "auto" | "none"))
+            .collect();
+        for (other, current) in &mut self.outputs {
+            if other == &mix {
+                continue;
+            }
+            let remaining: Vec<_> = current
+                .choices()
+                .iter()
+                .filter(|choice| !claimed.contains(choice))
+                .cloned()
+                .collect();
+            if remaining.len() != current.choices().len() {
+                *current = OutputSelection::from_choices(remaining);
+            }
+        }
+        self.outputs.insert(mix, selection);
         Ok(())
     }
 }

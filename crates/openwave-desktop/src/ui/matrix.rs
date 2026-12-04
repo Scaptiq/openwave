@@ -63,6 +63,7 @@ struct MixHeader {
     output_list: gtk::ListBox,
     output_names: Rc<RefCell<Vec<String>>>,
     output_entries: RefCell<Vec<(String, String)>>,
+    output_selected: Rc<RefCell<Vec<String>>>,
     menu: gtk::MenuButton,
     remove: gtk::Button,
     delete_hint: gtk::Label,
@@ -590,31 +591,16 @@ impl MatrixState {
             .build();
         body.append(&scroll);
         let output_list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::Single)
+            .selection_mode(gtk::SelectionMode::None)
             .build();
         output_list.add_css_class("boxed-list");
         scroll.set_child(Some(&output_list));
         let output_names: Rc<RefCell<Vec<String>>> = Rc::default();
-        let names = output_names.clone();
-        let (mid, weak, popup) = (mix.id.clone(), Rc::downgrade(self), pop.downgrade());
-        output_list.connect_row_selected(move |_, row| {
-            if let (Some(state), Some(row)) = (weak.upgrade(), row) {
-                if state.updating.get() {
-                    return;
-                }
-                if let Some(choice) = names.borrow().get(row.index() as usize) {
-                    if choice != state.latest.borrow().desired.matrix.output(&mid) {
-                        (state.submit)(AppCommand::SetOutput {
-                            mix: mid.clone(),
-                            choice: choice.clone(),
-                        });
-                        if let Some(pop) = popup.upgrade() {
-                            pop.popdown();
-                        }
-                    }
-                }
-            }
-        });
+        body.append(&label(
+            "Select one or more devices. Each device plays one mix.",
+            28,
+            "caption",
+        ));
         let published = gtk::Label::builder()
             .label(format!(
                 "Published input: {}\nopenwave_capture_{}",
@@ -694,6 +680,7 @@ impl MatrixState {
                 output_list,
                 output_names,
                 output_entries: RefCell::new(Vec::new()),
+                output_selected: Rc::new(RefCell::new(Vec::new())),
                 menu,
                 remove,
                 delete_hint,
@@ -822,15 +809,42 @@ impl MatrixState {
                     .delete_hint
                     .set_visible(snapshot.desired.mixes.len() <= 1);
                 let current = snapshot.desired.matrix.output(id);
+                let selected: Vec<String> = snapshot
+                    .desired
+                    .matrix
+                    .outputs
+                    .get(id)
+                    .map(|selection| selection.choices().to_vec())
+                    .unwrap_or_else(|| vec![current.into()]);
+                if header.output_selected.borrow().is_empty()
+                    || previous.desired.matrix.outputs != snapshot.desired.matrix.outputs
+                {
+                    *header.output_selected.borrow_mut() = selected.clone();
+                }
                 let resolved = resolve_output(
                     current,
                     &snapshot.outputs,
                     snapshot.default_output.as_deref(),
                 );
-                let description = match &resolved {
-                    Ok(OutputDecision::Monitor(output)) => output.name.as_str(),
-                    _ if current == "none" => "Not monitored",
-                    _ => "No output",
+                let description = if selected.len() > 1 {
+                    selected
+                        .iter()
+                        .map(|name| {
+                            snapshot
+                                .outputs
+                                .iter()
+                                .find(|output| output.node_name == *name)
+                                .map(|output| output.name.clone())
+                                .unwrap_or_else(|| format!("{name} (unavailable)"))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                } else {
+                    match &resolved {
+                        Ok(OutputDecision::Monitor(output)) => output.name.clone(),
+                        _ if current == "none" => "Not monitored".into(),
+                        _ => "No output".into(),
+                    }
                 };
                 let fed = snapshot.desired.sources.iter().any(|(sid, source)| {
                     let key = format!("{sid}.{id}");
@@ -843,12 +857,12 @@ impl MatrixState {
                             .is_some_and(|cell| !cell.muted && cell.volume > 0.0)
                 });
                 header.output.set_label(if fed {
-                    description
+                    &description
                 } else {
                     "No sources routed"
                 });
                 header.output.set_tooltip_text(Some(if fed {
-                    description
+                    &description
                 } else {
                     "Every source is at zero or muted for this mix. Raise a slider in this column."
                 }));
@@ -873,8 +887,10 @@ impl MatrixState {
                         .filter(|output| eligible_output(output))
                         .map(|output| (output.node_name.clone(), output.name.clone())),
                 );
-                if !choices.iter().any(|(name, _)| name == current) {
-                    choices.push((current.into(), format!("{current} (unavailable)")));
+                for selected in &selected {
+                    if !choices.iter().any(|(name, _)| name == selected) {
+                        choices.push((selected.clone(), format!("{selected} (unavailable)")));
+                    }
                 }
                 if *header.output_entries.borrow() != choices {
                     while let Some(child) = header.output_list.first_child() {
@@ -884,25 +900,62 @@ impl MatrixState {
                         choices.iter().map(|(name, _)| name.clone()).collect();
                     for (index, (name, title)) in choices.iter().enumerate() {
                         let row = gtk::ListBoxRow::new();
-                        let label = label(title, 28, "");
-                        padding(&label, 12, 8);
-                        label.set_tooltip_text(Some(name));
-                        row.set_child(Some(&label));
+                        row.set_activatable(false);
+                        row.set_selectable(false);
+                        let check = gtk::CheckButton::with_label(title);
+                        padding(&check, 12, 8);
+                        check.set_tooltip_text(Some(name));
+                        check.set_active(header.output_selected.borrow().contains(name));
+                        let (selected, updating, submit, mix, choice) = (
+                            header.output_selected.clone(),
+                            self.updating.clone(),
+                            self.submit.clone(),
+                            id.clone(),
+                            name.clone(),
+                        );
+                        check.connect_toggled(move |check| {
+                            if updating.get() || !check.is_sensitive() {
+                                return;
+                            }
+                            let mut values = selected.borrow_mut();
+                            if matches!(choice.as_str(), "auto" | "none") {
+                                *values = vec![if check.is_active() {
+                                    choice.clone()
+                                } else {
+                                    "none".into()
+                                }];
+                            } else {
+                                values.retain(|value| {
+                                    !matches!(value.as_str(), "auto" | "none") && value != &choice
+                                });
+                                if check.is_active() {
+                                    values.push(choice.clone());
+                                }
+                                if values.is_empty() {
+                                    values.push("none".into());
+                                }
+                            }
+                            submit(AppCommand::SetOutputs {
+                                mix: mix.clone(),
+                                choices: values.clone(),
+                            });
+                        });
+                        row.set_child(Some(&check));
                         header.output_list.append(&row);
                         row.update_property(&[gtk::accessible::Property::Label(title)]);
                         row.set_widget_name(&format!("mix-{id}-output-{index}"));
                     }
                     *header.output_entries.borrow_mut() = choices;
                 }
-                if let Some(index) = header
-                    .output_names
-                    .borrow()
-                    .iter()
-                    .position(|name| name == current)
-                {
-                    header
+                for (index, name) in header.output_names.borrow().iter().enumerate() {
+                    if let Some(check) = header
                         .output_list
-                        .select_row(header.output_list.row_at_index(index as i32).as_ref());
+                        .row_at_index(index as i32)
+                        .and_then(|row| row.child())
+                        .and_then(|child| child.downcast::<gtk::CheckButton>().ok())
+                    {
+                        check.set_active(header.output_selected.borrow().contains(name));
+                    }
                 }
             }
         }
@@ -1035,6 +1088,73 @@ fn clear_drop(widget: &gtk::Box) {
 mod tests {
     use super::*;
     use crate::ui::test_support::{Rig, icons};
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn output_picker_combines_devices_without_losing_an_unacknowledged_choice() {
+        adw::init().expect("private GTK display");
+        let rig = Rig::new(serde_json::json!({"outputs":{"personal":"none"}}), vec![]);
+        let submitted = Rc::new(RefCell::new(Vec::new()));
+        let commands = submitted.clone();
+        let view = MatrixView::new(
+            icons(),
+            Rc::new(move |command| commands.borrow_mut().push(command)),
+        );
+        let mut initial = (*rig.snapshot()).clone();
+        initial.outputs = Arc::new(
+            ["headphones", "speakers"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| OutputSnapshot {
+                    identity: NodeIdentity {
+                        server_cookie: 1,
+                        object_serial: name.into(),
+                    },
+                    node_id: index as u32 + 1,
+                    node_name: name.into(),
+                    name: name.into(),
+                    priority: 1,
+                    is_wave: false,
+                    properties: Default::default(),
+                })
+                .collect(),
+        );
+        view.render(Arc::new(initial.clone()));
+        assert!(submitted.borrow().is_empty());
+        let personal = MixId::new("personal").unwrap();
+        let button = |name: &str| {
+            let headers = view.state.headers.borrow();
+            let header = &headers[&personal];
+            let index = header
+                .output_names
+                .borrow()
+                .iter()
+                .position(|value| value == name)
+                .unwrap();
+            header
+                .output_list
+                .row_at_index(index as i32)
+                .unwrap()
+                .child()
+                .unwrap()
+                .downcast::<gtk::CheckButton>()
+                .unwrap()
+        };
+        button("headphones").set_active(true);
+        initial.outputs = Arc::new((*initial.outputs).clone());
+        view.render(Arc::new(initial));
+        assert!(button("headphones").is_active());
+        button("speakers").set_active(true);
+        let commands = submitted.borrow();
+        assert_eq!(commands.len(), 2);
+        match &commands[1] {
+            AppCommand::SetOutputs { mix, choices } => {
+                assert_eq!(mix, &personal);
+                assert_eq!(choices, &["headphones", "speakers"]);
+            }
+            other => panic!("unexpected output command: {other:?}"),
+        }
+    }
 
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]

@@ -245,6 +245,41 @@ pub fn resolve_output<'a>(
     resolve_output_with_wave(choice, outputs, default, None)
 }
 
+/// Explicit selections win over automatic monitoring. A physical identity is
+/// assigned once, including legacy files that name the same output in two mixes.
+pub fn resolve_mix_outputs<'a>(
+    mixes: &crate::model::Mixes,
+    matrix: &crate::model::MatrixState,
+    outputs: &'a [OutputSnapshot],
+    default: Option<&str>,
+    preferred_wave: Option<&str>,
+) -> Result<IndexMap<(MixId, usize), &'a OutputSnapshot>> {
+    let mut result = IndexMap::new();
+    let mut claimed = HashSet::new();
+    for automatic in [false, true] {
+        for mix in mixes.keys() {
+            let choices: Vec<&str> = matrix
+                .outputs
+                .get(mix)
+                .map(|selection| selection.choices().iter().map(String::as_str).collect())
+                .unwrap_or_else(|| vec![matrix.output(mix)]);
+            for (index, choice) in choices.into_iter().enumerate() {
+                if (choice == "auto") != automatic {
+                    continue;
+                }
+                if let OutputDecision::Monitor(output) =
+                    resolve_output_with_wave(choice, outputs, default, preferred_wave)?
+                {
+                    if claimed.insert(output.identity.clone()) {
+                        result.insert((mix.clone(), index), output);
+                    }
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
 /// A ready, exact capture/headphone pairing can supply the preferred Automatic sink.
 /// Explicit choices ignore this preference and remain subject to the runtime readiness gate.
 pub fn resolve_output_with_wave<'a>(

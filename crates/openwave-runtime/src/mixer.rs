@@ -2209,6 +2209,34 @@ impl Reconciler {
             })
             .min_by_key(|output| &output.node_name)
             .map(|output| output.node_name.clone());
+        let planned_outputs = routing::resolve_mix_outputs(
+            &desired.mixes,
+            &desired.matrix,
+            &graph.outputs,
+            graph.default_sink.as_deref(),
+            preferred_wave.as_deref(),
+        )?
+        .into_iter()
+        .map(|(key, output)| (key, output.clone()))
+        .collect::<HashMap<_, _>>();
+        // Retire old assignments before opening new ones: an output handover must
+        // never briefly sum two independent mixes into the same physical device.
+        let retired: Vec<_> = self
+            .routes
+            .iter()
+            .filter_map(|(key, route)| {
+                let RouteKey::Output(mix, index) = key else {
+                    return None;
+                };
+                let target = planned_outputs
+                    .get(&(mix.clone(), *index))
+                    .map(|output| &output.identity);
+                (route.spec.target.as_ref() != target || !ready.contains(mix)).then(|| key.clone())
+            })
+            .collect();
+        for key in retired {
+            self.drop_route(&key)?;
+        }
         for (id, mix) in &desired.mixes {
             if !ready.contains(id) {
                 continue;
@@ -2235,13 +2263,8 @@ impl Reconciler {
                 .map(|selection| selection.choices().iter().map(String::as_str).collect())
                 .unwrap_or_else(|| vec![desired.matrix.output(id)]);
             for (index, choice) in choices.into_iter().enumerate() {
-                let decision = routing::resolve_output_with_wave(
-                    choice,
-                    &graph.outputs,
-                    graph.default_sink.as_deref(),
-                    preferred_wave.as_deref(),
-                )?;
-                if let OutputDecision::Monitor(output) = decision {
+                let _ = choice;
+                if let Some(output) = planned_outputs.get(&(id.clone(), index)) {
                     if output.is_wave && !wave_ready(output, &graph.captures, &self.readiness) {
                         continue;
                     }

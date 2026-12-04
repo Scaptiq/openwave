@@ -297,8 +297,8 @@ fn record(source: &str, file: &str, expected: f64) -> Result {
     if !expected.is_finite() || expected < 0.0 {
         return Err("Invalid expected PCM peak".into());
     }
-    // File is fresh, bounded by a ten-second timeout. Discard two seconds for
-    // link establishment and old buffers, then require two seconds of samples.
+    // File is fresh, bounded by a ten-second timeout. Wait for initial link
+    // establishment and filter settling, then check two seconds of continuous PCM.
     let output = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -333,7 +333,26 @@ fn record(source: &str, file: &str, expected: f64) -> Result {
         if bytes.len() % 8 != 0 || samples.len() < 4 * 48_000 * 2 {
             return Err(format!("Insufficient complete stereo PCM: {} bytes", bytes.len()).into());
         }
-        let measured = &samples[2 * 48_000 * 2..4 * 48_000 * 2];
+        // A newly started filter can become audible after the fixed two-second
+        // warm-up. Locate onset, allow 100 ms for its biquad transient, and retain
+        // a hard three-second start deadline rather than widening peak tolerance.
+        let start = if expected > 0.0 {
+            let onset = samples
+                .chunks_exact(2)
+                .position(|frame| {
+                    frame
+                        .iter()
+                        .any(|sample| f64::from(sample.abs()) > expected * 0.01)
+                })
+                .ok_or("Expected test tone never arrived")?;
+            (onset + 4800).max(96000)
+        } else {
+            96000
+        };
+        if start > 144000 || samples.len() / 2 < start + 96000 {
+            return Err("PCM did not settle in time for a complete measurement".into());
+        }
+        let measured = &samples[start * 2..(start + 96000) * 2];
         if measured.iter().any(|s| !s.is_finite()) {
             return Err("Nonfinite published PCM".into());
         }
@@ -347,17 +366,25 @@ fn record(source: &str, file: &str, expected: f64) -> Result {
             .step_by(2)
             .fold(0.0_f32, |a, b| a.max(b.abs()));
         let tolerance = (expected * 0.02).max(0.00001);
-        for peak in [left, right] {
-            if (f64::from(peak) - expected).abs() >= tolerance {
-                return Err(
-                    format!("PCM {file}: peak {peak}, expected {expected} ± {tolerance}").into(),
-                );
+        for window in measured.chunks_exact(4800 * 2) {
+            for channel in 0..2 {
+                let peak = window
+                    .iter()
+                    .skip(channel)
+                    .step_by(2)
+                    .fold(0.0_f32, |a, b| a.max(b.abs()));
+                if (f64::from(peak) - expected).abs() >= tolerance {
+                    return Err(format!(
+                        "PCM {file}: 100 ms peak {peak}, expected {expected} ± {tolerance}"
+                    )
+                    .into());
+                }
             }
         }
         fs::write(
             format!("{file}.json"),
             serde_json::to_vec_pretty(
-                &json!({"expected":expected,"left_peak":left,"right_peak":right,"tolerance":tolerance,"recorded_frames":samples.len()/2,"checked_frames":96000,"discarded_frames":96000}),
+                &json!({"expected":expected,"left_peak":left,"right_peak":right,"tolerance":tolerance,"recorded_frames":samples.len()/2,"checked_frames":96000,"discarded_frames":start,"window_frames":4800}),
             )?,
         )?;
         println!("PCM {file}: L={left:.6}, R={right:.6}, expected={expected:.6}");
@@ -975,8 +1002,13 @@ fn run() -> Result {
     match arg(0)? {
         "fixtures" => fixtures(Path::new(arg(1)?)),
         "fixture-output" => {
-            let properties = openwave_core::routing::pulse_properties(json!({"node.description":"Fixture Output"}).as_object().expect("object"))?;
-            println!("{}", command("pactl",&["load-module","module-null-sink","sink_name=fixture_output","channels=2","channel_map=front-left,front-right",&format!("sink_properties={properties}")])?);
+            let (sink, title) = match args.get(1).map(String::as_str) {
+                None => ("sink_name=fixture_output", "Fixture Output"),
+                Some("secondary") => ("sink_name=fixture_output_secondary", "Fixture Secondary Output"),
+                _ => return Err("Unknown fixture output".into()),
+            };
+            let properties = openwave_core::routing::pulse_properties(json!({"node.description":title}).as_object().expect("object"))?;
+            println!("{}", command("pactl",&["load-module","module-null-sink",sink,"channels=2","channel_map=front-left,front-right",&format!("sink_properties={properties}")])?);
             Ok(())
         },
         "tone" => tone(),

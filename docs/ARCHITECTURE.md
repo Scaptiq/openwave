@@ -104,10 +104,14 @@ A current known observation can prove that a departing capture is absent and rel
 Matrix output values accept legacy strings or arrays of explicit sink names.
 Arrays must be nonempty and unique; `auto` and `none` cannot be combined with
 other targets. `SetOutputs` validates a complete selection before persistence.
-Each target has an independent output route, while the mix's published capture
-remains singular. Scene save/recall preserves the entire selection. The sidebar
-output picker still edits the primary output until multi-selection UI lands;
-its legacy `SetOutput` command deliberately replaces the complete selection.
+The output menu uses checkboxes for multiple devices. An explicit assignment
+transfers just those devices from other mixes, preserving their other outputs.
+The routing planner assigns each physical identity once, preferring explicit
+choices over automatic monitoring, with mix order breaking legacy conflicts.
+Old output routes are retired before new assignments open. Each target has an
+independent route, while the mix's published capture remains singular. Scene
+save/recall preserves the entire selection; the legacy `SetOutput` command
+deliberately replaces it.
 
 Input effects run before mix sends for both capture and application sources. An
 app filter reads its generated stereo intake bus only after owner, server-cookie

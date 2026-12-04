@@ -2101,6 +2101,37 @@ fn fanout_keeps_remaining_output_live_when_another_disappears() {
 }
 
 #[test]
+fn output_handover_retires_old_mix_before_opening_new_assignment() {
+    let mut f = Fixture::new();
+    f.apply();
+    f.until(|w| w.route("openwave_personal_mix", "headphones", None));
+    f.desired
+        .matrix
+        .assign_outputs(mid("chat"), "headphones".into())
+        .unwrap();
+    f.apply();
+    f.until(|w| w.route("openwave_chat_mix", "headphones", None));
+    assert!(
+        !f.world
+            .lock()
+            .unwrap()
+            .route("openwave_personal_mix", "headphones", None)
+    );
+    f.desired
+        .matrix
+        .assign_outputs(mid("chat"), "none".into())
+        .unwrap();
+    f.apply();
+    f.until(|w| w.route("openwave_personal_mix", "headphones", None));
+    assert!(
+        !f.world
+            .lock()
+            .unwrap()
+            .route("openwave_chat_mix", "headphones", None)
+    );
+}
+
+#[test]
 fn foreign_route_node_never_receives_level_or_links() {
     let mut f = Fixture::new();
     f.world

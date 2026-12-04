@@ -248,7 +248,7 @@ impl Controller {
                 self.require_mix(&mix)?;
                 routing::validate_output_choice(&choice)?;
                 let mut matrix = self.store.matrix.value().clone();
-                matrix.outputs.insert(mix, choice.into());
+                matrix.assign_outputs(mix, choice.into())?;
                 self.commit_matrix(matrix)?;
             }
             AppCommand::SetOutputs { mix, choices } => {
@@ -259,7 +259,12 @@ impl Controller {
                     routing::validate_output_choice(choice)?;
                 }
                 let mut matrix = self.store.matrix.value().clone();
-                matrix.outputs.insert(mix, selection);
+                matrix.assign_outputs(
+                    mix,
+                    openwave_core::outputs::OutputSelection::from_choices(
+                        selection.choices().to_vec(),
+                    ),
+                )?;
                 self.commit_matrix(matrix)?;
             }
             AppCommand::SetMaster { mix, level, muted } => {

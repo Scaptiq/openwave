@@ -396,7 +396,7 @@ impl Controller {
                                     .iter()
                                     .all(|choice| !choice.starts_with("openwave_"))
                             }) {
-                                matrix.outputs.insert(mix, choice);
+                                matrix.assign_outputs(mix, choice)?;
                             } else {
                                 skipped.push(OperationIssue {
                                     target: format!("output {key}"),
