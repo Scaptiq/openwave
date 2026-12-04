@@ -704,6 +704,32 @@ fn single_wave_legacy_send_migrates_and_removed_connected_row_stays_removed() {
             .values()
             .any(|row| row.node_name == name)
     );
+    // Load only the persisted files into a fresh controller. Its in-memory
+    // offered-node set cannot conceal a missing dismissal on disk.
+    let persisted_sources: Value =
+        serde_json::from_slice(&std::fs::read(f.root.path().join("sources.json")).unwrap())
+            .unwrap();
+    let persisted_matrix: Value =
+        serde_json::from_slice(&std::fs::read(f.root.path().join("mixes.json")).unwrap()).unwrap();
+    let persisted_preferences =
+        std::fs::read_to_string(f.root.path().join("ui-state.json")).unwrap();
+    let fresh = Rig::new(
+        persisted_sources,
+        persisted_matrix,
+        Some(("ui-state.json", &persisted_preferences)),
+    );
+    fresh.graph(vec![capture(name, None, None)], IndexMap::new());
+    fresh.barrier("fresh-controller-discovery");
+    assert!(
+        !fresh
+            .handle
+            .snapshot()
+            .desired
+            .sources
+            .values()
+            .any(|row| row.node_name == name)
+    );
+    drop(fresh);
     let mut restored = Source::new("Restored input".into(), SourceKind::Device);
     restored.node_name = name.into();
     f.apply(AppCommand::AddSource { source: restored });

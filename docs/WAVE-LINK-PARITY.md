@@ -22,7 +22,10 @@ reconnects do not recreate the row; Add Source still offers that capture for an
 explicit return. Removal is also available while graph discovery is unknown.
 For previously unmarked captures the dismissal is persisted before row removal.
 Controller cases cover connected removal, repeated observation, reconnect,
-explicit re-add, shared capture owners and unknown discovery. Linux execution
+explicit re-add, shared capture owners and unknown discovery. The removal case
+also loads the persisted source, matrix and preference files into a fresh
+controller and rediscovers the capture, to distinguish durable suppression
+from an in-memory marker. Linux execution
 and UI acceptance of this behavior are pending.
 
 Nix source run 47413133759 at `a4942f0` passed, including the controller case
