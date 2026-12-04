@@ -389,7 +389,14 @@ fn soundboard_app() -> Result {
             {
                 Ok(())
             } else {
-                Err(format!("Shuffle not active: {snapshot}").into())
+                // Command-admission errors are published on the general snapshot,
+                // not in the Soundboard's playback-only error projection.
+                let controller = state("snapshot")?;
+                fs::write(
+                    "/work/evidence/soundboard-shuffle-controller.json",
+                    serde_json::to_vec_pretty(&controller)?,
+                )?;
+                Err(format!("Shuffle not active: {snapshot}; controller: {controller}").into())
             }
         })?;
         record(

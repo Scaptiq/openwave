@@ -107,6 +107,49 @@ mod tests {
         },
     };
     use std::sync::Arc;
+    fn pump() {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        while std::time::Instant::now() < deadline {
+            while glib::MainContext::default().pending() {
+                glib::MainContext::default().iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    fn press(key: &str) {
+        let found = std::process::Command::new("timeout")
+            .args([
+                "5",
+                "xdotool",
+                "search",
+                "--onlyvisible",
+                "--name",
+                "^OpenWave shortcut test$",
+            ])
+            .output()
+            .unwrap();
+        assert!(found.status.success());
+        let id = String::from_utf8(found.stdout).unwrap();
+        let ids: Vec<_> = id.lines().collect();
+        assert_eq!(ids.len(), 1);
+        assert!(
+            std::process::Command::new("timeout")
+                .args([
+                    "5",
+                    "xdotool",
+                    "windowfocus",
+                    "--sync",
+                    ids[0],
+                    "key",
+                    "--clearmodifiers",
+                    key
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        pump();
+    }
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]
     fn shortcuts_normalize_rebind_and_disable_conflicts_and_unavailable_targets() {
@@ -123,6 +166,23 @@ mod tests {
             .flags(gio::ApplicationFlags::NON_UNIQUE)
             .build();
         app.register(gio::Cancellable::NONE).unwrap();
+        let seen = std::rc::Rc::new(RefCell::new(Vec::<String>::new()));
+        let received = seen.clone();
+        let play = gio::SimpleAction::new("play-sound", Some(glib::VariantTy::STRING));
+        play.connect_activate(move |_, parameter| {
+            received
+                .borrow_mut()
+                .push(parameter.unwrap().get::<String>().unwrap())
+        });
+        app.add_action(&play);
+        let window = adw::ApplicationWindow::builder()
+            .application(&app)
+            .title("OpenWave shortcut test")
+            .default_width(420)
+            .default_height(240)
+            .build();
+        window.present();
+        pump();
         let shortcuts = SoundShortcuts::new(&app);
         let mut library = Library::default();
         library.sounds.push(Sound {
@@ -152,11 +212,19 @@ mod tests {
         shortcuts.refresh(&snapshot);
         assert_eq!(app.actions_for_accel("F8").len(), 1);
         assert!(app.actions_for_accel("F8")[0].contains("first"));
+        press("F8");
+        assert_eq!(seen.borrow().as_slice(), ["first"]);
+        seen.borrow_mut().clear();
         library.sounds[0].shortcut = Some("F9".into());
         snapshot.soundboard = Observation::Known(Arc::new(library.clone()));
         shortcuts.refresh(&snapshot);
         assert!(app.actions_for_accel("F8").is_empty());
         assert_eq!(app.actions_for_accel("F9").len(), 1);
+        press("F8");
+        assert!(seen.borrow().is_empty());
+        press("F9");
+        assert_eq!(seen.borrow().as_slice(), ["first"]);
+        seen.borrow_mut().clear();
         let mut duplicate = library.sounds[0].clone();
         duplicate.id = "second".into();
         duplicate.shortcut = Some("<Ctrl>F8".into());
@@ -166,12 +234,20 @@ mod tests {
         shortcuts.refresh(&snapshot);
         assert!(app.actions_for_accel("F9").is_empty());
         assert!(app.actions_for_accel("<Control>F8").is_empty());
+        press("ctrl+F8");
+        assert!(seen.borrow().is_empty());
         library.sounds.pop();
         snapshot.soundboard = Observation::Known(Arc::new(library));
         shortcuts.refresh(&snapshot);
         assert_eq!(app.actions_for_accel("<Control>F8").len(), 1);
+        press("ctrl+F8");
+        assert_eq!(seen.borrow().as_slice(), ["first"]);
+        seen.borrow_mut().clear();
         snapshot.soundboard_output = None;
         shortcuts.refresh(&snapshot);
         assert!(app.actions_for_accel("<Control>F8").is_empty());
+        press("ctrl+F8");
+        assert!(seen.borrow().is_empty());
+        window.destroy();
     }
 }
