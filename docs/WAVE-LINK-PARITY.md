@@ -7,6 +7,19 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Restore preview now compares two validated archives without filesystem writes,
+plugin loading or device access. It reports create/replace/remove/unchanged for
+each owned store, plus before/after source, mix, scene and plugin counts. Missing
+mix definitions use the application defaults; archive timestamps and producer
+versions do not count as configuration changes. Four local backup tests pass,
+including invalid-input rejection and preservation of both compared archives.
+This is the core comparison API; import UI and recovery-safe restore are pending.
+
+Nix source run 47416800320 at `1260001` passed the runtime capture tests and
+`backup_export_uses_persisted_stores_and_never_overwrites_existing_files`.
+Nix source run 47417113294 at `9141518` also built the export menu successfully;
+its installed interactive GTK acceptance remains pending.
+
 Run 47415664044 at `1ea6d70` confirms the drag starts, then cancels with
 `NoTarget`; it emits no placement. Source bounds (0,102,306,34), target bounds
 (0,140,420,34) and retained images show both rows visible. The test now uses
@@ -22,15 +35,17 @@ save dialog with a unique suggested filename. Only one chooser/export is active
 at a time; cancellation submits no command, and success is reported only after
 the matching controller completion. A GTK regression distinguishes unrelated
 completion, export success and rejection. Build, chooser interaction and GTK
-execution remain pending. Restore and automatic backups are still absent.
+execution remain pending; the source build passed as recorded above. Restore
+and automatic backups are still absent.
 
 Manual backup export is now a controller command. It rejects pending debounced
 control edits, captures the persisted stores, then publishes a new archive via
 a flushed/synced temporary file without replacing an existing destination.
 Configuration store paths are forbidden as backup destinations, including
 currently absent stores. Controller tests cover all five files, existing-file
-preservation, reserved paths and corrupt input; Linux execution is pending.
-The export UI, preview, restore and automatic/pre-upgrade backup remain open.
+preservation, reserved paths and corrupt input; Linux execution passed as
+recorded above. Export UI acceptance, preview UI, restore and automatic/pre-upgrade
+backup remain open.
 
 Installed run 47414810350 at `236436e` passed the connected-capture confirmation
 and manual-picker GTK case before failing the already-known pointer-drag case.
@@ -42,17 +57,17 @@ opened directory descriptor, rejects symlink/nonregular entries, enforces an
 aggregate byte limit and validates the archive. A repeated read rejects detected
 external changes; callers must serialize application edits, and this is not a
 transaction lock against other processes. Linux tests for missing files,
-extension preservation, corrupt data and symlinks are added but not yet run.
-Controller export, destination writing and restore remain unimplemented.
+extension preservation, corrupt data and symlinks passed as recorded above.
+Controller export and destination writing are implemented; restore is pending.
 
 Configuration backup now has a versioned core archive for the five stores owned
 by ConfigStore: sources, mix definitions, routing matrix, UI preferences and
 scenes. It retains original JSON and explicit file absence, validates each
 present store with its existing decoder, rejects incomplete/foreign file sets
-and unsupported versions, and limits encoded/decoded archives to 64 MiB. Two
-local tests pass. This is format support only: consistent runtime export,
-preview, recovery-safe restore, automatic/pre-upgrade snapshots and UI are not
-implemented. Installed plugin binaries and unsaved live device/plugin state
+and unsupported versions, and limits encoded/decoded archives to 64 MiB.
+Runtime export and core preview are now implemented as recorded above;
+recovery-safe restore and automatic/pre-upgrade snapshots remain pending.
+Installed plugin binaries and unsaved live device/plugin state
 are not captured by this archive foundation.
 
 Smart Switch now commits only if the resulting policy or routing matrix changes.

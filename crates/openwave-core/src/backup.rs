@@ -15,6 +15,35 @@ pub const CONFIG_FILES: [&str; 5] = [
 ];
 pub const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreAction {
+    Unchanged,
+    Create,
+    Replace,
+    Remove,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreFileChange {
+    pub name: &'static str,
+    pub action: RestoreAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigurationSummary {
+    pub sources: usize,
+    pub mixes: usize,
+    pub scenes: usize,
+    pub plugins: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestorePreview {
+    pub files: Vec<RestoreFileChange>,
+    pub before: ConfigurationSummary,
+    pub after: ConfigurationSummary,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigurationBackup {
@@ -26,6 +55,59 @@ pub struct ConfigurationBackup {
     pub files: BTreeMap<String, Option<Value>>,
 }
 impl ConfigurationBackup {
+    /// Compare validated configurations without loading plugins or writing files.
+    /// Metadata timestamps and producer versions do not create configuration changes.
+    pub fn preview_against(&self, current: &Self) -> Result<RestorePreview> {
+        self.validate()?;
+        current.validate()?;
+        let files = CONFIG_FILES
+            .iter()
+            .map(|name| {
+                let before = &current.files[*name];
+                let after = &self.files[*name];
+                let action = if before == after {
+                    RestoreAction::Unchanged
+                } else {
+                    match (before, after) {
+                        (None, Some(_)) => RestoreAction::Create,
+                        (Some(_), None) => RestoreAction::Remove,
+                        (Some(_), Some(_)) => RestoreAction::Replace,
+                        (None, None) => RestoreAction::Unchanged,
+                    }
+                };
+                RestoreFileChange { name, action }
+            })
+            .collect();
+        Ok(RestorePreview {
+            files,
+            before: current.summary()?,
+            after: self.summary()?,
+        })
+    }
+
+    fn summary(&self) -> Result<ConfigurationSummary> {
+        let sources = self.files["sources.json"]
+            .as_ref()
+            .map(|value| normalize_sources(value.clone()))
+            .transpose()?
+            .unwrap_or_default();
+        let mixes = self.files["mixdefs.json"]
+            .as_ref()
+            .map(|value| normalize_mixes(value.clone()))
+            .transpose()?
+            .unwrap_or_else(crate::model::default_mixes);
+        let scenes = self.files["scenes.json"]
+            .as_ref()
+            .map(|value| crate::scenes::decode_store(value.clone()))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(ConfigurationSummary {
+            plugins: sources.values().map(|source| source.plugins.len()).sum(),
+            sources: sources.len(),
+            mixes: mixes.len(),
+            scenes: scenes.len(),
+        })
+    }
     pub fn validate(&self) -> Result<()> {
         if self.schema != 1
             || self.application_version.trim().is_empty()
