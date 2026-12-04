@@ -1,7 +1,7 @@
 use crate::process::OwnedChild;
 use openwave_core::{
     calibration::{self, GRACE_SECONDS, Metrics, RATE},
-    model::{CalibrationToken, ErrorCode, OperationError, Result},
+    model::{CalibrationToken, ErrorCode, OperationError, Result, UnitId},
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
@@ -223,6 +223,7 @@ pub struct CalibrationEvent {
 struct Request {
     token: CalibrationToken,
     seconds: u32,
+    unit: Option<UnitId>,
     cancel: Arc<AtomicBool>,
 }
 #[derive(Default)]
@@ -239,9 +240,42 @@ impl CalibrationWorker {
     pub fn start() -> Result<(Self, mpsc::Receiver<CalibrationEvent>)> {
         Self::start_with(Arc::new(capture_token))
     }
+    pub fn start_with_devices(
+        client: crate::device::DeviceCaptureClient,
+    ) -> Result<(Self, mpsc::Receiver<CalibrationEvent>)> {
+        Self::start_with_bound(Arc::new(move |token, seconds, cancel, unit| {
+            if let Some(unit) = unit {
+                let token = token.clone();
+                let capture_cancel = cancel.clone();
+                client.capture(unit, cancel, move || {
+                    check_cancel(&capture_cancel)?;
+                    capture_token(&token, seconds, capture_cancel)
+                })
+            } else {
+                capture_token(token, seconds, cancel)
+            }
+        }))
+    }
     pub(crate) fn start_with(
         capture: Arc<
             dyn Fn(&CalibrationToken, u32, Arc<AtomicBool>) -> Result<Vec<u8>> + Send + Sync,
+        >,
+    ) -> Result<(Self, mpsc::Receiver<CalibrationEvent>)> {
+        Self::start_with_bound(Arc::new(move |token, seconds, cancel, unit| {
+            if unit.is_some() {
+                return Err(OperationError::new(
+                    ErrorCode::Unsupported,
+                    "Calibration has no USB capture owner",
+                ));
+            }
+            capture(token, seconds, cancel)
+        }))
+    }
+    fn start_with_bound(
+        capture: Arc<
+            dyn Fn(&CalibrationToken, u32, Arc<AtomicBool>, Option<UnitId>) -> Result<Vec<u8>>
+                + Send
+                + Sync,
         >,
     ) -> Result<(Self, mpsc::Receiver<CalibrationEvent>)> {
         let (requests, incoming) = mpsc::channel::<Request>();
@@ -254,7 +288,12 @@ impl CalibrationWorker {
                 for request in incoming {
                     let result = check_cancel(&request.cancel)
                         .and_then(|()| {
-                            capture(&request.token, request.seconds, request.cancel.clone())
+                            capture(
+                                &request.token,
+                                request.seconds,
+                                request.cancel.clone(),
+                                request.unit,
+                            )
                         })
                         .and_then(|raw| {
                             check_cancel(&request.cancel)?;
@@ -264,12 +303,13 @@ impl CalibrationWorker {
                     let current = state.active.as_ref().is_some_and(|(token, flag)| {
                         *token == request.token && Arc::ptr_eq(flag, &request.cancel)
                     });
-                    let result =
-                        if !current || state.stopped || request.cancel.load(Ordering::Acquire) {
-                            Err(cancelled())
-                        } else {
-                            result
-                        };
+                    let result = if result.is_ok()
+                        && (!current || state.stopped || request.cancel.load(Ordering::Acquire))
+                    {
+                        Err(cancelled())
+                    } else {
+                        result
+                    };
                     if current {
                         state.active = None;
                     }
@@ -289,6 +329,14 @@ impl CalibrationWorker {
         ))
     }
     pub fn record(&self, token: CalibrationToken, seconds: u32) -> Result<()> {
+        self.record_for_unit(token, seconds, None)
+    }
+    pub fn record_for_unit(
+        &self,
+        token: CalibrationToken,
+        seconds: u32,
+        unit: Option<UnitId>,
+    ) -> Result<()> {
         validate_capture(&token.node_name, seconds, token.channels)?;
         if seconds != calibration::FLOOR_SECONDS && seconds != calibration::SPEECH_SECONDS {
             return Err(OperationError::invalid(
@@ -315,6 +363,7 @@ impl CalibrationWorker {
             .send(Request {
                 token: token.clone(),
                 seconds,
+                unit,
                 cancel: cancel.clone(),
             })
             .map_err(|_| OperationError::unavailable("Calibration worker stopped"))?;
@@ -352,5 +401,55 @@ impl Drop for CalibrationWorker {
         if let Err(error) = self.stop() {
             log::error!("Calibration shutdown: {error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod bound_capture_tests {
+    use super::*;
+    #[test]
+    fn bound_capture_keeps_restoration_errors_after_cancellation() {
+        let unit = UnitId {
+            profile: openwave_core::profiles::ProfileId::WaveXlrMk2,
+            bus: 1,
+            address: 2,
+            incarnation: 3,
+        };
+        let token = CalibrationToken {
+            session: 1,
+            source: openwave_core::model::SourceId::new("mic").unwrap(),
+            node_name: "raw_mic".into(),
+            channels: 1,
+            identity: openwave_core::model::NodeIdentity {
+                server_cookie: 1,
+                object_serial: "2".into(),
+            },
+        };
+        let (started, ready) = mpsc::channel();
+        let (mut worker, events) =
+            CalibrationWorker::start_with_bound(Arc::new(move |_, _, cancel, captured| {
+                assert_eq!(captured, Some(unit));
+                started.send(()).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while !cancel.load(Ordering::Acquire) {
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(OperationError::unavailable("fixture restoration failed"))
+            }))
+            .unwrap();
+        worker
+            .record_for_unit(token.clone(), calibration::FLOOR_SECONDS, Some(unit))
+            .unwrap();
+        ready.recv_timeout(Duration::from_secs(3)).unwrap();
+        worker.cancel(&token).unwrap();
+        let error = events
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .result
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert_eq!(error.message, "fixture restoration failed");
+        worker.stop().unwrap();
     }
 }

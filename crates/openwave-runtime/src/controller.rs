@@ -364,6 +364,7 @@ pub enum BackendCommand {
     RecordCalibration {
         token: CalibrationToken,
         seconds: u32,
+        unit: Option<UnitId>,
     },
     CancelCalibration(CalibrationToken),
     Autostart {

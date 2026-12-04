@@ -37,8 +37,8 @@ PipeWire hardware node alone does not bypass the onboard DSP. Temporary tap
 selection still needs serialized ownership, verified restoration on success
 and cancellation, and physical audio validation. No user-facing tap setter is exposed.
 
-The runtime now has a `VendorDevice::with_raw_capture` transaction primitive,
-not yet wired to calibration. It refuses unknown selector 3 and unmeasured
+The runtime has a `VendorDevice::with_raw_capture` transaction used by
+calibration for exactly bound MK.2 inputs. It refuses unknown selector 3 and unmeasured
 models/firmware, verifies the temporary raw selection before calling the capture
 function, and restores after success, error/cancellation or panic. Restoration
 reads the block again and changes only the tap bits, retaining monitor movement
@@ -54,9 +54,13 @@ incarnation-scoped device queue. The owner performs tap switching, capture and
 restoration before processing another setting or poll. Retirement signals the
 active capture's cancellation flag; queued captures are cancelled without USB
 access. The caller waits for cleanup even after cancellation, and restoration
-errors are not replaced with a successful or merely cancelled result. This queue
-path still requires connection to the calibration worker and its exact source-to-
-device binding; the ordinary calibration UI does not yet request a hardware tap.
+errors are not replaced with a successful or merely cancelled result. The calibration controller captures the exact serial-matched device incarnation
+at session start and passes it through the worker to this queue for each noise
+and speech measurement. A changed binding expires the session. Other inputs
+retain their existing host capture path. Measurements and restoration errors
+return through the calibration worker; cancellation cannot mask a restoration
+failure. This does not yet establish gain consistency across both phases,
+onboard DSP proposals or physical acoustic equivalence.
 
 All multibyte fields below are little-endian.
 

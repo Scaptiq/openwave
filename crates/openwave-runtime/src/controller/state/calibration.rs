@@ -7,6 +7,7 @@ use openwave_core::{
 pub(super) struct CalibrationSession {
     token: CalibrationToken,
     binding: CaptureBinding,
+    unit: Option<UnitId>,
     recording: Option<(CommandId, bool)>,
     floor: Option<Metrics>,
     proposal: Option<(Analysis, ToneProposal)>,
@@ -69,6 +70,15 @@ impl Controller {
         Ok(capture)
     }
 
+    fn calibration_unit(&self, source: &SourceId) -> Option<UnitId> {
+        self.store
+            .sources
+            .value()
+            .get(source)
+            .and_then(|row| self.bound_unit(row))
+            .filter(|unit| unit.profile == openwave_core::profiles::ProfileId::WaveXlrMk2)
+    }
+
     fn validate_calibration(&self, token: &CalibrationToken) -> Result<()> {
         let session = self
             .calibration
@@ -90,7 +100,9 @@ impl Controller {
                 "Calibration input generation or channels changed; repeat the measurements",
             ));
         }
-        if self.bindings.get(&token.node_name) != Some(&session.binding) {
+        if self.bindings.get(&token.node_name) != Some(&session.binding)
+            || self.calibration_unit(&token.source) != session.unit
+        {
             return Err(OperationError::new(
                 ErrorCode::Identity,
                 "Calibration source binding changed; repeat the measurements",
@@ -151,6 +163,7 @@ impl Controller {
             phase: CalibrationPhase::NoiseReady,
         });
         self.calibration = Some(CalibrationSession {
+            unit: self.calibration_unit(source),
             token,
             binding,
             recording: None,
@@ -181,6 +194,7 @@ impl Controller {
         }
         if let Err(error) = self.backend.dispatch(BackendCommand::RecordCalibration {
             token: token.clone(),
+            unit: session.unit,
             seconds: if speech {
                 analysis::SPEECH_SECONDS
             } else {

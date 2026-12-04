@@ -14,10 +14,12 @@ blocks. The probe regression covers all four selections, unsupported firmware
 and models, incomplete reads, no serial output and no writes. Linux run
 47399218553 and Nix source run 47399218821 found a fall-through into the
 status read after capture-tap output. An explicit flush/return fixes this;
-replacement acceptance is pending. This does not implement
-Auto Gain tap switching: the calibration worker still needs integration with
-the serialized device owner and restoration on completion/cancellation before
-raw MK.2 measurements can be claimed. Physical capture validation is outstanding.
+the corrected probe and three transaction fault regressions passed in Nix
+source run 47399985840 at `afeefea`. The following queue and calibration-worker
+integration is not covered by that acceptance. It binds the session to an exact
+MK.2 incarnation and runs each capture with temporary raw tap selection and
+restoration through the device owner. Full Auto Gain remains incomplete: gain
+consistency, onboard DSP proposals and physical capture validation are outstanding.
 
 Run 47394237804 at `49d1eec` failed during explicit VST3 bypass after its
 19 GTK cases passed. The retained PCM has the previous 0.0005 peak, then

@@ -182,15 +182,16 @@ impl ActiveWorkers {
                 return Err(error);
             }
         };
-        let (mut calibration, calibration_events) = match CalibrationWorker::start() {
-            Ok(value) => value,
-            Err(error) => {
-                let _ = devices.stop();
-                let _ = meters.stop();
-                let _ = mixer.stop();
-                return Err(error);
-            }
-        };
+        let (mut calibration, calibration_events) =
+            match CalibrationWorker::start_with_devices(devices.capture_client()) {
+                Ok(value) => value,
+                Err(error) => {
+                    let _ = devices.stop();
+                    let _ = meters.stop();
+                    let _ = mixer.stop();
+                    return Err(error);
+                }
+            };
         let health = match HealthMonitor::start(false, Arc::new(move || readiness.gaps())) {
             Ok(value) => value,
             Err(error) => {
@@ -455,9 +456,14 @@ impl Backend for NativeBackend {
                 .mixer
                 .set_capture_mute(node_name, binding, muted)?,
             BackendCommand::MeterTargets(targets) => self.active()?.meters.set_targets(targets)?,
-            BackendCommand::RecordCalibration { token, seconds } => {
-                self.active()?.calibration.record(token, seconds)?
-            }
+            BackendCommand::RecordCalibration {
+                token,
+                seconds,
+                unit,
+            } => self
+                .active()?
+                .calibration
+                .record_for_unit(token, seconds, unit)?,
             BackendCommand::CancelCalibration(token) => {
                 if let Some(active) = self.active.as_mut() {
                     active.calibration.cancel(&token)?;

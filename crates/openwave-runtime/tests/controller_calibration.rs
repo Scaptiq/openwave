@@ -230,8 +230,10 @@ impl Fixture {
                 BackendCommand::RecordCalibration {
                     token: actual,
                     seconds,
+                    unit,
                 } => {
                     assert_eq!(&actual, token);
+                    assert!(unit.is_none());
                     assert_eq!(seconds, if speech { 5 } else { 3 });
                     return id;
                 }
@@ -592,4 +594,84 @@ fn unsafe_measurements_reject_without_applying_and_shutdown_cancels_recording() 
     ));
     fixture.handle.wait_stopped().unwrap();
     assert_eq!(fixture.bytes(), before);
+}
+
+#[test]
+fn mk2_calibration_captures_exact_unit_and_expires_on_replacement() {
+    use openwave_core::{
+        profiles::ProfileId,
+        protocol::{ConfigBuffer, DeviceInfo},
+    };
+    let mut f = Fixture::new(Some(1));
+    let unit = UnitId {
+        profile: ProfileId::WaveXlrMk2,
+        bus: 1,
+        address: 2,
+        incarnation: 50,
+    };
+    let snapshot = UnitSnapshot {
+        id: unit,
+        info: DeviceInfo {
+            api: "fixture".into(),
+            firmware: "1.0.15".into(),
+            serial: "MK2-FIXTURE".into(),
+        },
+        state: Observation::Known(
+            ConfigBuffer::decode_vendor(unit.profile, &[0; 38], &[0; 2], &[0; 6])
+                .unwrap()
+                .state(),
+        ),
+        desired_mute: None,
+        input_peak: 0.0,
+        output_peak: 0.0,
+        errors: vec![],
+    };
+    f.incoming
+        .send(BackendEvent::Unit(snapshot.clone()))
+        .unwrap();
+    f.until(|s| s.units.iter().any(|u| u.id == unit));
+    f.capture
+        .properties
+        .insert("device.serial".into(), serde_json::json!("MK2-FIXTURE"));
+    f.graph(f.capture.clone());
+    f.until(|s| s.captures[0].properties.get("device.serial").is_some());
+    let token = f.start();
+    let request = f
+        .handle
+        .submit(AppCommand::RecordNoise {
+            token: token.clone(),
+        })
+        .unwrap();
+    loop {
+        if let BackendCommand::RecordCalibration {
+            token: actual,
+            seconds,
+            unit: actual_unit,
+        } = f.commands.recv_timeout(Duration::from_secs(3)).unwrap()
+        {
+            assert_eq!(actual, token);
+            assert_eq!(seconds, 3);
+            assert_eq!(actual_unit, Some(unit));
+            break;
+        }
+    }
+    f.complete(&token, metrics(-60.0));
+    assert!(matches!(f.outcome(request), CommandOutcome::Applied { .. }));
+    f.incoming.send(BackendEvent::UnitRetired(unit)).unwrap();
+    let mut replacement = snapshot;
+    replacement.id.incarnation += 1;
+    let replacement_id = replacement.id;
+    f.incoming.send(BackendEvent::Unit(replacement)).unwrap();
+    f.until(|s| {
+        s.units.iter().any(|u| u.id == replacement_id) && !s.units.iter().any(|u| u.id == unit)
+    });
+    assert!(matches!(
+        f.submit(AppCommand::RecordSpeech { token }),
+        CommandOutcome::Rejected(_)
+    ));
+    assert!(
+        !f.commands
+            .try_iter()
+            .any(|c| matches!(c, BackendCommand::RecordCalibration { .. }))
+    );
 }

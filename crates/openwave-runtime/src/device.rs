@@ -338,7 +338,7 @@ impl VendorDevice {
 
     /// Run under the serialized device owner, including the capture callback.
     /// The callback must honor cancellation; no other USB owner may run meanwhile.
-    /// This primitive is not yet connected to the calibration worker.
+    /// Used by the calibration worker through the incarnation-scoped capture queue.
     pub fn with_raw_capture<T>(&mut self, capture: impl FnOnce() -> Result<T>) -> Result<T> {
         use openwave_core::capture_tap::{self, CaptureTap};
         let before = self.read_capture_block()?;
