@@ -4,6 +4,7 @@
 #include <pipewire/pipewire.h>
 #include <pipewire/filter.h>
 #include <spa/param/latency-utils.h>
+#include <spa/param/buffers.h>
 #include <signal.h>
 #include <pthread.h>
 #include <inttypes.h>
@@ -196,7 +197,8 @@ static const struct pw_filter_events events = {
 int openwave_plugin_filter(const char *name, const char *owner, unsigned channels,
         unsigned rate, unsigned capacity, unsigned latency,
         process_fn callback, void *userdata) {
-    if (!name || !owner || !callback || channels < 1 || channels > 2 || !capacity) return 1;
+    if (!name || !owner || !callback || channels < 1 || channels > 2 || !capacity ||
+            capacity > INT32_MAX / sizeof(float)) return 1;
     struct worker worker = {.channels = channels, .rate = rate, .capacity = capacity,
         .process = callback, .userdata = userdata, .status = 1};
     const char *diagnostics = getenv("OPENWAVE_PLUGIN_DIAGNOSTICS");
@@ -213,6 +215,19 @@ int openwave_plugin_filter(const char *name, const char *owner, unsigned channel
             "node.virtual", "true", "node.rate", node_rate,
             "openwave.owner", owner, NULL), &events, &worker);
     if (!worker.filter) goto done;
+    /* A non-RT filter runs one graph cycle behind the data loop. The DSP port
+     * default is a single buffer, which alternates ownership between the two
+     * loops and can publish silence every other quantum. Require a ping-pong
+     * pair on every port, with bounded sample storage. */
+    uint8_t port_bytes[1024];
+    struct spa_pod_builder port_builder = SPA_POD_BUILDER_INIT(port_bytes, sizeof(port_bytes));
+    const struct spa_pod *port_params[1] = {spa_pod_builder_add_object(&port_builder,
+        SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers,
+        SPA_PARAM_BUFFERS_buffers, SPA_POD_Int(2),
+        SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(1),
+        SPA_PARAM_BUFFERS_size, SPA_POD_CHOICE_RANGE_Int((int32_t)(capacity * sizeof(float)),
+            (int32_t)sizeof(float), (int32_t)(capacity * sizeof(float))),
+        SPA_PARAM_BUFFERS_stride, SPA_POD_Int((int32_t)sizeof(float)))};
     const char *positions[2] = {channels == 1 ? "MONO" : "FL", "FR"};
     for (unsigned channel = 0; channel < channels; channel++) {
         char input[32], output[32];
@@ -221,11 +236,11 @@ int openwave_plugin_filter(const char *name, const char *owner, unsigned channel
         worker.inputs[channel] = pw_filter_add_port(worker.filter, PW_DIRECTION_INPUT,
             PW_FILTER_PORT_FLAG_MAP_BUFFERS, sizeof(unsigned),
             pw_properties_new(PW_KEY_FORMAT_DSP, "32 bit float mono audio",
-                PW_KEY_PORT_NAME, input, "audio.channel", positions[channel], NULL), NULL, 0);
+                PW_KEY_PORT_NAME, input, "audio.channel", positions[channel], NULL), port_params, 1);
         worker.outputs[channel] = pw_filter_add_port(worker.filter, PW_DIRECTION_OUTPUT,
             PW_FILTER_PORT_FLAG_MAP_BUFFERS, sizeof(unsigned),
             pw_properties_new(PW_KEY_FORMAT_DSP, "32 bit float mono audio",
-                PW_KEY_PORT_NAME, output, "audio.channel", positions[channel], NULL), NULL, 0);
+                PW_KEY_PORT_NAME, output, "audio.channel", positions[channel], NULL), port_params, 1);
         if (!worker.inputs[channel] || !worker.outputs[channel]) goto done;
     }
     if (!pw_loop_add_signal(pw_main_loop_get_loop(worker.loop), SIGINT, quit, &worker) ||

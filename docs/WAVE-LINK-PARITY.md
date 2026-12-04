@@ -225,6 +225,16 @@ acceptance. The smoke recorder now additionally checks 10 ms RMS windows at
 256-frame dropouts even when 100 ms peaks remain correct. The workflow explicitly
 runs the smoke-control example tests. Live continuity remains unverified.
 
+Run 47367516872 passed both peak-only live checks and reached GTK, where
+`plugin_edits_are_drafts_and_keep_instance_identity` failed its bypass assertion.
+Reanalysis of both recordings still fails all 200 RMS windows per channel.
+Stereo buffer retention alone therefore does not establish a working transport.
+PipeWire's default DSP buffer negotiation requests one buffer. The asynchronous
+worker now explicitly requests two bounded buffers per port, so ownership can
+alternate without depriving the graph of a buffer each other quantum. This
+change awaits the new RMS-gated Linux run; the GTK editor failure also remains
+open.
+
 Diagnostic run 47361553554 (before the ownership correction) recorded silence
 with both stereo links active at every stage: tone → fixture sink → plugin →
 recorder. Thus the failure snapshot no longer loses the recorder links, but it
