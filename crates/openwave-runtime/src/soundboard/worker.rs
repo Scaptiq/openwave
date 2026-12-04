@@ -19,6 +19,10 @@ pub const BLOCK_FRAMES: usize = 480;
 const QUEUE_CAPACITY: usize = 32;
 
 pub enum PlaybackCommand {
+    Configure {
+        gain: f32,
+        multiple: bool,
+    },
     TriggerConfigured {
         clip: Arc<Clip>,
         playback: Playback,
@@ -139,6 +143,10 @@ fn cancelled() -> OperationError {
 }
 fn execute(player: &mut Player, command: PlaybackCommand) -> Result<PlaybackReply> {
     match command {
+        PlaybackCommand::Configure { gain, multiple } => {
+            player.set_gain(gain)?;
+            player.set_multiple(multiple);
+        }
         PlaybackCommand::TriggerConfigured {
             clip,
             playback,

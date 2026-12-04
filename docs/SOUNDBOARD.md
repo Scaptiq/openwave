@@ -32,7 +32,12 @@ with at most 64 retained decoded clips and free-space checks. Stop, shutdown
 and destination changes cancel/join loading and stop the session before cache
 directories are removed. A command acknowledgement confirms renderer control,
 not audible output. Output failures are separately reported as controller issues.
-Live library gain/policy edits currently take effect on the next trigger.
+Live library gain/policy edits are forwarded to the running session without
+retriggering voices. Configuration changes are coalesced while its bounded
+queue drains, and worker errors remain visible. A ramp-source regression checks
+that changing master gain continues at the next frame and invalid settings
+preserve both gain and simultaneous-playback policy. That exact worker test
+passes in the Windows harness; Linux/controller verification is pending.
 The initial GTK Soundboard window is available from the application menu. It
 offers native file import/cancellation, app-channel selection, the four playback
 modes, trigger buttons and Stop all. Rendering does not submit mutations; edits

@@ -16,6 +16,8 @@ pub(super) struct SoundPlayer {
     target: NodeIdentity,
     cache: HashMap<String, Cached>,
     pending: Vec<(CommandId, mpsc::Receiver<Result<PlaybackReply>>)>,
+    configuration: (f32, bool),
+    configuration_reply: Option<mpsc::Receiver<Result<PlaybackReply>>>,
 }
 pub(super) struct LoadJob {
     id: CommandId,
@@ -187,6 +189,7 @@ impl Controller {
             multiple: library.multiple,
         })?;
         player.pending.push((id, reply));
+        player.configuration = (library.gain, library.multiple);
         self.requests
             .get_mut(&id)
             .expect("accepted playback")
@@ -246,6 +249,12 @@ impl Controller {
         for (id, result) in completed {
             self.finish_sound_playback(id, result);
         }
+        if let Err(error) = self.sync_sound_configuration() {
+            self.issue("soundboard-playback", error);
+            if let Err(error) = self.stop_sound_playback() {
+                self.issue("soundboard-playback", error);
+            }
+        }
         if !self.sound_load.as_ref().is_some_and(|job| {
             job.thread
                 .as_ref()
@@ -281,6 +290,8 @@ impl Controller {
                     target: job.target.clone(),
                     cache: HashMap::new(),
                     pending: Vec::new(),
+                    configuration: (1.0, false),
+                    configuration_reply: None,
                 });
             }
             let player = self.sound_player.as_mut().unwrap();
@@ -320,17 +331,59 @@ impl Controller {
 
     fn finish_sound_playback(&mut self, id: CommandId, result: Result<()>) {
         match result {
-            Ok(()) => self.finish(
-                id,
-                CommandOutcome::Applied {
-                    revision: self.view.revision,
-                },
-            ),
+            Ok(()) => {
+                self.clear_issue("soundboard-playback");
+                self.finish(
+                    id,
+                    CommandOutcome::Applied {
+                        revision: self.view.revision,
+                    },
+                );
+            }
             Err(error) => {
                 self.issue("soundboard-playback", &error);
                 self.finish(id, CommandOutcome::Rejected(error));
             }
         }
+    }
+
+    fn sync_sound_configuration(&mut self) -> Result<()> {
+        let Some(player) = &mut self.sound_player else {
+            return Ok(());
+        };
+        if let Some(reply) = &player.configuration_reply {
+            match reply.try_recv() {
+                Ok(result) => {
+                    result?;
+                    player.configuration_reply = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => return Ok(()),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Err(OperationError::unavailable(
+                        "Soundboard configuration worker stopped",
+                    ));
+                }
+            }
+        }
+        let Some(library) = &self.soundboard else {
+            return Ok(());
+        };
+        let next = (library.current().gain, library.current().multiple);
+        if player.configuration != next {
+            match player.session.submit(PlaybackCommand::Configure {
+                gain: next.0,
+                multiple: next.1,
+            }) {
+                Ok(reply) => {
+                    player.configuration = next;
+                    player.configuration_reply = Some(reply);
+                }
+                // Coalesce newer settings while the bounded control queue drains.
+                Err(error) if error.code == ErrorCode::Busy => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn stop_sound_playback(&mut self) -> Result<()> {

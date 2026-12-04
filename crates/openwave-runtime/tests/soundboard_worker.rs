@@ -34,6 +34,63 @@ fn audio(reply: Reply) -> (Box<[[f32; 2]; 480]>, usize) {
 }
 
 #[test]
+fn live_configuration_changes_gain_without_restarting_active_audio() {
+    let mut worker = PlaybackWorker::spawn().unwrap();
+    let samples: Vec<_> = (0..2000).map(|i| [i as f32 / 2000.0; 2]).collect();
+    receive(
+        worker
+            .submit(Command::Trigger {
+                clip: Arc::new(Clip::new("ramp".into(), samples).unwrap()),
+                playback: playback(),
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    let (_, voices) = audio(receive(worker.submit(Command::Render).unwrap()).unwrap());
+    assert_eq!(voices, 1);
+    receive(
+        worker
+            .submit(Command::Configure {
+                gain: 0.5,
+                multiple: true,
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    let (frames, voices) = audio(receive(worker.submit(Command::Render).unwrap()).unwrap());
+    assert_eq!(voices, 1);
+    assert_eq!(frames[0], [480.0 / 2000.0 * 0.5; 2]);
+    assert_eq!(frames[479], [959.0 / 2000.0 * 0.5; 2]);
+    assert!(
+        receive(
+            worker
+                .submit(Command::Configure {
+                    gain: f32::NAN,
+                    multiple: false
+                })
+                .unwrap()
+        )
+        .is_err()
+    );
+    receive(
+        worker
+            .submit(Command::Trigger {
+                clip: Arc::new(Clip::new("second".into(), vec![[0.0; 2]; 2000]).unwrap()),
+                playback: playback(),
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    let (frames, voices) = audio(receive(worker.submit(Command::Render).unwrap()).unwrap());
+    assert_eq!(
+        voices, 2,
+        "invalid gain must not change the simultaneous-playback policy"
+    );
+    assert_eq!(frames[0], [960.0 / 2000.0 * 0.5; 2]);
+    worker.shutdown().unwrap();
+}
+
+#[test]
 fn configured_trigger_applies_library_gain_and_cross_sound_policy_together() {
     let mut worker = PlaybackWorker::spawn().unwrap();
     for (name, multiple) in [("first", false), ("second", true)] {
