@@ -366,6 +366,93 @@ pub fn analyze_tone(floor: &Metrics, speech: &Metrics) -> Result<ToneProposal> {
     })
 }
 
+/// A complete replacement EQ template, evaluated at unchanged input gain.
+/// The separate low-cut switch is disabled because band one supplies the HPF.
+/// This is OpenWave's tone heuristic, not a reconstruction of Elgato's tuning.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mk2EqProposal {
+    pub equalizer: crate::hardware_eq::Equalizer,
+    pub low_cut: bool,
+    pub measured: MeasuredLevels,
+    pub shelf_boost_limited: bool,
+}
+
+pub fn propose_mk2_eq(floor: &Metrics, speech: &Metrics) -> Result<Mk2EqProposal> {
+    use crate::hardware_eq::{self, Band, Filter};
+    let (noise, quiet, loud) = analyze_levels(&floor.peaks_db, &speech.peaks_db, true)?;
+    let tone = analyze_tone(floor, speech)?;
+    if [floor, speech].into_iter().any(|m| {
+        [m.sub_db, m.voice_low_db, m.tilt_db]
+            .into_iter()
+            .any(|v| v > 0.0)
+    }) {
+        return Err(OperationError::invalid(
+            "Tone band energy cannot exceed total measured energy",
+        ));
+    }
+    let peak = speech
+        .peaks_db
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, f64::max);
+    if peak > -6.0 {
+        return Err(OperationError::invalid(
+            "Set microphone gain before configuring device EQ, then repeat calibration",
+        ));
+    }
+    // Limit nominal shelf boost using observed peak reserve and hardware's
+    // quarter-dB gain grid. This is not a bound on filtered waveform peaks:
+    // filter transients and the physical device response still need validation.
+    let shelf = tone.eq_high.min((-6.0 - peak).max(0.0));
+    let shelf = (shelf * 4.0).floor() / 4.0;
+    let neutral = Band {
+        enabled: false,
+        filter: Filter::Bell,
+        gain_db: 0.0,
+        frequency_hz: 1000.0,
+        q: std::f64::consts::FRAC_1_SQRT_2,
+    };
+    let bands = [
+        Band {
+            enabled: true,
+            filter: Filter::HighPass,
+            frequency_hz: f64::from(tone.lowcut),
+            ..neutral
+        },
+        Band {
+            frequency_hz: 250.0,
+            ..neutral
+        },
+        neutral,
+        Band {
+            enabled: shelf != 0.0,
+            filter: Filter::HighShelf,
+            frequency_hz: 4000.0,
+            gain_db: shelf,
+            ..neutral
+        },
+    ];
+    // Return the device-representable Q, frequency and gain, so the review and
+    // readback comparison refer to the same values the wire codec will send.
+    let mut bytes = [0; 38];
+    hardware_eq::set_enabled(&mut bytes, true);
+    for (index, band) in bands.into_iter().enumerate() {
+        band.write(&mut bytes, index)?;
+    }
+    let equalizer = hardware_eq::decode(&bytes)
+        .ok_or_else(|| OperationError::invalid("Proposed EQ is not representable on MK.2"))?;
+    Ok(Mk2EqProposal {
+        equalizer,
+        low_cut: false,
+        measured: MeasuredLevels {
+            floor_db: round_tenth(noise),
+            quiet_voice_db: round_tenth(quiet),
+            loud_voice_db: round_tenth(loud),
+        },
+        shelf_boost_limited: shelf < tone.eq_high,
+    })
+}
+
 /// Preserve the original order statistic: index floor(n*p/100), capped at n-1.
 /// In particular the 90th percentile of 300 values is element 270, not 269.
 fn percentile(ordered: &[f64], pct: usize) -> f64 {

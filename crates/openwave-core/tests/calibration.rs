@@ -312,3 +312,75 @@ fn mk2_dynamics_rejects_unrepresentable_quiet_speech_and_bad_measurements() {
     }
     assert!(propose_mk2_dynamics(&[-20.0; 180], &[-1.0; 300]).is_err());
 }
+
+#[test]
+fn mk2_eq_proposal_protects_deep_voice_and_roundtrips_exact_hardware_values() {
+    use openwave_core::{
+        calibration::propose_mk2_eq,
+        hardware_eq::{self, Filter},
+    };
+    let mut floor = tone(1.0, -2.0, -30.0, -15.0);
+    floor.peaks_db = vec![-65.0; 180];
+    let mut speech = tone(1.0, -20.0, -8.0, -40.0);
+    speech.peaks_db = vec![-20.0; 300];
+    for deep in [false, true] {
+        speech.voice_low_db = if deep { -8.0 } else { -20.0 };
+        let proposed = propose_mk2_eq(&floor, &speech).unwrap();
+        let eq = proposed.equalizer;
+        assert!(eq.enabled);
+        assert!(
+            !proposed.low_cut,
+            "do not stack the separate low-cut filter"
+        );
+        assert_eq!(eq.bands[0].filter, Filter::HighPass);
+        assert_eq!(eq.bands[0].frequency_hz, if deep { 80.0 } else { 120.0 });
+        assert!(!eq.bands[1].enabled && !eq.bands[2].enabled);
+        assert_eq!(eq.bands[3].filter, Filter::HighShelf);
+        assert_eq!(eq.bands[3].gain_db, 4.0);
+        assert!(!proposed.shelf_boost_limited);
+        let mut bytes = [0xa5; 38];
+        let original = bytes;
+        hardware_eq::set_enabled(&mut bytes, eq.enabled);
+        for (index, band) in eq.bands.into_iter().enumerate() {
+            band.write(&mut bytes, index).unwrap();
+        }
+        assert_eq!(hardware_eq::decode(&bytes), Some(eq));
+        assert_eq!(&bytes[3..18], &original[3..18]);
+        assert_eq!(&bytes[..2], &original[..2]);
+        assert_eq!(bytes[2] & !1, original[2] & !1);
+        for index in [18, 23, 28, 33] {
+            assert_eq!(bytes[index] & 0xf0, original[index] & 0xf0);
+        }
+    }
+}
+
+#[test]
+fn mk2_eq_limits_nominal_boost_and_rejects_bad_or_unready_measurements() {
+    use openwave_core::calibration::propose_mk2_eq;
+    let mut floor = tone(1.0, -15.0, -30.0, -15.0);
+    floor.peaks_db = vec![-65.0; 180];
+    let mut speech = tone(1.0, -20.0, -20.0, -40.0);
+    speech.peaks_db = vec![-20.0; 300];
+    speech.peaks_db[0] = -8.1;
+    let proposed = propose_mk2_eq(&floor, &speech).unwrap();
+    assert_eq!(proposed.equalizer.bands[3].gain_db, 2.0);
+    assert!(proposed.shelf_boost_limited);
+    speech.tilt_db = -5.0;
+    assert_eq!(
+        propose_mk2_eq(&floor, &speech).unwrap().equalizer.bands[3].gain_db,
+        -4.0
+    );
+    speech.tilt_db = -15.0;
+    assert!(!propose_mk2_eq(&floor, &speech).unwrap().equalizer.bands[3].enabled);
+    for invalid in [f64::NAN, 1.0] {
+        speech.tilt_db = invalid;
+        assert!(propose_mk2_eq(&floor, &speech).is_err());
+    }
+    speech.tilt_db = -15.0;
+    for peak in [-5.9, 0.0, f64::INFINITY] {
+        speech.peaks_db[0] = peak;
+        assert!(propose_mk2_eq(&floor, &speech).is_err());
+    }
+    speech.peaks_db.clear();
+    assert!(propose_mk2_eq(&floor, &speech).is_err());
+}

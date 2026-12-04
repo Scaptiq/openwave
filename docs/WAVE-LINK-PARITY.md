@@ -7,6 +7,20 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+The core now derives an explicit complete MK.2 EQ replacement proposal from
+validated raw level/tone measurements: an 80/120 Hz high-pass using OpenWave's
+existing deep-voice/room-rumble heuristic, two disabled neutral bell bands and a
+4 kHz high shelf bounded to +/-4 dB. It proposes disabling the separate low-cut
+switch to avoid stacking it with that high-pass. Positive shelf gain is further
+limited by observed peak reserve and rounded down to quarter dB; peaks above
+-6 dBFS require gain adjustment and new measurements first. This limits nominal
+boost, not filtered waveform transients or the unmeasured physical response.
+The candidate is normalized through the actual wire codec, including Q. Sixteen
+local calibration tests pass, covering deep-voice protection, malformed inputs,
+nominal boost limits and exact wire roundtrip/reserved-bit preservation. The EQ
+candidate is not yet presented or applied; guarded application, review and
+physical/acoustic validation remain outstanding.
+
 Nix source run 47407985864 at `0cf7285` passed the integrated dynamics
 controller review/acceptance/change-expiration test and all three device
 application/queue fault tests. The sidebar intent GTK case is compiled but
