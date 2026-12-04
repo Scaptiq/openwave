@@ -6,6 +6,7 @@ use std::{
 
 use adw::prelude::*;
 use openwave_core::{
+    hardware_dsp::DspParameter,
     model::{AppSnapshot, DeviceSetting, Lifecycle, PreferencesEdit, UnitId, UnitSnapshot},
     protocol::KnobMode,
 };
@@ -34,6 +35,7 @@ pub struct Sidebar {
     voice_tune: adw::SwitchRow,
     voice_tune_strength: DeviceSlider,
     hardware_clipguard: adw::SwitchRow,
+    hardware_dynamics: Vec<(DspParameter, DeviceSlider)>,
     compressor: adw::SwitchRow,
     knob: gtk::Label,
     knob_row: adw::ActionRow,
@@ -165,6 +167,22 @@ impl Sidebar {
             .subtitle("On-device protection; requires MK.2 firmware 1.0.15 or newer")
             .build();
         microphone.add(&hardware_clipguard);
+        let hardware_dynamics: Vec<_> = DspParameter::ALL
+            .into_iter()
+            .map(|parameter| {
+                let (low, high, step) = parameter.bounds();
+                let slider = DeviceSlider::new(
+                    parameter.title(),
+                    8,
+                    parameter.title(),
+                    &gtk::Adjustment::new(low, low, high, step, step * 10.0, 0.0),
+                    |_, value| format!("{value}"),
+                );
+                slider.value_row.set_subtitle(parameter.suffix());
+                slider.add_to(&microphone);
+                (parameter, slider)
+            })
+            .collect();
         let voice_tune_strength = DeviceSlider::new(
             "Voice Tune Strength",
             8,
@@ -305,6 +323,24 @@ impl Sidebar {
                 }
             });
         }
+        for (parameter, slider) in &hardware_dynamics {
+            let parameter = *parameter;
+            let interaction = interaction.clone();
+            let submit = submit.clone();
+            slider.connect_changed(move |value| {
+                let unit = interaction.selected()?;
+                if !unit.profile.profile().has_wave_fx() {
+                    return None;
+                }
+                let value = parameter.normalize(value).ok()?;
+                submit(AppCommand::SetDeviceSetting {
+                    unit,
+                    setting: DeviceSetting::HardwareDsp(parameter, value),
+                    timing: EditTiming::Debounced,
+                });
+                Some((unit, value))
+            });
+        }
         for (slider, kind) in [
             (&gain, Slider::Gain),
             (&headphone, Slider::Headphone),
@@ -443,6 +479,7 @@ impl Sidebar {
             voice_tune,
             voice_tune_strength,
             hardware_clipguard,
+            hardware_dynamics,
             compressor,
             knob,
             knob_row,
@@ -532,6 +569,9 @@ impl Sidebar {
         self.expander.set_visible(has_wave_fx);
         self.voice_tune.set_visible(has_wave_fx);
         self.hardware_clipguard.set_visible(has_wave_fx);
+        for (_, slider) in &self.hardware_dynamics {
+            slider.set_visible(has_wave_fx);
+        }
         self.voice_tune_strength.set_visible(has_wave_fx);
         self.compressor.set_visible(has_wave_fx);
         self.low_z
@@ -589,6 +629,7 @@ impl Sidebar {
         let mut voice_tune = state.and_then(|state| state.voice_tune);
         let mut voice_tune_strength = state.and_then(|state| state.voice_tune_strength);
         let mut hardware_clipguard = state.and_then(|state| state.hardware_clipguard);
+        let mut hardware_dynamics = state.and_then(|state| state.hardware_dynamics.clone());
         let mut compressor = state.and_then(|state| state.compressor);
         let mut monitor = state.and_then(|state| state.monitor_mix);
         if let Some(intents) = unit.and_then(|unit| snapshot.unit_intents.get(&unit.id)) {
@@ -601,6 +642,11 @@ impl Sidebar {
                     DeviceSetting::LowCut(value) => low_cut = Some(value),
                     DeviceSetting::Expander(value) => expander = Some(value),
                     DeviceSetting::VoiceTune(value) => voice_tune = Some(value),
+                    DeviceSetting::HardwareDsp(parameter, value) => {
+                        if let Some(dynamics) = hardware_dynamics.as_mut() {
+                            dynamics.insert(parameter, value);
+                        }
+                    }
                     DeviceSetting::VoiceTuneStrength(value) => voice_tune_strength = Some(value),
                     DeviceSetting::HardwareClipGuard(value) => hardware_clipguard = Some(value),
                     DeviceSetting::Compressor(value) => compressor = Some(value),
@@ -654,6 +700,17 @@ impl Sidebar {
             voice_tune == Some(true),
         );
         self.compressor.set_sensitive(compressor.is_some());
+        for (parameter, slider) in &self.hardware_dynamics {
+            slider.render(
+                unit.and_then(|unit| {
+                    hardware_dynamics
+                        .as_ref()?
+                        .get(parameter)
+                        .map(|value| (unit.id, *value))
+                }),
+                true,
+            );
+        }
         self.compressor.set_active(compressor.unwrap_or(false));
         self.monitor.render(
             unit.and_then(|unit| monitor.map(|raw| (unit.id, f64::from(raw)))),

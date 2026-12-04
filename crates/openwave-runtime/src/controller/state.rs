@@ -26,6 +26,7 @@ enum SettingField {
     VoiceTune,
     VoiceTuneStrength,
     HardwareClipGuard,
+    HardwareDsp(openwave_core::hardware_dsp::DspParameter),
     Compressor,
     Monitor,
 }
@@ -41,6 +42,7 @@ fn setting_field(setting: DeviceSetting) -> SettingField {
         DeviceSetting::VoiceTune(_) => SettingField::VoiceTune,
         DeviceSetting::VoiceTuneStrength(_) => SettingField::VoiceTuneStrength,
         DeviceSetting::HardwareClipGuard(_) => SettingField::HardwareClipGuard,
+        DeviceSetting::HardwareDsp(parameter, _) => SettingField::HardwareDsp(parameter),
         DeviceSetting::Compressor(_) => SettingField::Compressor,
         DeviceSetting::MonitorMix(_) => SettingField::Monitor,
     }

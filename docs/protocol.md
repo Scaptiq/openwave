@@ -82,6 +82,27 @@ OpenWave's native implementation has passed device-free protocol, transport and 
 
 ## Engineer-only probe
 
+### MK.2 hardware dynamics
+
+On verified MK.2 firmware 1.0.15 or later in the 1.x family, OpenWave exposes the following fields in settings block 4. Every observed dynamics field must be within its documented range before parameter edits are admitted. Unknown layouts remain read-only for these parameters. Writes preserve enable flags, Voice Tune, EQ and all unrelated bytes.
+
+| Bytes | Field | Encoding | Range |
+|---|---|---|---|
+| 3 | Expander threshold | signed byte, dB | -60 to -1 |
+| 4 | Expander ratio | unsigned byte / 16 | 1 to 3 |
+| 5–6 | Expander attack | uint16 little endian, ms | 1 to 200 |
+| 7–8 | Expander release | uint16 little endian, ms | 10 to 1000 |
+| 9 | Expander maximum reduction | unsigned byte, dB | 0 to 60 |
+| 11 | Compressor threshold | signed byte, dB | -60 to -1 |
+| 12 | Compressor ratio | unsigned byte | 1 to 20 |
+| 13–14 | Compressor attack | uint16 little endian, ms | 1 to 300 |
+| 15–16 | Compressor release | uint16 little endian, ms | 50 to 1000 |
+| 17 | Compressor makeup | unsigned byte, dB | 0 to 20 |
+
+Source: [OpenXLR's recorded dynamics layout, revision 7f2f512](https://github.com/emaspa/openxlr/blob/7f2f512b312851a044bd08b6da607b4c218a64bf/docs/wave-xlr-pro-protocol.md#14-compressor-and-expander-on-the-unit-2026-11-01). OpenWave's codec is independently implemented. Upstream measured field writes on Wave:3 MK.2 and observed matching MK.2-family defaults; this is not local Wave XLR MK.2 acoustic verification. Software tests cover wire examples, bounds, unknown firmware/layout rejection and preservation of other fields.
+
+### Probe commands
+
 Use the native [`openwave-probe`](../crates/openwave-runtime/src/probe.rs) executable with dependencies and USB permissions already configured. From a source checkout, first build the sibling executables with `cargo build --locked --workspace --bins`, then use `target/debug/openwave-probe` in place of `openwave-probe` below. The probe has no per-unit selection flag: it connects to the first supported unit in bus/address order. **Use only one connected supported unit when investigating a specific device**, and verify the printed model, VID:PID and bus/address before proceeding. Do not use it as a multi-device control interface.
 
 Read-oriented commands:

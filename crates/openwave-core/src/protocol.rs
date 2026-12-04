@@ -62,6 +62,7 @@ pub struct DeviceState {
     pub voice_tune: Option<bool>,
     pub voice_tune_strength: Option<u16>,
     pub hardware_clipguard: Option<bool>,
+    pub hardware_dynamics: Option<crate::hardware_dsp::Dynamics>,
     pub compressor: Option<bool>,
     pub monitor_mix: Option<u16>,
     pub knob_mode: KnobMode,
@@ -180,6 +181,10 @@ impl ConfigBuffer {
                 voice_tune: profile.has_wave_fx().then(|| self.bytes[1] & 0x40 != 0),
                 voice_tune_strength: profile.has_wave_fx().then(|| u16::from(self.bytes[10])),
                 hardware_clipguard: self.mk2_limiter_layout.then(|| self.bytes[2] & 0x10 == 0),
+                hardware_dynamics: self
+                    .mk2_limiter_layout
+                    .then(|| crate::hardware_dsp::decode(&self.bytes))
+                    .flatten(),
                 compressor: profile.has_wave_fx().then(|| self.bytes[1] & 0x80 != 0),
                 monitor_mix: Some(u16::from(self.monitor[0])),
                 knob_mode: KnobMode::None,
@@ -202,6 +207,7 @@ impl ConfigBuffer {
             voice_tune: None,
             voice_tune_strength: None,
             hardware_clipguard: None,
+            hardware_dynamics: None,
             compressor: None,
             monitor_mix: p
                 .off_monitor_mix
@@ -239,6 +245,17 @@ impl ConfigBuffer {
                     self.bytes[1] = (self.bytes[1] & !0x40) | (u8::from(value) << 6);
                 }
                 DeviceSetting::VoiceTuneStrength(value) => self.bytes[10] = value as u8,
+                DeviceSetting::HardwareDsp(parameter, value) => {
+                    if !self.mk2_limiter_layout
+                        || crate::hardware_dsp::decode(&self.bytes).is_none()
+                    {
+                        return Err(OperationError::new(
+                            ErrorCode::Unsupported,
+                            "Unknown MK.2 dynamics layout or firmware",
+                        ));
+                    }
+                    parameter.write(&mut self.bytes, value)?;
+                }
                 DeviceSetting::HardwareClipGuard(value) => {
                     if !self.mk2_limiter_layout {
                         return Err(OperationError::new(
@@ -277,6 +294,7 @@ impl ConfigBuffer {
             | DeviceSetting::VoiceTune(_)
             | DeviceSetting::VoiceTuneStrength(_)
             | DeviceSetting::HardwareClipGuard(_)
+            | DeviceSetting::HardwareDsp(_, _)
             | DeviceSetting::Compressor(_) => {
                 unreachable!("legacy profiles have no Wave FX controls")
             }
@@ -314,6 +332,12 @@ pub fn validate_setting(profile: ProfileId, setting: DeviceSetting) -> Result<De
         DeviceSetting::LowCut(_) if !p.has_low_cut() => return Err(unsupported("low cut")),
         DeviceSetting::Expander(_) if !p.has_wave_fx() => return Err(unsupported("expander")),
         DeviceSetting::VoiceTune(_) if !p.has_wave_fx() => return Err(unsupported("voice tune")),
+        DeviceSetting::HardwareDsp(_, _) if !p.has_wave_fx() => {
+            return Err(unsupported("hardware dynamics"));
+        }
+        DeviceSetting::HardwareDsp(parameter, value) => {
+            DeviceSetting::HardwareDsp(parameter, parameter.normalize(value)?)
+        }
         DeviceSetting::HardwareClipGuard(_) if !p.has_wave_fx() => {
             return Err(unsupported("hardware Clipguard"));
         }

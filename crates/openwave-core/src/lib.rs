@@ -1,5 +1,6 @@
 pub mod calibration;
 pub mod effects;
+pub mod hardware_dsp;
 pub mod health;
 pub mod model;
 pub mod profiles;

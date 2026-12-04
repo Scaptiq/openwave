@@ -75,6 +75,7 @@ impl Controller {
                             None
                         },
                         hardware_clipguard: state.hardware_clipguard,
+                        hardware_dynamics: state.hardware_dynamics.clone(),
                         compressor: if profile.has_wave_fx() {
                             state.compressor
                         } else {
@@ -267,6 +268,13 @@ impl Controller {
         }
 
         let mut superseded = HashSet::new();
+        for entry in &resolved.selected {
+            if let Some(dynamics) = &entry.patch.hardware_dynamics {
+                superseded.extend(dynamics.keys().map(|parameter| {
+                    PendingKey::Device(entry.unit, SettingField::HardwareDsp(*parameter))
+                }));
+            }
+        }
         superseded.extend(recalled_fx.into_iter().map(PendingKey::Fx));
         for entry in &resolved.selected {
             for (present, field) in [
@@ -505,6 +513,26 @@ impl Controller {
                     settings.push(DeviceSetting::VoiceTuneStrength(strength));
                 } else {
                     skip("voice tune strength", "Unsupported by this profile");
+                }
+            }
+            if let Some(dynamics) = &patch.hardware_dynamics {
+                if self
+                    .units
+                    .get(&unit)
+                    .and_then(|unit| unit.state.known())
+                    .and_then(|state| state.hardware_dynamics.as_ref())
+                    .is_some()
+                {
+                    settings.extend(
+                        dynamics.iter().map(|(parameter, value)| {
+                            DeviceSetting::HardwareDsp(*parameter, *value)
+                        }),
+                    );
+                } else {
+                    skip(
+                        "hardware dynamics",
+                        "Unsupported or unknown firmware/layout",
+                    );
                 }
             }
             if let Some(enabled) = patch.hardware_clipguard {

@@ -101,6 +101,8 @@ pub struct HardwarePatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hardware_clipguard: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub hardware_dynamics: Option<crate::hardware_dsp::Dynamics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub compressor: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub monitor_mix: Option<u16>,
@@ -242,6 +244,13 @@ impl HardwarePatch {
             voice_tune: boolean(&mut map, "voice_tune")?,
             voice_tune_strength: integer(&mut map, "voice_tune_strength")?,
             hardware_clipguard: boolean(&mut map, "hardware_clipguard")?,
+            hardware_dynamics: map
+                .remove("hardware_dynamics")
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|error| {
+                    OperationError::invalid(format!("Invalid hardware dynamics: {error}"))
+                })?,
             compressor: boolean(&mut map, "compressor")?,
             monitor_mix: integer(&mut map, "monitor_mix")?,
         };
@@ -252,6 +261,11 @@ impl HardwarePatch {
     pub fn validate(&self) -> Result<()> {
         if let Some(value) = self.hp_volume_db {
             finite(value, -128.0, 0.0, "hp_volume_db")?;
+        }
+        if let Some(dynamics) = &self.hardware_dynamics {
+            for (parameter, value) in dynamics {
+                parameter.normalize(*value)?;
+            }
         }
         Ok(())
     }
