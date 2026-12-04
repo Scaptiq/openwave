@@ -7,6 +7,17 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Installed run 47405970413 at `3bc08a7` passed 21 GTK tests and all 23 strict
+PCM reports (96,000 checked frames each, 480-frame RMS windows). The gain-review
+screenshot has readable current/proposed gain and separate actions, but also
+reveals the preceding dialog still visible underneath. Thus it is not complete
+visual acceptance. Libadwaita 1.5's [dialog implementation](https://raw.githubusercontent.com/GNOME/libadwaita/1.5.0/src/adw-dialog.c)
+opens the sheet on its second mapped frame; closing before that can be followed
+by the delayed opening. Calibration dialogs now recheck their generation after
+those frames and force-close if superseded. The GTK case asserts exactly one
+open dialog after rapid gain and dynamics review transitions. This correction
+awaits Linux/visual verification. No PCM tolerances were changed.
+
 Both workflows at `2bf579f` failed compilation because the sidebar's exhaustive
 pending-intent match omitted `CalibrationDynamics`. The sidebar now projects
 that proposal onto the expander/compressor switches and all dynamics sliders,

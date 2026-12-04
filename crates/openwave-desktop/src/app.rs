@@ -1155,6 +1155,25 @@ impl AppUi {
             };
             ui.submit_command(command);
         });
+        // Libadwaita 1.5 opens a newly mapped dialog on its second frame.
+        // A close before then can be followed by that delayed opening. Recheck
+        // ownership after those frames so rapid phase changes cannot leave a
+        // superseded dialog behind the current one. Response handlers already
+        // reject the old generation, including this forced close's response.
+        let weak = Rc::downgrade(self);
+        let mut mapped_frames = 0;
+        dialog.add_tick_callback(move |dialog, _| {
+            mapped_frames += 1;
+            if mapped_frames < 3 {
+                return glib::ControlFlow::Continue;
+            }
+            if weak.upgrade().is_none_or(|ui| {
+                ui.calibration_generation.get() != generation || ui.shutdown_requested.get()
+            }) {
+                dialog.force_close();
+            }
+            glib::ControlFlow::Break
+        });
         self.window.present();
         dialog.present(Some(&self.window));
         *self.calibration_dialog.borrow_mut() = Some(dialog);
@@ -1277,6 +1296,11 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
+            assert_eq!(
+                ui.window.dialogs().n_items(),
+                1,
+                "superseded calibration dialog remained open"
+            );
             assert!(
                 std::process::Command::new("timeout")
                     .args([
@@ -1314,6 +1338,11 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
+            assert_eq!(
+                ui.window.dialogs().n_items(),
+                1,
+                "rapid dynamics review stacked dialogs"
+            );
             assert!(
                 std::process::Command::new("timeout")
                     .args([
