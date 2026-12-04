@@ -82,7 +82,24 @@ OpenWave's native implementation has passed device-free protocol, transport and 
 
 ## Engineer-only probe
 
-### MK.2 hardware dynamics
+### MK.2 hardware equalizer codec
+
+The separate `hardware_eq` core codec implements the four five-byte EQ bands at
+offsets 18, 23, 28 and 33 and the master enable at byte 2 bit 0. Band flags retain
+their unknown upper nibble; gain uses signed quarter-dB units, frequency uses
+little-endian Hz and Q uses signed `round(64 * log10(Q))`. The MK.2 ranges are
+±20 dB, 20–20000 Hz and Q 0.1–10. Invalid observed values are rejected and finite
+requested values are bounded before encoding. Tests cover all filter types,
+unrelated-bit preservation and every supported gain/Q wire pair.
+
+This codec is not yet connected to device commands, scene recall or the UI;
+hardware EQ is therefore not yet an available OpenWave control. Firmware gating
+must be applied by the device layer before integrating writes. No EQ hardware
+write or acoustic validation has been performed locally. The wire facts come from
+[the recorded EQ layout](https://github.com/emaspa/openxlr/blob/7f2f512b312851a044bd08b6da607b4c218a64bf/docs/mk2-eq-findings.md);
+the codec is independently implemented.
+
+### MK.2 compressor and expander parameters
 
 On verified MK.2 firmware 1.0.15 or later in the 1.x family, OpenWave exposes the following fields in settings block 4. Every observed dynamics field must be within its documented range before parameter edits are admitted. Unknown layouts remain read-only for these parameters. Writes preserve enable flags, Voice Tune, EQ and all unrelated bytes.
 
