@@ -5,6 +5,26 @@ The target remains a usable Linux equivalent with verified Wave XLR MK.2 support
 not just settings-byte compatibility. A passing software test does not establish
 hardware behavior or acoustic equivalence.
 
+## Latest completed integration acceptance
+
+[Run 47377222283](https://github.com/Scaptiq/openwave/actions/runs/47377222283)
+at `99921fe` completed successfully on Linux. It covers the installed app,
+16 isolated GTK tests, strict stereo PCM continuity for app EQ and VST3/bypass,
+master gain, actual keyboard-driven output selection, two simultaneous outputs,
+output removal/reconnect, mute restoration, scenes, repaired links and restart.
+The routing regression also checks that changing only an effect's display name
+preserves its live worker and both mix routes. This supersedes older pending
+acceptance statements for those cases at that commit, not for later edits.
+The subsequent inline name editor still awaits its own completed run.
+
+This is not a reliability or hardware-completion claim. Run 47376854537 at
+`ec44f32` failed app-EQ PCM with a brief dropout followed by a transient peak;
+its diagnostic logger could not find `stdbuf` in the private PATH. Commit
+`f1401bc` exposes that required executable and retains line-buffered `pw-top`
+logging across the entire smoke session for subsequent investigation. Hardware
+MK.2 acceptance and the wider feature gaps below remain open. The Nix job still
+tests an upstream prebuilt package, not the fork's implementation.
+
 ## Reference and scope
 
 Elgato's [Wave Link 3 overview](https://www.elgato.com/us/en/explorer/products/wave/wave-link-30-redefining-creator-audio-control/)
