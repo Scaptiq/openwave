@@ -237,3 +237,26 @@ fn mk2_gain_candidate_reports_limits_and_refuses_unrecoverable_measurements() {
     }
     assert!(propose_mk2_gain(&vec![-20.0; 60], &vec![-3.0; 60], 30).is_err());
 }
+
+#[test]
+fn mk2_auto_gain_can_raise_clear_quiet_speech_but_cannot_improve_poor_snr() {
+    use openwave_core::calibration::propose_mk2_gain;
+    let floor = vec![-85.0; 60];
+    let speech = vec![-55.0; 60];
+    assert!(
+        analyze(&floor, &speech).is_err(),
+        "host effects still need usable input gain"
+    );
+    let gain = propose_mk2_gain(&floor, &speech, 10).unwrap();
+    assert_eq!(gain.proposed_db, 53);
+    assert_eq!(gain.predicted_loud_voice_dbfs, -12.0);
+    assert!(!gain.hardware_limited);
+    assert!(
+        propose_mk2_gain(&vec![-65.0; 60], &speech, 10).is_err(),
+        "gain cannot repair insufficient signal-to-noise ratio"
+    );
+    let upper = propose_mk2_gain(&floor, &speech, 60).unwrap();
+    assert_eq!(upper.proposed_db, 80);
+    assert!(upper.hardware_limited);
+    assert_eq!(upper.predicted_loud_voice_dbfs, -35.0);
+}

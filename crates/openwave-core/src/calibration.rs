@@ -67,20 +67,15 @@ pub fn propose_mk2_gain(
             "MK.2 microphone gain must be 0..80 dB",
         ));
     }
-    let analysis = analyze(floor_peaks_db, speech_peaks_db)?;
+    let (floor, _, loud_voice) = analyze_levels(floor_peaks_db, speech_peaks_db, false)?;
     let peak = speech_peaks_db
         .iter()
         .copied()
         .fold(f64::NEG_INFINITY, f64::max);
-    let mut floor_ordered = floor_peaks_db.to_vec();
-    floor_ordered.sort_unstable_by(f64::total_cmp);
-    let floor = percentile(&floor_ordered, 50);
     // Aim for -12 dBFS loud speech, but retain at least 6 dB for the loudest
     // observed transient and do not boost the measured noise above -25 dBFS.
     // Floor integer gain so quantization cannot consume the requested reserve.
-    let change = (-12.0 - analysis.measured.loud_voice_db)
-        .min(-6.0 - peak)
-        .min(-25.0 - floor);
+    let change = (-12.0 - loud_voice).min(-6.0 - peak).min(-25.0 - floor);
     let desired = (f64::from(current_db) + change).floor();
     let proposed_db = desired.clamp(0.0, 80.0) as u16;
     let actual_change = f64::from(proposed_db) - f64::from(current_db);
@@ -95,7 +90,7 @@ pub fn propose_mk2_gain(
         proposed_db,
         measured_peak_dbfs: peak,
         predicted_peak_dbfs,
-        predicted_loud_voice_dbfs: analysis.measured.loud_voice_db + actual_change,
+        predicted_loud_voice_dbfs: loud_voice + actual_change,
         hardware_limited: !(0.0..=80.0).contains(&desired),
     })
 }
@@ -285,7 +280,11 @@ fn round_tenth(value: f64) -> f64 {
     (rounded as f64 / 10.0).copysign(value)
 }
 
-pub fn analyze(floor_peaks_db: &[f64], speech_peaks_db: &[f64]) -> Result<Analysis> {
+fn analyze_levels(
+    floor_peaks_db: &[f64],
+    speech_peaks_db: &[f64],
+    require_usable_level: bool,
+) -> Result<(f64, f64, f64)> {
     for peaks in [floor_peaks_db, speech_peaks_db] {
         if peaks.len() < MIN_WINDOWS {
             return Err(OperationError::invalid(
@@ -329,7 +328,7 @@ pub fn analyze(floor_peaks_db: &[f64], speech_peaks_db: &[f64]) -> Result<Analys
     voiced.sort_unstable_by(f64::total_cmp);
     let quiet_voice = percentile(&voiced, 10);
     let loud_voice = percentile(&voiced, 90);
-    if loud_voice < -45.0 || quiet_voice < -58.0 {
+    if require_usable_level && (loud_voice < -45.0 || quiet_voice < -58.0) {
         return Err(OperationError::invalid(
             "Speech is too quiet; move closer or increase hardware gain, then try again.",
         ));
@@ -339,6 +338,11 @@ pub fn analyze(floor_peaks_db: &[f64], speech_peaks_db: &[f64]) -> Result<Analys
             "Speech is too close to the noise floor; reduce room noise or move closer.",
         ));
     }
+    Ok((floor, quiet_voice, loud_voice))
+}
+
+pub fn analyze(floor_peaks_db: &[f64], speech_peaks_db: &[f64]) -> Result<Analysis> {
+    let (floor, quiet_voice, loud_voice) = analyze_levels(floor_peaks_db, speech_peaks_db, true)?;
     let gate_thresh = (floor + 8.0).min(quiet_voice - 6.0).clamp(-70.0, -20.0);
     let validated = FxSettings {
         gate: true,

@@ -7,6 +7,14 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Nix source run 47402646509 at `e47d8bb` passed both the retained-description
+lease-release regression and the previously failing original-user lease retry.
+The full installed workflow is still pending. Auto Gain level analysis now
+permits clear quiet speech to request more hardware gain while retaining
+signal-to-noise, clipping and measurement-validity checks. Host-effect analysis
+still refuses unusably quiet input. Twelve local calibration tests pass; UI and
+controlled hardware application of the gain candidate remain unfinished.
+
 The core now computes a one-time MK.2 gain candidate. OpenWave's documented
 policy targets -12 dBFS loud speech, caps the highest observed transient at
 -6 dBFS and projected median noise at -25 dBFS, rounds gain downward to integer
