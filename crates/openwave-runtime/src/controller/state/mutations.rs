@@ -25,6 +25,77 @@ impl Controller {
     }
     fn execute(&mut self, id: CommandId, command: AppCommand) -> Result<()> {
         match command {
+            AppCommand::CreateSoundCategory { name } => {
+                self.edit_soundboard_library(|library| {
+                    library
+                        .categories
+                        .push(openwave_core::soundboard::library::Category {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            name: name.trim().to_owned(),
+                        });
+                    Ok(())
+                })?;
+            }
+            AppCommand::RenameSoundCategory { expected, name } => {
+                self.edit_soundboard_library(|library| {
+                    let category = library
+                        .categories
+                        .iter_mut()
+                        .find(|category| category.id == expected.id)
+                        .ok_or_else(|| OperationError::unavailable("Category was removed"))?;
+                    if *category != expected {
+                        return Err(OperationError::new(
+                            ErrorCode::Busy,
+                            "Category changed while editing; reopen its editor",
+                        ));
+                    }
+                    category.name = name.trim().to_owned();
+                    Ok(())
+                })?;
+            }
+            AppCommand::RemoveSoundCategory { expected } => {
+                self.edit_soundboard_library(|library| {
+                    let category = library
+                        .categories
+                        .iter()
+                        .find(|category| category.id == expected.id)
+                        .ok_or_else(|| OperationError::unavailable("Category was removed"))?;
+                    if *category != expected {
+                        return Err(OperationError::new(
+                            ErrorCode::Busy,
+                            "Category changed; review it before removing",
+                        ));
+                    }
+                    library.remove_category(&expected.id);
+                    Ok(())
+                })?;
+            }
+            AppCommand::PlaceSoundCategory { category, before } => {
+                self.edit_soundboard_library(|library| {
+                    let index = library
+                        .categories
+                        .iter()
+                        .position(|entry| entry.id == category)
+                        .ok_or_else(|| OperationError::unavailable("Category was removed"))?;
+                    if before
+                        .as_ref()
+                        .is_some_and(|id| !library.categories.iter().any(|entry| &entry.id == id))
+                    {
+                        return Err(OperationError::unavailable(
+                            "Destination category was removed",
+                        ));
+                    }
+                    if before.as_deref() == Some(&category) {
+                        return Ok(());
+                    }
+                    let entry = library.categories.remove(index);
+                    let target = before
+                        .and_then(|id| library.categories.iter().position(|entry| entry.id == id))
+                        .unwrap_or(library.categories.len());
+                    library.categories.insert(target, entry);
+                    Ok(())
+                })?;
+            }
             AppCommand::SetSoundboardOutput { source } => {
                 self.store.preferences.require_writable()?;
                 if source.as_ref().is_some_and(|id| {

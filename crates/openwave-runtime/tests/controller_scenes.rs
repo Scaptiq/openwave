@@ -1443,6 +1443,114 @@ fn backup_export_uses_persisted_stores_and_never_overwrites_existing_files() {
 }
 
 #[test]
+fn sound_categories_preserve_current_state_and_reject_stale_edits() {
+    use openwave_core::soundboard::{
+        Playback, PlaybackMode,
+        library::{Category, Library, Sound},
+    };
+    let category = Category {
+        id: "first".into(),
+        name: "First".into(),
+    };
+    let sound = Sound {
+        id: "sound".into(),
+        name: "Original".into(),
+        category: Some(category.id.clone()),
+        asset: "a".repeat(64),
+        image: None,
+        frames: 48000,
+        playback: Playback {
+            mode: PlaybackMode::PlayStop,
+            start: 0,
+            end: 48000,
+            fade_in: 0,
+            fade_out: 0,
+            gain: 1.0,
+        },
+        shortcut: None,
+    };
+    let library = Library {
+        categories: vec![category.clone()],
+        sounds: vec![sound.clone()],
+        ..Library::default()
+    };
+    let encoded = String::from_utf8(library.encode().unwrap()).unwrap();
+    let mut f = Fixture::new(
+        json!({"name":"Recall"}),
+        Some(("soundboard.json", &encoded)),
+    );
+    let create = f.submit(AppCommand::CreateSoundCategory {
+        name: " Second ".into(),
+    });
+    let gain = f.submit(AppCommand::SetSoundboardGain {
+        gain: 0.4,
+        timing: openwave_runtime::controller::EditTiming::Immediate,
+    });
+    let rename = f.submit(AppCommand::RenameSoundCategory {
+        expected: category.clone(),
+        name: "Renamed".into(),
+    });
+    for id in [create, gain, rename] {
+        assert!(matches!(f.outcome(id), CommandOutcome::Applied { .. }));
+    }
+    let snapshot = f.handle.snapshot();
+    let current = snapshot.soundboard.known().unwrap();
+    assert_eq!(current.gain, 0.4);
+    assert_eq!(current.sounds, vec![sound.clone()]);
+    assert_eq!(current.categories[0].name, "Renamed");
+    assert_eq!(current.categories[1].name, "Second");
+    let renamed = current.categories[0].clone();
+    let second = current.categories[1].clone();
+    let saved = std::fs::read(f.root.path().join("soundboard.json")).unwrap();
+    for command in [
+        AppCommand::RenameSoundCategory {
+            expected: category.clone(),
+            name: "Stale".into(),
+        },
+        AppCommand::RemoveSoundCategory { expected: category },
+        AppCommand::CreateSoundCategory { name: " ".into() },
+        AppCommand::PlaceSoundCategory {
+            category: second.id.clone(),
+            before: Some("missing".into()),
+        },
+    ] {
+        let id = f.submit(command);
+        assert!(matches!(f.outcome(id), CommandOutcome::Rejected(_)));
+        assert_eq!(
+            std::fs::read(f.root.path().join("soundboard.json")).unwrap(),
+            saved
+        );
+    }
+    let moved = f.submit(AppCommand::PlaceSoundCategory {
+        category: second.id.clone(),
+        before: Some(renamed.id.clone()),
+    });
+    assert!(matches!(f.outcome(moved), CommandOutcome::Applied { .. }));
+    assert_eq!(
+        f.handle.snapshot().soundboard.known().unwrap().categories,
+        vec![second.clone(), renamed.clone()]
+    );
+    let append = f.submit(AppCommand::PlaceSoundCategory {
+        category: second.id.clone(),
+        before: None,
+    });
+    assert!(matches!(f.outcome(append), CommandOutcome::Applied { .. }));
+    assert_eq!(
+        f.handle.snapshot().soundboard.known().unwrap().categories,
+        vec![renamed.clone(), second.clone()]
+    );
+    let removed = f.submit(AppCommand::RemoveSoundCategory { expected: renamed });
+    assert!(matches!(f.outcome(removed), CommandOutcome::Applied { .. }));
+    let persisted =
+        Library::decode(&std::fs::read(f.root.path().join("soundboard.json")).unwrap()).unwrap();
+    let mut uncategorized = sound;
+    uncategorized.category = None;
+    assert_eq!(persisted.sounds, vec![uncategorized]);
+    assert_eq!(persisted.categories, vec![second]);
+    assert_eq!(persisted.gain, 0.4);
+}
+
+#[test]
 fn sound_edit_preserves_library_settings_and_rejects_stale_or_forged_media() {
     use openwave_core::soundboard::{
         Playback, PlaybackMode,

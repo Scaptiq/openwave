@@ -53,6 +53,25 @@ mod tests {
     }
 }
 impl Controller {
+    pub(super) fn edit_soundboard_library(
+        &mut self,
+        edit: impl FnOnce(&mut openwave_core::soundboard::library::Library) -> Result<()>,
+    ) -> Result<()> {
+        self.store.preferences.require_writable()?;
+        let store = self
+            .soundboard
+            .as_mut()
+            .ok_or_else(|| OperationError::unavailable("Soundboard library is unavailable"))?;
+        let mut next = store.current().clone();
+        edit(&mut next)?;
+        if &next != store.current() {
+            store.save_metadata(next)?;
+            self.view.soundboard = Observation::Known(Arc::new(store.current().clone()));
+            self.view.revision = self.view.revision.saturating_add(1);
+            self.dirty = true;
+        }
+        Ok(())
+    }
     pub(super) fn edit_soundboard_settings(
         &mut self,
         gain: Option<f32>,

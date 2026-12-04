@@ -27,6 +27,20 @@ pub enum EditTiming {
 }
 #[derive(Debug, Clone)]
 pub enum AppCommand {
+    CreateSoundCategory {
+        name: String,
+    },
+    RenameSoundCategory {
+        expected: openwave_core::soundboard::library::Category,
+        name: String,
+    },
+    RemoveSoundCategory {
+        expected: openwave_core::soundboard::library::Category,
+    },
+    PlaceSoundCategory {
+        category: String,
+        before: Option<String>,
+    },
     SetSoundboardOutput {
         source: Option<SourceId>,
     },

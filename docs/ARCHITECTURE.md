@@ -168,6 +168,10 @@ The session-bus name is `com.github.openwave`, object path `/com/github/openwave
 | `toggle-fx` | `(ss)` | Source ID, effect key |
 | `play-sound` | `s` | Sound ID; follows its saved trigger mode |
 | `stop-sound` | `s` | Stop every voice of this sound and cancel its pending load; other sounds keep playing |
+| `create-sound-category` | `s` | Create a category with this name; read `soundboard` for its generated ID |
+| `rename-sound-category` | `(sss)` | Category ID, expected old name, new name |
+| `remove-sound-category` | `(ss)` | Category ID and expected name; keep its sounds as uncategorized |
+| `place-sound-category` | `(ss)` | Category ID, category to place it before (empty means end) |
 | `stop-soundboard` | none | Cancel loading and stop all soundboard output |
 | `import-sound` | `(ss)` | Absolute local file path, display name; asynchronous import |
 | `set-soundboard-output` | `s` | Existing app source ID; empty string clears selection |

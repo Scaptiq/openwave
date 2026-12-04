@@ -32,6 +32,19 @@ impl ActionRegistry {
         for (name, signature) in [
             ("play-sound", String::static_variant_type()),
             ("stop-sound", String::static_variant_type()),
+            ("create-sound-category", String::static_variant_type()),
+            (
+                "rename-sound-category",
+                <(String, String, String)>::static_variant_type(),
+            ),
+            (
+                "remove-sound-category",
+                <(String, String)>::static_variant_type(),
+            ),
+            (
+                "place-sound-category",
+                <(String, String)>::static_variant_type(),
+            ),
             ("import-sound", <(String, String)>::static_variant_type()),
             ("set-soundboard-output", String::static_variant_type()),
             ("set-soundboard-volume", f64::static_variant_type()),
@@ -171,6 +184,29 @@ fn parameter<T: glib::variant::FromVariant>(value: &Variant) -> Result<T> {
 
 fn command(name: &str, value: &Variant) -> Result<AppCommand> {
     Ok(match name {
+        "create-sound-category" => AppCommand::CreateSoundCategory {
+            name: parameter(value)?,
+        },
+        "rename-sound-category" => {
+            let (id, previous, name): (String, String, String) = parameter(value)?;
+            AppCommand::RenameSoundCategory {
+                expected: openwave_core::soundboard::library::Category { id, name: previous },
+                name,
+            }
+        }
+        "remove-sound-category" => {
+            let (id, name): (String, String) = parameter(value)?;
+            AppCommand::RemoveSoundCategory {
+                expected: openwave_core::soundboard::library::Category { id, name },
+            }
+        }
+        "place-sound-category" => {
+            let (category, before): (String, String) = parameter(value)?;
+            AppCommand::PlaceSoundCategory {
+                category,
+                before: (!before.is_empty()).then_some(before),
+            }
+        }
         "play-sound" => AppCommand::PlaySound {
             sound: parameter(value)?,
         },
@@ -267,6 +303,19 @@ mod tests {
     use super::*;
     #[test]
     fn soundboard_actions_validate_types_paths_and_levels() {
+        assert!(
+            matches!(command("create-sound-category", &"Effects".to_variant()).unwrap(), AppCommand::CreateSoundCategory { name } if name == "Effects")
+        );
+        assert!(
+            matches!(command("rename-sound-category", &("id", "Old", "New").to_variant()).unwrap(), AppCommand::RenameSoundCategory { expected, name } if expected.id == "id" && expected.name == "Old" && name == "New")
+        );
+        assert!(
+            matches!(command("remove-sound-category", &("id", "Old").to_variant()).unwrap(), AppCommand::RemoveSoundCategory { expected } if expected.id == "id" && expected.name == "Old")
+        );
+        assert!(
+            matches!(command("place-sound-category", &("id", "").to_variant()).unwrap(), AppCommand::PlaceSoundCategory { category, before: None } if category == "id")
+        );
+        assert!(command("rename-sound-category", &("id", "New").to_variant()).is_err());
         assert!(
             matches!(command("play-sound", &"sound".to_variant()).unwrap(), AppCommand::PlaySound { sound } if sound == "sound")
         );

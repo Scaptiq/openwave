@@ -247,3 +247,13 @@ broader PipeWire playback/continuity coverage; images and shortcuts;
 Stream Deck integration; library/media backup; Flatpak decoder packaging; and
 end-to-end playback acceptance. Native/Nix dependency declarations include
 FFmpeg, but this does not establish codec coverage on every distribution.
+
+Category management now has semantic controller commands and local actions for
+creation, renaming, placement and removal. Each operates on the current library
+under its configuration lease rather than replacing an old whole-library view.
+Renaming/removal require the observed category identity and name; stale names
+are rejected. Placement resolves the destination in the current order. Removing
+a category retains its sounds, media references and playback settings as
+uncategorized. A registered controller test covers interleaved gain changes,
+stale edits, invalid names/destinations, ordering and persisted retained sounds.
+Linux verification and category-management UI remain pending.
