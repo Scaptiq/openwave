@@ -7,6 +7,14 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+Nix source run 47400506010 at `5396fc6` passed the device-owner capture queue
+regression, including serialization, cancellation and waiting for cleanup.
+Calibration-worker integration at `903bdb0` is still under test. The next change
+adds session invalidation on observed gain/mute/phantom changes and direct USB
+input-state comparisons around capture. These checks do not prove that no
+physical control changed and returned between observations; hardware-backed
+validation and complete Auto Gain proposal/application remain outstanding.
+
 Commit `52389b5` adds `openwave-probe capture-tap`, a read-only MK.2 diagnostic
 for the USB capture point before/after hardware DSP. Its core decoder passed
 locally for every selector-byte value and rejects incomplete or oversized

@@ -12,6 +12,44 @@ mod device {
     }
 
     #[test]
+    fn raw_capture_rejects_changed_input_parameters_and_still_restores_tap() {
+        for tap in [0, 1, 2] {
+            for change in 0..4 {
+                let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+                backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+                fixture_lock(&memory).blocks.get_mut(&1).unwrap()[4] = 0xa0 | tap;
+                let result = backend.vendor.with_raw_capture(|| {
+                    let mut m = fixture_lock(&memory);
+                    let settings = m.blocks.get_mut(&4).unwrap();
+                    match change {
+                        0 => settings[0] += 1,
+                        1 => settings[1] ^= 1,
+                        2 => settings[1] ^= 2,
+                        _ => m.short = Some(4),
+                    }
+                    Ok(42)
+                });
+                assert!(result.is_err());
+                let m = fixture_lock(&memory);
+                assert_eq!(m.blocks[&1][4], 0xa0 | tap);
+                assert_eq!(m.writes, if tap == 0 { vec![] } else { vec![1, 1] });
+            }
+        }
+        let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+        backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+        fixture_lock(&memory).blocks.get_mut(&4).unwrap()[1] |= 1;
+        assert!(
+            backend
+                .vendor
+                .with_raw_capture(|| -> Result<()> {
+                    panic!("a muted microphone cannot calibrate")
+                })
+                .is_err()
+        );
+        assert!(fixture_lock(&memory).writes.is_empty());
+    }
+
+    #[test]
     fn raw_capture_restores_tap_and_preserves_changes_made_during_capture() {
         for tap in 0..=2 {
             for cancelled in [false, true] {

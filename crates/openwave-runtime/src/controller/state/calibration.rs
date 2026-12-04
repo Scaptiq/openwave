@@ -8,6 +8,7 @@ pub(super) struct CalibrationSession {
     token: CalibrationToken,
     binding: CaptureBinding,
     unit: Option<UnitId>,
+    input_reference: Option<(u16, bool, Option<bool>)>,
     recording: Option<(CommandId, bool)>,
     floor: Option<Metrics>,
     proposal: Option<(Analysis, ToneProposal)>,
@@ -108,7 +109,34 @@ impl Controller {
                 "Calibration source binding changed; repeat the measurements",
             ));
         }
+        if self.calibration_input_reference(session.unit)? != session.input_reference {
+            return Err(OperationError::invalid(
+                "Microphone gain, mute or phantom power changed; repeat both calibration measurements",
+            ));
+        }
         Ok(())
+    }
+
+    fn calibration_input_reference(
+        &self,
+        unit: Option<UnitId>,
+    ) -> Result<Option<(u16, bool, Option<bool>)>> {
+        let Some(unit) = unit else {
+            return Ok(None);
+        };
+        let state = self
+            .units
+            .get(&unit)
+            .and_then(|unit| unit.state.known())
+            .ok_or_else(|| {
+                OperationError::unavailable("Calibration requires current microphone settings")
+            })?;
+        if state.muted {
+            return Err(OperationError::invalid(
+                "Unmute the microphone before calibration",
+            ));
+        }
+        Ok(Some((state.gain_raw, state.muted, state.phantom)))
     }
 
     fn calibration_phase(&mut self, phase: CalibrationPhase) {
@@ -154,6 +182,8 @@ impl Controller {
                     "Calibration source has no current capture binding",
                 )
             })?;
+        let unit = self.calibration_unit(source);
+        let input_reference = self.calibration_input_reference(unit)?;
         self.next_session = self
             .next_session
             .checked_add(1)
@@ -163,7 +193,8 @@ impl Controller {
             phase: CalibrationPhase::NoiseReady,
         });
         self.calibration = Some(CalibrationSession {
-            unit: self.calibration_unit(source),
+            unit,
+            input_reference,
             token,
             binding,
             recording: None,

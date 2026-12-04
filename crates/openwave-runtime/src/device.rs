@@ -349,19 +349,38 @@ impl VendorDevice {
                     "Unknown MK.2 capture tap; raw capture refused",
                 ));
             }
-            CaptureTap::BeforeDsp => return capture(),
-            CaptureTap::AfterDsp { .. } => {}
+            CaptureTap::BeforeDsp | CaptureTap::AfterDsp { .. } => {}
         }
         let original = before[4] & 3;
+        let input = self.read_config()?.state();
+        if input.muted {
+            return Err(OperationError::invalid(
+                "Unmute the microphone before calibration",
+            ));
+        }
         let mut raw = before;
         raw[4] &= !3;
         // Even a failed acknowledgement may have changed the device. Restore
         // from a fresh read on every exit after attempting the first write.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.write_capture_block(&raw)?;
-            capture()
+            if original != 0 {
+                self.write_capture_block(&raw)?;
+            }
+            let result = capture()?;
+            let after = self.read_config()?.state();
+            if (input.gain_raw, input.muted, input.phantom)
+                != (after.gain_raw, after.muted, after.phantom)
+            {
+                return Err(OperationError::invalid(
+                    "Microphone gain, mute or phantom power changed during capture; repeat calibration",
+                ));
+            }
+            Ok(result)
         }));
         let restoration = (|| {
+            if original == 0 {
+                return Ok(());
+            }
             let mut current = self.read_capture_block()?;
             match current[4] & 3 {
                 tap if tap == original => return Ok(()),

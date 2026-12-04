@@ -59,8 +59,14 @@ at session start and passes it through the worker to this queue for each noise
 and speech measurement. A changed binding expires the session. Other inputs
 retain their existing host capture path. Measurements and restoration errors
 return through the calibration worker; cancellation cannot mask a restoration
-failure. This does not yet establish gain consistency across both phases,
-onboard DSP proposals or physical acoustic equivalence.
+failure. The session records observed gain, mute and phantom state; changes or
+unavailable settings expire it, including changes later reverted. The USB owner
+also reads input settings immediately before and after each successful capture
+and rejects changed or unreadable settings while still restoring the tap. A
+muted input cannot start capture. These are endpoint/observation checks, not a
+guarantee against a physical knob change and reversal entirely between reads.
+No hardware gain lock is temporarily asserted. Onboard DSP proposals and
+physical acoustic equivalence remain unverified.
 
 All multibyte fields below are little-endian.
 

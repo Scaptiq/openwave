@@ -596,13 +596,11 @@ fn unsafe_measurements_reject_without_applying_and_shutdown_cancels_recording() 
     assert_eq!(fixture.bytes(), before);
 }
 
-#[test]
-fn mk2_calibration_captures_exact_unit_and_expires_on_replacement() {
+fn connect_mk2(f: &mut Fixture) -> UnitSnapshot {
     use openwave_core::{
         profiles::ProfileId,
         protocol::{ConfigBuffer, DeviceInfo},
     };
-    let mut f = Fixture::new(Some(1));
     let unit = UnitId {
         profile: ProfileId::WaveXlrMk2,
         bus: 1,
@@ -635,6 +633,14 @@ fn mk2_calibration_captures_exact_unit_and_expires_on_replacement() {
         .insert("device.serial".into(), serde_json::json!("MK2-FIXTURE"));
     f.graph(f.capture.clone());
     f.until(|s| s.captures[0].properties.get("device.serial").is_some());
+    snapshot
+}
+
+#[test]
+fn mk2_calibration_captures_exact_unit_and_expires_on_replacement() {
+    let mut f = Fixture::new(Some(1));
+    let snapshot = connect_mk2(&mut f);
+    let unit = snapshot.id;
     let token = f.start();
     let request = f
         .handle
@@ -674,4 +680,38 @@ fn mk2_calibration_captures_exact_unit_and_expires_on_replacement() {
             .try_iter()
             .any(|c| matches!(c, BackendCommand::RecordCalibration { .. }))
     );
+}
+
+#[test]
+fn mk2_calibration_expires_on_observed_input_changes_and_does_not_revive() {
+    for change in 0..4 {
+        let mut f = Fixture::new(Some(1));
+        let original = connect_mk2(&mut f);
+        let token = f.start();
+        let mut changed = original.clone();
+        if let Observation::Known(state) = &mut changed.state {
+            match change {
+                0 => state.gain_raw += 1,
+                1 => state.muted = true,
+                2 => state.phantom = Some(true),
+                _ => {}
+            }
+        }
+        if change == 3 {
+            changed.state =
+                Observation::Unknown(OperationError::unavailable("fixture read failed"));
+        }
+        f.incoming.send(BackendEvent::Unit(changed)).unwrap();
+        f.expired();
+        f.incoming.send(BackendEvent::Unit(original)).unwrap();
+        assert!(matches!(
+            f.submit(AppCommand::RecordNoise { token }),
+            CommandOutcome::Rejected(_)
+        ));
+        assert!(
+            !f.commands
+                .try_iter()
+                .any(|c| matches!(c, BackendCommand::RecordCalibration { .. }))
+        );
+    }
 }

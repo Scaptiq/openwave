@@ -892,7 +892,10 @@ impl Controller {
     }
     fn observe(&mut self, event: BackendEvent) {
         match event {
-            BackendEvent::Unit(unit) => self.observe_unit(unit),
+            BackendEvent::Unit(unit) => {
+                self.observe_unit(unit);
+                self.refresh_calibration_validity();
+            }
             BackendEvent::UnitRetired(unit) => {
                 self.retired.insert(unit);
                 self.units.shift_remove(&unit);
@@ -908,6 +911,7 @@ impl Controller {
                         .copied();
                 }
                 self.sync_unit_view();
+                self.refresh_calibration_validity();
             }
             BackendEvent::DeviceFinished { job, unit, result } => {
                 if self.jobs.get(&job).is_some_and(|owned| !owned.dispatched) {
