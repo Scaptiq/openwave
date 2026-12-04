@@ -166,6 +166,16 @@ missing-buffer counts, first nonzero cycles and input/output peaks in the worker
 shutdown log; it is enabled in the isolated smoke session only. These diagnostics
 do not relax PCM assertions and do not yet establish the cause or a fix.
 
+Source review of [PipeWire 1.0.5 filter.c](https://github.com/PipeWire/pipewire/blob/1.0.5/src/pipewire/filter.c)
+identified a buffer-lifetime defect: `pw_filter_get_dsp_buffer` requeues the
+buffer immediately, while a non-RT callback runs asynchronously with the data
+loop that recycles/publishes it. The live worker now explicitly dequeues and
+retains all buffers through processing, then queues them after the final access.
+It also checks mapped capacity before access and treats empty chunks as silence.
+This corrects ownership; whether it resolves the observed delayed/silent signal
+still requires the installed Linux PCM test. No RT-thread or plugin-lifecycle
+change is included.
+
 ## Local read-only hardware check
 
 The MK.2 device gain-lock bit now has firmware-guarded decoding, patching and a

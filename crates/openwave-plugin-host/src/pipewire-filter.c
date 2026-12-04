@@ -51,19 +51,46 @@ static void process(void *opaque, struct spa_io_position *position) {
     }
     const float *input[2] = {NULL, NULL};
     float *output[2] = {NULL, NULL};
-    for (unsigned channel = 0; channel < worker->channels; channel++) {
-        input[channel] = pw_filter_get_dsp_buffer(worker->inputs[channel], frames);
-        output[channel] = pw_filter_get_dsp_buffer(worker->outputs[channel], frames);
-    }
+    struct pw_buffer *in_buffers[2] = {NULL, NULL};
+    struct pw_buffer *out_buffers[2] = {NULL, NULL};
+    /* get_dsp_buffer() immediately requeues its buffer. That helper is suitable
+     * for synchronous RT callbacks, but our main-loop callback runs alongside
+     * PipeWire's data loop. Retain ownership until every read/write is done. */
     if (frames > worker->capacity || position->clock.rate.num != 1 ||
             position->clock.rate.denom != worker->rate) {
-        for (unsigned channel = 0; channel < worker->channels; channel++)
-            if (output[channel]) memset(output[channel], 0, frames * sizeof(float));
         worker->status = 3;
         pw_main_loop_quit(worker->loop);
         return;
     }
     if (!frames) return;
+    for (unsigned channel = 0; channel < worker->channels; channel++) {
+        in_buffers[channel] = pw_filter_dequeue_buffer(worker->inputs[channel]);
+        out_buffers[channel] = pw_filter_dequeue_buffer(worker->outputs[channel]);
+        if (in_buffers[channel]) {
+            struct spa_buffer *buffer = in_buffers[channel]->buffer;
+            if (buffer->n_datas != 1 || !buffer->datas[0].data ||
+                    buffer->datas[0].maxsize < frames * sizeof(float)) goto invalid_buffer;
+            struct spa_data *data = &buffer->datas[0];
+            if (!data->chunk || data->chunk->offset != 0 ||
+                    data->chunk->size > data->maxsize) goto invalid_buffer;
+            if (data->chunk->size && !(data->chunk->flags & SPA_CHUNK_FLAG_EMPTY)) {
+                if (data->chunk->size < frames * sizeof(float)) goto invalid_buffer;
+                input[channel] = data->data;
+            }
+        }
+        if (out_buffers[channel]) {
+            struct spa_buffer *buffer = out_buffers[channel]->buffer;
+            if (buffer->n_datas != 1 || !buffer->datas[0].data ||
+                    !buffer->datas[0].chunk ||
+                    buffer->datas[0].maxsize < frames * sizeof(float)) goto invalid_buffer;
+            struct spa_data *data = &buffer->datas[0];
+            data->chunk->offset = 0;
+            data->chunk->size = frames * sizeof(float);
+            data->chunk->stride = sizeof(float);
+            data->chunk->flags = 0;
+            output[channel] = data->data;
+        }
+    }
     if (worker->diagnostics) {
         for (unsigned channel = 0; channel < worker->channels; channel++) {
             if (!input[channel]) { worker->missing_inputs++; continue; }
@@ -81,7 +108,7 @@ static void process(void *opaque, struct spa_io_position *position) {
             if (worker->diagnostics) worker->missing_outputs++;
             for (unsigned other = 0; other < worker->channels; other++)
                 if (output[other]) memset(output[other], 0, frames * sizeof(float));
-            return;
+            goto release_buffers;
         }
     }
     /* Input and output mappings can alias. Rust copies every input into its
@@ -102,6 +129,23 @@ static void process(void *opaque, struct spa_io_position *position) {
                     worker->first_output_cycle = worker->cycles;
             }
         }
+    }
+    goto release_buffers;
+invalid_buffer:
+    worker->status = 3;
+    pw_main_loop_quit(worker->loop);
+    /* Do not publish a malformed output buffer's old contents. */
+    for (unsigned channel = 0; channel < worker->channels; channel++) {
+        if (out_buffers[channel] && out_buffers[channel]->buffer->n_datas == 1 &&
+                out_buffers[channel]->buffer->datas[0].chunk)
+            out_buffers[channel]->buffer->datas[0].chunk->size = 0;
+    }
+release_buffers:
+    for (unsigned channel = 0; channel < worker->channels; channel++) {
+        if (in_buffers[channel])
+            pw_filter_queue_buffer(worker->inputs[channel], in_buffers[channel]);
+        if (out_buffers[channel])
+            pw_filter_queue_buffer(worker->outputs[channel], out_buffers[channel]);
     }
 }
 
