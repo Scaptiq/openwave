@@ -263,6 +263,57 @@ mod tests {
             commands.borrow().is_empty(),
             "group rendering must not mutate metadata"
         );
+        descendants::<adw::ExpanderRow>(&view.window)
+            .into_iter()
+            .find(|row| row.title() == "Manage categories")
+            .unwrap()
+            .set_expanded(true);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        while std::time::Instant::now() < deadline {
+            while glib::MainContext::default().pending() {
+                glib::MainContext::default().iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if std::path::Path::new("/work/evidence").is_dir() {
+            assert!(
+                std::process::Command::new("timeout")
+                    .args([
+                        "5",
+                        "import",
+                        "-window",
+                        "root",
+                        "/work/evidence/soundboard-category-management.png"
+                    ])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        descendants::<gtk::Button>(&view.window)
+            .into_iter()
+            .find(|button| button.tooltip_text().as_deref() == Some("Remove Music"))
+            .unwrap()
+            .emit_clicked();
+        let dialog = view
+            .window
+            .visible_dialog()
+            .unwrap()
+            .downcast::<adw::AlertDialog>()
+            .unwrap();
+        assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
+        assert_eq!(dialog.close_response(), "cancel");
+        assert!(dialog.body().contains("stay in your library"));
+        assert!(commands.borrow().is_empty());
+        dialog.emit_by_name::<()>("response", &[&"cancel"]);
+        assert!(
+            commands.borrow().is_empty(),
+            "cancellation must not remove the category"
+        );
+        dialog.emit_by_name::<()>("response", &[&"remove"]);
+        assert!(
+            matches!(commands.borrow_mut().remove(0), AppCommand::RemoveSoundCategory { expected } if expected.id == "music" && expected.name == "Music")
+        );
         view.window.destroy();
     }
 }

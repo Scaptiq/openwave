@@ -1170,11 +1170,11 @@ fn ui(operation: &str, name: &str, value: Option<&str>) -> Result {
             // GTK can expose CheckButton through Action with zero actions.
             // Focus the actual control and use its standard keyboard gesture.
             if matches!(role, Some("check box" | "checkbox")) {
-                let state = || -> Result<u32> {
+                let state = |destination: &str, path: &str| -> Result<u32> {
                     let reply = call(
                         &bus,
-                        &destination,
-                        &path,
+                        destination,
+                        path,
                         "org.a11y.atspi.Accessible",
                         "GetState",
                         None,
@@ -1189,23 +1189,27 @@ fn ui(operation: &str, name: &str, value: Option<&str>) -> Result {
                 };
                 const CHECKED: u32 = 1 << 4;
                 const FOCUSED: u32 = 1 << 12;
-                let before = state()? & CHECKED;
+                let before = state(&destination, &path)? & CHECKED;
                 // GTK 4.14 has no GrabFocus implementation and returns (0, 0)
                 // for SCREEN coordinates. Navigate the real popover with Tab,
                 // checking the target's focus rather than guessing coordinates.
                 for _ in 0..64 {
-                    if state()? & FOCUSED != 0 {
+                    if state(&destination, &path)? & FOCUSED != 0 {
                         break;
                     }
                     command("xdotool", &["key", "--clearmodifiers", "Tab"])?;
                     thread::sleep(Duration::from_millis(50));
                 }
-                if state()? & FOCUSED == 0 {
+                if state(&destination, &path)? & FOCUSED == 0 {
                     return Err(format!("Checkbox {name:?} did not receive keyboard focus").into());
                 }
                 command("xdotool", &["key", "--clearmodifiers", "space"])?;
                 wait_for("checkbox state change", || {
-                    if state()? & CHECKED != before {
+                    // A successful toggle may rebuild the output picker. Resolve
+                    // its replacement by the same unique name/role; never replay
+                    // Space against a stale object and toggle the setting back.
+                    let (destination, path) = accessible_find(&bus, name, false, role)?;
+                    if state(&destination, &path)? & CHECKED != before {
                         Ok(())
                     } else {
                         Err(format!("Checkbox {name:?} did not toggle").into())

@@ -327,3 +327,17 @@ Runtime selection uses rejection sampling from the random bytes of UUID v4.
 Renderer acknowledgement is not proof of audible output. Cycles are session-local
 and reset on application restart. Nine core playback/shuffle tests pass locally;
 new reservation, controller-admission and GTK dispatch tests await Linux CI.
+
+Installed run `47439330006` passed category-management revision `7242588`:
+32 GTK cases and all controller/mixer PCM checks through restart. Its main
+Soundboard and category-assignment editor captures were inspected; controls are
+legible, with later editor fields reached by scrolling. The collapsed manager
+does not provide visual evidence for its expanded controls, so the GTK case now
+also captures the expanded manager and checks its removal confirmation signals.
+
+Corrected grouping revision `28df769` passed its GTK grouping assertions and
+Soundboard PCM checks in run `47439569631`, but the complete run failed later:
+the Smart Switch checkbox toggle replaced its AT-SPI object while the smoke
+driver kept polling the old object path. The driver now resolves the current
+unique name/role while observing the result, without repeating the Space gesture
+or weakening state/PCM checks. Installed verification of that correction is pending.
