@@ -7,6 +7,21 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+The runtime now has a pre-version-change snapshot operation. It captures the
+first encounter with existing configuration and each version transition,
+including downgrades; repeated starts at the same version create no duplicate.
+It retains older archives and publishes the version marker only after the new
+archive is synced. Empty configurations need only the marker. Corrupt stores
+or unsafe markers fail without advancing the version or rewriting stores.
+Three Linux regressions cover these cases; execution is pending. Startup
+integration is still open, including how to preserve the existing read-only
+diagnostic experience for corrupted configuration without allowing migrations
+to proceed after an unsuccessful required backup.
+
+Nix source run 47420370675 at `13ef416` passed exclusive-owner rejection,
+lock release with a duplicated descriptor, recovery before store loading and
+startup refusal for a corrupt restore journal.
+
 An installed GTK regression now drives the restore dialog's response handler
 through cancellation and explicit confirmation using the real controller and
 temporary stores. It checks unchanged configuration on cancellation, target
