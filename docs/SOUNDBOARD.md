@@ -358,3 +358,11 @@ while the entry remains, and is reported as a failed operation. Controller tests
 cover stale removal, retained assets/settings, persistence and repeated removal;
 GTK checks cover the cancellation/default response and exact entry dispatch.
 These new checks await Linux CI.
+
+Nix source run `47441401802` passed the Shuffle reservation/cancellation test,
+sound-order regression and local-action parsing on revision `8e6d3a9`.
+Installed Shuffle PCM remains pending. Metadata saves now index existing sounds
+by ID once instead of performing a full-library search for every sound. The
+asset/frame-count/image identity checks remain unchanged; this avoids quadratic
+lookup work on the controller thread for large libraries. Existing metadata
+forgery and persistence tests cover that contract; the optimization awaits CI.

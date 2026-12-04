@@ -107,12 +107,18 @@ impl LibraryStore {
     /// Edit settings, categories, sound order, trims or remove entries. New
     /// media identities/lengths must come through validated import, not metadata.
     pub fn save_metadata(&mut self, candidate: Library) -> Result<()> {
+        // The current library is validated and has unique IDs. Index it once:
+        // gain/category/order edits must not scan up to 10,000 old sounds for
+        // every candidate entry while the controller owns the transaction.
+        let originals: std::collections::HashMap<_, _> = self
+            .library
+            .sounds
+            .iter()
+            .map(|sound| (sound.id.as_str(), sound))
+            .collect();
         for sound in &candidate.sounds {
-            if !self.library.sounds.iter().any(|old| {
-                old.id == sound.id
-                    && old.asset == sound.asset
-                    && old.frames == sound.frames
-                    && old.image == sound.image
+            if !originals.get(sound.id.as_str()).is_some_and(|old| {
+                old.asset == sound.asset && old.frames == sound.frames && old.image == sound.image
             }) {
                 return Err(OperationError::invalid(
                     "Sound media must be imported before saving metadata",
