@@ -4,7 +4,7 @@ mod decode;
 mod library;
 mod output;
 mod worker;
-pub use decode::{DecodeBudget, DecodedMedia, decode_media};
+pub use decode::{DecodeBudget, DecodedMedia, decode_media, decode_media_in};
 pub use library::{ImportPlan, LibraryStore, PreparedImport};
 use openwave_core::model::{OperationError, Result};
 pub use output::PlaybackOutput;

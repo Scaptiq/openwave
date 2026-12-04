@@ -93,7 +93,7 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
     # Nix wrappers and their store dependencies are available read-only; neither
     # /run/current-system nor a home/profile directory is exposed to the sandbox.
     mkdir -p "$output/bin"
-    for tool in bash env dbus-run-session dbus-daemon dbus-uuidgen Xvfb xdotool import jq pipewire pipewire-pulse wireplumber pw-dump pw-cli pw-link pw-loopback pw-cat pw-top pactl pacat wpctl amixer aplay timeout stdbuf sleep mkdir chmod cat cp cmp rm sha256sum date tee; do
+    for tool in bash env dbus-run-session dbus-daemon dbus-uuidgen Xvfb xdotool import jq pipewire pipewire-pulse wireplumber pw-dump pw-cli pw-link pw-loopback pw-cat pw-top ffmpeg pactl pacat wpctl amixer aplay timeout stdbuf sleep mkdir chmod cat cp cmp rm sha256sum date tee; do
         executable=$(type -P "$tool") || { echo "Missing smoke capability: $tool" >&2; exit 1; }
         executable=$(realpath "$executable")
         ln -s -- "$executable" "$output/bin/$tool"

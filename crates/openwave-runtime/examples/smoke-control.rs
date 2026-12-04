@@ -257,10 +257,11 @@ fn tone() -> Result {
 fn soundboard_output() -> Result {
     use openwave_core::{
         model::NodeIdentity,
-        soundboard::{Clip, Playback, PlaybackMode},
+        soundboard::{Playback, PlaybackMode},
     };
     use openwave_runtime::soundboard::{
-        PlaybackCommand, PlaybackOutput, PlaybackReply, PlaybackWorker,
+        DecodeBudget, PlaybackCommand, PlaybackOutput, PlaybackReply, PlaybackWorker,
+        decode_media_in, stage_media,
     };
     use std::sync::{
         Arc, Mutex,
@@ -282,13 +283,49 @@ fn soundboard_output() -> Result {
     ))?;
     let mut output = PlaybackOutput::spawn_in(&paths, target.clone())?;
     let mut worker = PlaybackWorker::spawn()?;
-    let frames = (0..48)
+    let frames: Vec<[f32; 2]> = (0..48)
         .map(|i| {
             let sample = (0.25 * (std::f64::consts::TAU * i as f64 / 48.0).sin()) as f32;
             [sample; 2]
         })
         .collect();
-    let clip = Arc::new(Clip::new("fixture-soundboard".into(), frames)?);
+    let fixture = tempfile::tempdir_in("/work")?;
+    let source = fixture.path().join("tone.wav");
+    let assets = fixture.path().join("assets");
+    // IEEE float WAV preserves the exact fixture samples without quantization.
+    let mut wav = b"RIFF".to_vec();
+    wav.extend_from_slice(&(36u32 + 48 * 8).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&3u16.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&48000u32.to_le_bytes());
+    wav.extend_from_slice(&384000u32.to_le_bytes());
+    wav.extend_from_slice(&8u16.to_le_bytes());
+    wav.extend_from_slice(&32u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&(48u32 * 8).to_le_bytes());
+    for sample in frames.iter().flatten() {
+        wav.extend_from_slice(&sample.to_le_bytes());
+    }
+    fs::write(&source, wav)?;
+    let asset = stage_media(&source, &assets)?;
+    fs::remove_file(&source)?;
+    let decoded = decode_media_in(
+        &paths,
+        &assets,
+        &asset,
+        fixture.path(),
+        DecodeBudget {
+            bytes: 48 * 8,
+            timeout: Duration::from_secs(10),
+        },
+        &AtomicBool::new(false),
+    )?;
+    if decoded.frame_count() != 48 {
+        return Err("Decoded fixture frame count changed".into());
+    }
+    let clip = Arc::new(decoded.into_clip("fixture-soundboard".into())?);
     worker
         .submit(PlaybackCommand::Trigger {
             clip,

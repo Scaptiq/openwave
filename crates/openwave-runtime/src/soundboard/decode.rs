@@ -99,6 +99,25 @@ pub fn decode_media(
     budget: DecodeBudget,
     cancel: &AtomicBool,
 ) -> Result<DecodedMedia> {
+    decode_media_in(
+        &crate::paths::RuntimePaths::discover()?,
+        assets,
+        asset,
+        cache_directory,
+        budget,
+        cancel,
+    )
+}
+
+/// Use the helper from an explicitly verified staged installation.
+pub fn decode_media_in(
+    paths: &crate::paths::RuntimePaths,
+    assets: &Path,
+    asset: &StagedAsset,
+    cache_directory: &Path,
+    budget: DecodeBudget,
+    cancel: &AtomicBool,
+) -> Result<DecodedMedia> {
     let started = Instant::now();
     check(cancel, started, budget.timeout)?;
     if budget.bytes < 8
@@ -163,7 +182,12 @@ pub fn decode_media(
     .into_iter()
     .map(str::to_owned)
     .collect();
-    let mut child = OwnedChild::spawn("ffmpeg", &args, Stdio::from(cache.as_file().try_clone()?))?;
+    let mut child = OwnedChild::spawn_in(
+        paths,
+        "ffmpeg",
+        &args,
+        Stdio::from(cache.as_file().try_clone()?),
+    )?;
     loop {
         check(cancel, started, budget.timeout)?;
         if cache.as_file().metadata()?.len() > budget.bytes {

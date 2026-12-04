@@ -96,8 +96,11 @@ routing/continuity acceptance.
 
 The installed smoke harness now has a separate soundboard transport case before
 the application starts. It resolves the private fixture sink, monitors its
-identity independently of PCM production, sends a 48-frame sine loop through
-the actual playback worker and output adapter, and records the sink monitor.
+identity independently of PCM production, stages a 48-frame float WAV sine,
+deletes the selected source, decodes the managed asset through the installed
+maintenance helper, then loops that PCM cache through the actual playback
+worker and output adapter and records the sink monitor. FFmpeg is included in
+the isolated smoke tool set; this does not establish Flatpak codec packaging.
 It requires the existing 96,000-frame stereo peak and 10 ms RMS continuity
 checks at gain 0.5, then checks silence after an acknowledged stop and output
 teardown. This case is registered but has not yet passed Linux CI. It verifies
