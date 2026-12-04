@@ -18,6 +18,10 @@
 
 OpenWave is an open-source, reverse-engineered alternative to Elgato Wave Link for controlling **Wave XLR**, **XLR Dock**, and **Wave:3** hardware on Linux. Adjust your microphone and headphones from a native desktop app, and route application and capture audio through a PipeWire mixing matrix. OpenWave is an independent project, not an Elgato product.
 
+This fork is working toward Wave Link feature parity, including Wave XLR MK.2.
+It is not feature-complete; see the [parity acceptance record](docs/WAVE-LINK-PARITY.md)
+for implemented behavior, remaining gaps and required hardware validation.
+
 ## Features
 
 - **Multiple devices** — Each supported unit has its own control queue, including two of the same model. The sidebar identifies units by serial, with USB bus/address as a runtime fallback. Selecting another unit does not retarget queued writes.
@@ -36,7 +40,7 @@ OpenWave is an open-source, reverse-engineered alternative to Elgato Wave Link f
 |---|---|---|
 |**Wave XLR**|`0fd9:007d`|Gain, mute, 48 V phantom power, headphone volume, low impedance mode|
 |**XLR Dock**|`0fd9:00a6`|Not yet supported|
-|**Wave XLR MK.2**|`0fd9:00b6`|Gain, mute, 48 V phantom power, headphone volume, low impedance mode, hardware monitor mix, Low Cut, Expander, Voice Tune and Compressor toggles|
+|**Wave XLR MK.2**|`0fd9:00b6`|Gain, mute, 48 V phantom power, headphone volume, low impedance mode, hardware monitor mix, Low Cut, Expander, Voice Tune and Compressor; firmware-gated Clipguard, dynamics parameters and four-band hardware EQ|
 |**Wave:3**|`0fd9:0070`|Gain, mute, headphone volume, monitor mix|
 |**XLR Dock MK.2**|`0fd9:00c7`|Gain, mute, 48 V phantom power, headphone volume, low impedance mode, hardware monitor mix|
 

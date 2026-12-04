@@ -568,6 +568,9 @@ impl Controller {
                 DeviceSetting::GainRaw(_)
                     | DeviceSetting::HeadphoneDb(_)
                     | DeviceSetting::MonitorMix(_)
+                    | DeviceSetting::VoiceTuneStrength(_)
+                    | DeviceSetting::HardwareDsp(_, _)
+                    | DeviceSetting::HardwareEqBand(_, _)
             )
         {
             self.defer(

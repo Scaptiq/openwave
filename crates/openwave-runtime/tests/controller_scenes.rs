@@ -858,3 +858,50 @@ fn eq_scene_recalls_four_bands_and_enable_and_cancels_pending_eq_edits() {
     assert!(skipped.is_empty());
     assert!(failed.is_empty());
 }
+
+#[test]
+fn mk2_parameter_debounce_coalesces_only_the_same_field() {
+    use openwave_core::hardware_dsp::DspParameter as P;
+    let mut f = Fixture::new(json!({"name":"Recall"}), None);
+    let a = unit(ProfileId::WaveXlrMk2, 1, "A", false);
+    f.connect(&[a.clone()], false);
+    let old = f.submit(AppCommand::SetDeviceSetting {
+        unit: a.id,
+        setting: DeviceSetting::HardwareDsp(P::CompressorThreshold, -20.0),
+        timing: EditTiming::Debounced,
+    });
+    let makeup = f.submit(AppCommand::SetDeviceSetting {
+        unit: a.id,
+        setting: DeviceSetting::HardwareDsp(P::CompressorMakeup, 3.0),
+        timing: EditTiming::Debounced,
+    });
+    let latest = f.submit(AppCommand::SetDeviceSetting {
+        unit: a.id,
+        setting: DeviceSetting::HardwareDsp(P::CompressorThreshold, -12.0),
+        timing: EditTiming::Debounced,
+    });
+    let strength = f.submit(AppCommand::SetDeviceSetting {
+        unit: a.id,
+        setting: DeviceSetting::VoiceTuneStrength(25),
+        timing: EditTiming::Debounced,
+    });
+    assert!(matches!(f.outcome(old), CommandOutcome::Cancelled));
+    let mut observed = Vec::new();
+    for _ in 0..3 {
+        let job = f.job();
+        assert_eq!(job.1, a.id);
+        observed.extend(job.2.iter().copied());
+        f.finish_job(&job, false);
+    }
+    for command in [makeup, latest, strength] {
+        assert!(matches!(f.outcome(command), CommandOutcome::Applied { .. }));
+    }
+    assert_eq!(observed.len(), 3);
+    for expected in [
+        DeviceSetting::HardwareDsp(P::CompressorMakeup, 3.0),
+        DeviceSetting::HardwareDsp(P::CompressorThreshold, -12.0),
+        DeviceSetting::VoiceTuneStrength(25),
+    ] {
+        assert!(observed.contains(&expected));
+    }
+}

@@ -1,0 +1,60 @@
+# Wave Link parity acceptance record
+
+Updated 2026-12-04. This fork is **not yet feature-complete** relative to Wave Link.
+The target remains a usable Linux equivalent with verified Wave XLR MK.2 support,
+not just settings-byte compatibility. A passing software test does not establish
+hardware behavior or acoustic equivalence.
+
+## Reference and scope
+
+Elgato's [Wave Link 3 overview](https://www.elgato.com/us/en/explorer/products/wave/wave-link-30-redefining-creator-audio-control/)
+describes grouped app inputs, four Wave devices plus eight other input channels,
+five independently routed mixes, simultaneous hardware outputs per mix, and
+per-input effects for both hardware and software sources. Its
+[Wave XLR MK.2 overview](https://www.elgato.com/us/en/explorer/products/wave/wave-xlr-mk2-give-your-mic-superpowers/)
+adds onboard DSP, Clipguard 2.0, VST Insert, Auto Gain, mode-specific LED colors
+and Stream Deck controls. These pages are the baseline, not evidence that newer
+Wave Link releases have no additional features. Release-note reconciliation is
+still required before a completion claim.
+
+## Acceptance matrix
+
+| Requirement | Current evidence and gap | Evidence required to finish |
+|---|---|---|
+| Native Linux install and session lifecycle | CI builds/installs the fork and exercises isolated PipeWire/GTK sessions. Nix binary verification uses a prebuilt upstream package and does not prove fork features. | Current commit passes native build, install, startup, shutdown and real PCM smoke tests; fork-native Nix packaging verified separately. |
+| Multi-device and grouped application inputs | Identity-scoped device queues and app matching exist. | Four Wave units plus eight other channels, same-model duplicates and app grouping tested together; hotplug preserves other routes. |
+| Independent mixes and routing matrix | Dynamic mixes, source trims, send gain/mute and capture publication exist. | Five concurrent mixes with distinct PCM signals/levels, persisted routing, device removal/reconnect and capture consumers verified. |
+| Multiple playback devices for one mix | **Missing:** `MixState.outputs` currently stores one output string per mix. | Persist a set of outputs, enforce one mix per physical output, fan out PCM to all selected outputs and preserve remaining outputs on hotplug. |
+| Effects on every input | Capture-source built-in PipeWire DSP exists. App-source effects are rejected. | Process grouped app audio before all sends, preserve stereo, prevent dry bypass/feedback and recall effects in scenes. |
+| Third-party effects | **Missing:** no VST3/AU-compatible plugin host, scanner or plugin-state lifecycle. Built-in LADSPA effects do not satisfy this requirement. | Linux-compatible plugin scan/isolation, ordered chains, editor/parameters, bypass, state persistence and audio validation; explicitly document cross-platform plugin format limits. |
+| MK.2 base controls | VID/PID and vendor interface supported. Settings-block transport and four DSP switch bits were read back/restored on firmware 1.0.15 under Windows. | Linux reads/writes, gain/mute/phantom/headphones/crossfade, physical controls and reconnect verified on the actual device. Verify headphone-mode semantics against Wave Link. |
+| MK.2 onboard DSP and Clipguard | Low cut, expander, Voice Tune strength, compressor parameters, four-band EQ and Clipguard controls implemented with firmware/layout guards. | Current Linux/GTK tests pass; controlled hardware readback and acoustic comparisons for each effect, bypass, band type and parameter range. |
+| Auto Gain | Host PCM calibration can propose gain and source DSP with explicit acceptance. | Verify MK.2 raw measurement tap, gain mapping and the resulting hardware DSP proposal against the intended Auto Gain workflow. Current software proposal is not full Wave FX initialization. |
+| VST Insert | **Missing:** no hardware send/return signal path. | Determine documented endpoints/routing, round-trip plugin audio into the hardware capture path, check all consumers, latency, disconnect and failure recovery without feedback. |
+| Hardware meters, status and LEDs | PCM meters exist; MK.2 vendor meters/status, dial-mode feedback and LED customization are not exposed. | Firmware-scoped decoding and controls, physical mode/color/level checks and loss-of-device behavior. |
+| Remote / Stream Deck controls | Typed session-bus actions and scenes exist. | A tested Linux Stream Deck integration covering gain, effects, monitor modes and headphone level; D-Bus alone does not establish official plugin compatibility. |
+| Scenes | Source DSP, mixes and serial-bound hardware settings including EQ are saved/recalled; phantom excluded. | Current integration tests plus real multi-device recall, including pending edits and partial device failures. |
+
+## Immediate sequence
+
+1. Finish native and GTK acceptance for hardware EQ (introduced at `0a01d3a`).
+2. Verify actual MK.2 settings and DSP behavior; retain originals before any
+   authorized write and verify restoration. Keep register and acoustic results separate.
+3. Implement mix output fan-out and app-input effects, then plugin hosting and
+   hardware insert routing. Hardware telemetry and LED controls remain in scope.
+4. Reconcile current official release notes and run the complete workflow matrix.
+
+## Local read-only hardware check
+
+`diagnostics/read-mk2-windows.ps1 -DevicePath '<vendor-interface-path>'` reads only
+documented blocks 0, 1, 4 and 5 at bank 0x0203. It requires the exact `00b6`,
+interface-3 Windows symbolic path; it does not stop applications/services or
+submit USB OUT transfers. Its JSON omits the identity block/serial, retaining only
+firmware and settings/headphone/monitor arrays. Handles are released on failure.
+This diagnostic is not the Linux backend.
+
+On 2026-12-04 the attached vendor interface was present and healthy, while the
+probe's open returned Win32 error 5 (access denied). Wave Link's service was
+running. No reads or writes reached the device in that attempt; the cause of the
+access denial was not established. It is not evidence that the unit is absent or
+that the new EQ layout was verified locally.
