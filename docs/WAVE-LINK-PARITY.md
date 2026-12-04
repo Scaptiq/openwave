@@ -7,6 +7,20 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+EQ calibration is now connected to controller review and explicit acceptance.
+The device-effects review offers EQ review (or the main review does when no
+dynamics candidate is available). EQ review lists all four bands, says that it
+replaces the existing device EQ and disables the separate low cut, keeps current
+settings as the default, and leaves gain/dynamics/host effects unchanged. Changed
+input, EQ or low-cut observations expire the proposal. Controller regression
+covers premature acceptance, success, readback failure, stale low cut and no
+completion before device result. The GTK case checks the actions and captures
+`mk2-calibration-eq.png`. These integration tests await Linux/visual acceptance.
+
+Nix source run 47409267475 at `ffb8e76` passed, accepting compilation of the
+`Cell`-based dialog frame check and the gain/dynamics controller barrier tests.
+It does not execute ignored GTK cases or prove the dialog-stack fix visually.
+
 EQ calibration now has a dedicated device-queue setting carrying the reviewed
 input/EQ/low-cut reference and exact proposed values. Ordinary config patching
 refuses that setting; mixed batches fail before USB access and the device mirror

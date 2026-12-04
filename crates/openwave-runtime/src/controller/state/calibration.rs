@@ -13,6 +13,7 @@ pub(super) struct CalibrationSession {
     floor: Option<Metrics>,
     proposal: Option<(Analysis, ToneProposal)>,
     gain_proposal: Option<analysis::GainProposal>,
+    eq_proposal: Option<(analysis::Mk2EqReference, analysis::Mk2EqProposal)>,
     dynamics_proposal: Option<(
         analysis::Mk2DynamicsReference,
         analysis::Mk2DynamicsProposal,
@@ -142,6 +143,18 @@ impl Controller {
                 "Microphone gain, mute or phantom power changed; repeat both calibration measurements",
             ));
         }
+        if let Some((reference, _)) = &session.eq_proposal {
+            let current = session
+                .unit
+                .and_then(|unit| self.units.get(&unit))
+                .and_then(|unit| unit.state.known())
+                .ok_or_else(|| OperationError::unavailable("Current device EQ is unavailable"))?;
+            if analysis::Mk2EqReference::from_state(current)? != *reference {
+                return Err(OperationError::invalid(
+                    "Device EQ changed since review; repeat calibration",
+                ));
+            }
+        }
         if let Some((reference, _)) = &session.dynamics_proposal {
             let current = session
                 .unit
@@ -232,6 +245,7 @@ impl Controller {
             phase: CalibrationPhase::NoiseReady,
             gain_proposal: None,
             dynamics_proposal: None,
+            eq_proposal: None,
         });
         self.calibration = Some(CalibrationSession {
             unit,
@@ -243,6 +257,7 @@ impl Controller {
             proposal: None,
             gain_proposal: None,
             dynamics_proposal: None,
+            eq_proposal: None,
         });
         self.clear_issue("calibration");
         self.dirty = true;
@@ -291,6 +306,57 @@ impl Controller {
         } else {
             CalibrationPhase::RecordingNoise
         });
+        Ok(())
+    }
+
+    pub(super) fn review_calibration_eq(&mut self, token: &CalibrationToken) -> Result<()> {
+        self.refresh_calibration_validity();
+        self.validate_calibration(token)?;
+        if self
+            .calibration
+            .as_ref()
+            .and_then(|s| s.eq_proposal.as_ref())
+            .is_none()
+        {
+            return Err(OperationError::invalid(
+                "No measured device EQ proposal is available",
+            ));
+        }
+        self.calibration_phase(CalibrationPhase::EqReview);
+        Ok(())
+    }
+
+    pub(super) fn accept_calibration_eq(
+        &mut self,
+        command: CommandId,
+        token: &CalibrationToken,
+    ) -> Result<()> {
+        self.refresh_calibration_validity();
+        self.validate_calibration(token)?;
+        if !matches!(
+            self.view.calibration.as_ref().map(|s| &s.phase),
+            Some(CalibrationPhase::EqReview)
+        ) {
+            return Err(OperationError::invalid("Review device EQ before applying"));
+        }
+        let session = self.calibration.as_ref().expect("validated session");
+        let (reference, proposal) = session
+            .eq_proposal
+            .as_ref()
+            .ok_or_else(|| OperationError::invalid("No device EQ proposal"))?;
+        let unit = session
+            .unit
+            .ok_or_else(|| OperationError::invalid("No captured MK.2 device"))?;
+        let setting = DeviceSetting::CalibrationEq {
+            reference: *reference,
+            equalizer: proposal.equalizer,
+            low_cut: proposal.low_cut,
+        };
+        self.device_setting(command, unit, setting, EditTiming::Immediate)?;
+        self.calibration = None;
+        self.view.calibration = None;
+        self.clear_issue("calibration");
+        self.dirty = true;
         Ok(())
     }
 
@@ -499,6 +565,21 @@ impl Controller {
                 },
                 None => None,
             };
+            let eq = self
+                .calibration
+                .as_ref()
+                .and_then(|session| session.unit)
+                .and_then(|unit| self.units.get(&unit))
+                .filter(|unit| {
+                    openwave_core::hardware_status::supported(unit.id.profile, &unit.info.firmware)
+                })
+                .and_then(|unit| unit.state.known())
+                .and_then(|state| analysis::Mk2EqReference::from_state(state).ok())
+                .and_then(|reference| {
+                    analysis::propose_mk2_eq(floor, &metrics)
+                        .ok()
+                        .map(|proposal| (reference, proposal))
+                });
             let dynamics = self
                 .calibration
                 .as_ref()
@@ -538,6 +619,7 @@ impl Controller {
                 .gain_proposal = gain.clone();
             if let Some(snapshot) = &mut self.view.calibration {
                 snapshot.gain_proposal = gain;
+                snapshot.eq_proposal = eq.as_ref().map(|(_, proposal)| proposal.clone());
                 snapshot.dynamics_proposal =
                     dynamics.as_ref().map(|(_, proposal)| proposal.clone());
             }
@@ -545,6 +627,10 @@ impl Controller {
                 .as_mut()
                 .expect("current session")
                 .dynamics_proposal = dynamics;
+            self.calibration
+                .as_mut()
+                .expect("current session")
+                .eq_proposal = eq;
             if let Some((analysis, tone, settings)) = proposal {
                 let mut summary = format!(
                     "Noise floor: {:.1} dB\nQuiet / loud speech: {:.1} / {:.1} dB\n\nGate: {:.1} dB\nCompressor: {:.1} dB, {:.1}:1\nLow cut: {} Hz\nHigh shelf: {:+.0} dB",

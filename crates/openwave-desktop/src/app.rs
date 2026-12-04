@@ -1026,6 +1026,7 @@ impl AppUi {
             CalibrationPhase::RecordingNoise => ("Recording room noise", "Please stay quiet.".to_string()),
             CalibrationPhase::SpeechReady => ("Measure speech", "Speak normally for five seconds after pressing Record.".to_string()),
             CalibrationPhase::RecordingSpeech => ("Recording speech", "Speak normally.".to_string()),
+            CalibrationPhase::EqReview => ("Review device EQ", "Replace all four microphone EQ bands with this OpenWave tone proposal and disable the separate low-cut filter. Gain, dynamics and software effects stay unchanged.".to_string()),
             CalibrationPhase::DynamicsReview => ("Review device effects", "Enable the microphone's expander and compressor at the measured input gain. Software effects and microphone gain stay unchanged. These are OpenWave speech presets.".to_string()),
             CalibrationPhase::GainReview => ("Review microphone gain", "Speech was measured. Set microphone gain before configuring software effects.".to_string()),
             CalibrationPhase::Review { summary, .. } => ("Review calibration", summary.clone()),
@@ -1041,6 +1042,33 @@ impl AppUi {
             body.push_str(&format!("\n\nMicrophone gain: {} \u{2192} {} dB\nPredicted loud speech: {:.1} dBFS\nPredicted peak: {:.1} dBFS\n\nApply microphone gain to change only the device gain. Repeat calibration afterward to configure software effects.", gain.current_db, gain.proposed_db, gain.predicted_loud_voice_dbfs, gain.predicted_peak_dbfs));
             if gain.hardware_limited {
                 body.push_str("\nThe device gain limit prevents reaching the target level.");
+            }
+        }
+        let eq_available = calibration.eq_proposal.is_some();
+        if matches!(calibration.phase, CalibrationPhase::EqReview) {
+            if let Some(proposal) = &calibration.eq_proposal {
+                for (index, band) in proposal.equalizer.bands.iter().enumerate() {
+                    let filter = match band.filter {
+                        openwave_core::hardware_eq::Filter::HighPass => "High pass",
+                        openwave_core::hardware_eq::Filter::LowShelf => "Low shelf",
+                        openwave_core::hardware_eq::Filter::Bell => "Bell",
+                        openwave_core::hardware_eq::Filter::Notch => "Notch",
+                        openwave_core::hardware_eq::Filter::HighShelf => "High shelf",
+                        openwave_core::hardware_eq::Filter::LowPass => "Low pass",
+                    };
+                    body.push_str(&format!(
+                        "\n\nBand {}: {} ({})\n{:.0} Hz, {:+.2} dB, Q {:.3}",
+                        index + 1,
+                        filter,
+                        if band.enabled { "on" } else { "off" },
+                        band.frequency_hz,
+                        band.gain_db,
+                        band.q
+                    ));
+                }
+                if proposal.shelf_boost_limited {
+                    body.push_str("\n\nHigh shelf boost is limited by the measured peak reserve.");
+                }
             }
         }
         let dynamics_available = calibration.dynamics_proposal.is_some();
@@ -1068,6 +1096,7 @@ impl AppUi {
                 CalibrationPhase::Review { .. }
                     | CalibrationPhase::GainReview
                     | CalibrationPhase::DynamicsReview
+                    | CalibrationPhase::EqReview
             ) {
                 "Keep current settings"
             } else {
@@ -1089,6 +1118,12 @@ impl AppUi {
                 let spinner = gtk::Spinner::new();
                 spinner.start();
                 dialog.set_extra_child(Some(&spinner));
+            }
+            CalibrationPhase::EqReview => {
+                if eq_available {
+                    dialog.add_response("apply-eq", "Apply device EQ");
+                    dialog.set_response_appearance("apply-eq", adw::ResponseAppearance::Suggested);
+                }
             }
             CalibrationPhase::DynamicsReview => {
                 if dynamics_available {
@@ -1116,6 +1151,19 @@ impl AppUi {
         {
             dialog.add_response("review-dynamics", "Review device effects");
         }
+        if eq_available
+            && (matches!(calibration.phase, CalibrationPhase::DynamicsReview)
+                || (!dynamics_available
+                    && matches!(
+                        calibration.phase,
+                        CalibrationPhase::Review { .. } | CalibrationPhase::GainReview
+                    )))
+        {
+            dialog.add_response("review-eq", "Review device EQ");
+        }
+        if dynamics_available && matches!(calibration.phase, CalibrationPhase::EqReview) {
+            dialog.add_response("review-dynamics", "Review dynamics");
+        }
         let token = calibration.token.clone();
         let phase = calibration.phase.clone();
         let weak = Rc::downgrade(self);
@@ -1127,6 +1175,14 @@ impl AppUi {
                 return;
             }
             let command = match (response, &phase) {
+                ("review-eq", _) if eq_available => AppCommand::ReviewCalibrationEq {
+                    token: token.clone(),
+                },
+                ("apply-eq", CalibrationPhase::EqReview) if eq_available => {
+                    AppCommand::AcceptCalibrationEq {
+                        token: token.clone(),
+                    }
+                }
                 ("review-dynamics", _) if dynamics_available => {
                     AppCommand::ReviewCalibrationDynamics {
                         token: token.clone(),
@@ -1273,6 +1329,7 @@ mod tests {
             phase: CalibrationPhase::GainReview,
             gain_proposal: Some(gain),
             dynamics_proposal: None,
+            eq_proposal: None,
         };
         ui.render_calibration(Some(&snapshot));
         let dialog = ui.calibration_dialog.borrow().as_ref().unwrap().clone();
@@ -1351,6 +1408,52 @@ mod tests {
                         "-window",
                         "root",
                         "/work/evidence/mk2-calibration-dynamics.png"
+                    ])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let measured = |peak| openwave_core::calibration::Metrics {
+            peaks_db: vec![peak; 60],
+            balance: 1.0,
+            sub_db: -2.0,
+            voice_low_db: -20.0,
+            tilt_db: -30.0,
+        };
+        snapshot.eq_proposal = Some(
+            openwave_core::calibration::propose_mk2_eq(&measured(-65.0), &measured(-20.0)).unwrap(),
+        );
+        ui.render_calibration(Some(&snapshot));
+        let dialog = ui.calibration_dialog.borrow().as_ref().unwrap().clone();
+        assert!(dialog.has_response("review-eq"));
+        assert!(!dialog.has_response("apply-eq"));
+        snapshot.phase = CalibrationPhase::EqReview;
+        ui.render_calibration(Some(&snapshot));
+        let dialog = ui.calibration_dialog.borrow().as_ref().unwrap().clone();
+        assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
+        assert!(dialog.has_response("apply-eq") && dialog.has_response("review-dynamics"));
+        assert!(!dialog.has_response("apply-gain") && !dialog.has_response("apply-dynamics"));
+        assert!(dialog.body().contains("Replace all four"));
+        assert!(dialog.body().contains("Band 1: High pass (on)"));
+        assert!(dialog.body().contains("Band 2: Bell (off)"));
+        if std::env::var("OPENWAVE_SMOKE_SANDBOX").as_deref() == Ok("1") {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < deadline {
+                while glib::MainContext::default().pending() {
+                    glib::MainContext::default().iteration(false);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(ui.window.dialogs().n_items(), 1);
+            assert!(
+                std::process::Command::new("timeout")
+                    .args([
+                        "5",
+                        "import",
+                        "-window",
+                        "root",
+                        "/work/evidence/mk2-calibration-eq.png"
                     ])
                     .status()
                     .unwrap()

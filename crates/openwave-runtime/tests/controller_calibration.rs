@@ -1035,3 +1035,151 @@ fn mk2_dynamics_requires_review_and_verified_completion_and_expires_on_change() 
         ));
     }
 }
+
+#[test]
+fn mk2_eq_requires_review_and_verified_completion_and_expires_on_change() {
+    use openwave_core::{
+        calibration::Mk2EqReference,
+        hardware_eq::{Band, Equalizer, Filter},
+    };
+    for failure in 0..3 {
+        let mut f = Fixture::new(Some(1));
+        let mut unit = connect_mk2(&mut f);
+        let mut state = unit.state.known().unwrap().clone();
+        let band = Band {
+            enabled: false,
+            filter: Filter::Bell,
+            gain_db: 0.0,
+            frequency_hz: 1000.0,
+            q: 1.0,
+        };
+        state.hardware_eq = Some(Equalizer {
+            enabled: false,
+            bands: [band; 4],
+        });
+        state.low_cut = Some(true);
+        unit.state = Observation::Known(state.clone());
+        f.incoming.send(BackendEvent::Unit(unit.clone())).unwrap();
+        f.until(|s| {
+            s.units
+                .iter()
+                .any(|u| u.id == unit.id && u.state == unit.state)
+        });
+        let original = f.bytes();
+        let token = f.start();
+        let noise = f.recording_for_unit(&token, false, Some(unit.id));
+        f.complete(&token, metrics(-65.0));
+        assert!(matches!(f.outcome(noise), CommandOutcome::Applied { .. }));
+        let speech = f.recording_for_unit(&token, true, Some(unit.id));
+        f.complete(&token, metrics(-20.0));
+        assert!(matches!(f.outcome(speech), CommandOutcome::Applied { .. }));
+        let review = f.until(|s| {
+            s.calibration
+                .as_ref()
+                .is_some_and(|c| c.eq_proposal.is_some())
+        });
+        let proposal = review
+            .calibration
+            .as_ref()
+            .unwrap()
+            .eq_proposal
+            .as_ref()
+            .unwrap()
+            .clone();
+        assert!(matches!(
+            f.submit(AppCommand::AcceptCalibrationEq {
+                token: token.clone()
+            }),
+            CommandOutcome::Rejected(_)
+        ));
+        assert!(matches!(
+            f.submit(AppCommand::ReviewCalibrationEq {
+                token: token.clone()
+            }),
+            CommandOutcome::Applied { .. }
+        ));
+        f.until(|s| {
+            matches!(
+                s.calibration.as_ref().map(|c| &c.phase),
+                Some(CalibrationPhase::EqReview)
+            )
+        });
+        assert!(
+            !f.commands
+                .try_iter()
+                .any(|c| matches!(c, BackendCommand::Device { .. }))
+        );
+        if failure == 2 {
+            let mut changed = state.clone();
+            changed.low_cut = Some(false);
+            let mut changed_unit = unit.clone();
+            changed_unit.state = Observation::Known(changed);
+            f.incoming.send(BackendEvent::Unit(changed_unit)).unwrap();
+            f.expired();
+            assert!(matches!(
+                f.submit(AppCommand::AcceptCalibrationEq { token }),
+                CommandOutcome::Rejected(_)
+            ));
+            assert!(
+                !f.commands
+                    .try_iter()
+                    .any(|c| matches!(c, BackendCommand::Device { .. }))
+            );
+            assert_eq!(f.bytes(), original);
+            continue;
+        }
+        let apply = f
+            .handle
+            .submit(AppCommand::AcceptCalibrationEq {
+                token: token.clone(),
+            })
+            .unwrap();
+        let job = loop {
+            if let BackendCommand::Device {
+                job,
+                unit: actual,
+                settings,
+            } = f.commands.recv_timeout(Duration::from_secs(3)).unwrap()
+            {
+                assert_eq!(actual, unit.id);
+                assert_eq!(
+                    settings,
+                    vec![DeviceSetting::CalibrationEq {
+                        reference: Mk2EqReference::from_state(&state).unwrap(),
+                        equalizer: proposal.equalizer,
+                        low_cut: proposal.low_cut,
+                    }]
+                );
+                break job;
+            }
+        };
+        f.assert_awaiting_device(apply, &token);
+        let result = if failure == 1 {
+            Err(OperationError::unavailable("fixture readback mismatch"))
+        } else {
+            state.hardware_eq = Some(proposal.equalizer);
+            state.low_cut = Some(proposal.low_cut);
+            Ok(state)
+        };
+        f.incoming
+            .send(BackendEvent::DeviceFinished {
+                job,
+                unit: unit.id,
+                result,
+            })
+            .unwrap();
+        assert_eq!(
+            matches!(f.outcome(apply), CommandOutcome::Applied { .. }),
+            failure == 0
+        );
+        assert_eq!(
+            f.bytes(),
+            original,
+            "device EQ must not silently enable host processing"
+        );
+        assert!(matches!(
+            f.submit(AppCommand::AcceptCalibrationEq { token }),
+            CommandOutcome::Rejected(_)
+        ));
+    }
+}
