@@ -8,12 +8,17 @@ hardware behavior or acoustic equivalence.
 ## Latest completed integration acceptance
 
 MK.2 status polling and sidebar rendering passed the full installed workflow
-[47386266749](https://github.com/Scaptiq/openwave/actions/runs/47386266749)
-at `dd06d94`: 18 GTK cases and 21 strict PCM reports. The separate Nix source
-run 47386266776 passed the transport gate and recovery-after-status-failure
-regressions. The screenshot contains all four status rows; a small follow-up
-improves value contrast and avoids sample-rate wrapping, pending visual
-confirmation. Physical readback and acoustic validation remain outstanding.
+[47388548376](https://github.com/Scaptiq/openwave/actions/runs/47388548376)
+at `22345d7`: 18 GTK cases and 21 strict PCM reports, each checking 96,000
+frames with 480-frame RMS windows. The separate Nix source run 47388548183
+also passed. The final screenshot was inspected: all four status values are
+readable without overlap; connection text and sample rate stay on one line.
+Physical readback and acoustic validation remain outstanding.
+
+Read-only hardware meter diagnostics were added at `e3c9e6a`. The core codec
+has local regression coverage; Linux probe/transport acceptance is pending in
+runs 47390092675 and 47390092273. This does not yet provide UI dynamics meters
+or physical calibration evidence.
 
 [Run 47377222283](https://github.com/Scaptiq/openwave/actions/runs/47377222283)
 at `99921fe` completed successfully on Linux. It covers the installed app,
@@ -156,7 +161,7 @@ Soundboard import also needs undo/redo. Earlier macOS releases and Windows
 | MK.2 onboard DSP and Clipguard | Low cut, expander, Voice Tune strength, compressor parameters, four-band EQ and Clipguard controls implemented with firmware/layout guards. | Current Linux/GTK tests pass; controlled hardware readback and acoustic comparisons for each effect, bypass, band type and parameter range. |
 | Auto Gain | Host PCM calibration can propose gain and source DSP with explicit acceptance. | Verify MK.2 raw measurement tap, gain mapping and the resulting hardware DSP proposal against the intended Auto Gain workflow. Current software proposal is not full Wave FX initialization. |
 | VST Insert | **Missing:** no hardware send/return signal path. | Determine documented endpoints/routing, round-trip plugin audio into the hardware capture path, check all consumers, latency, disconnect and failure recovery without feedback. |
-| Hardware meters, status and LEDs | PCM meters exist. MK.2 status diagnostics are implemented; serialized polling and sidebar connection/rate/storage indicators now await Linux/GTK acceptance. Vendor meters, dial-mode feedback and LED customization remain missing. | Firmware-scoped decoding and controls, physical mode/color/level checks and loss-of-device behavior. |
+| Hardware meters, status and LEDs | PCM meters exist. MK.2 status diagnostics, serialized polling and sidebar indicators passed Linux/GTK acceptance at 22345d7. Hardware meter diagnostics are implemented with Linux acceptance pending; UI dynamics meters, dial-mode feedback and LED customization remain missing. | Firmware-scoped decoding and controls, physical mode/color/level checks and loss-of-device behavior. |
 | Remote / Stream Deck controls | Typed session-bus actions and scenes exist. | A tested Linux Stream Deck integration covering gain, effects, monitor modes and headphone level; D-Bus alone does not establish official plugin compatibility. |
 | Scenes | Source DSP, mixes and serial-bound hardware settings including EQ are saved/recalled; phantom excluded. | Current integration tests plus real multi-device recall, including pending edits and partial device failures. |
 

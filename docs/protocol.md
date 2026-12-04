@@ -127,6 +127,14 @@ production-boundary regressions cover model/firmware gating, transfer lengths,
 privacy and absence of writes; their acceptance is pending. Actual device
 readback, acoustic correlation and UI dynamics meters remain outstanding.
 
+The Windows read-only diagnostic accepts `-IncludeMeters` to capture the
+same 21-byte sample for comparison with the Linux decoder. Its native helper
+also requires a successful supported identity read before allowing block 2.
+The JSON retains the raw bytes; it does not claim calibrated acoustic results.
+The switch does not enable continuous polling or change the USB capture tap.
+PowerShell parsing and native helper compilation passed on 2026-12-04 without
+opening a device; actual Windows meter readback remains outstanding.
+
 ### MK.2 status block
 
 The pinned [OpenXLR status observations](https://github.com/emaspa/openxlr/blob/7f2f512b312851a044bd08b6da607b4c218a64bf/src/OpenXLR.Core/Devices/Mk2Status.cs)
@@ -156,9 +164,11 @@ the section; disconnect clears its values. Status is not a scene setting, and
 the raw detection reading remains confined to diagnostics. Runtime recovery
 and GTK rendering regressions passed in source run 47386266776 and the full
 installed-app run 47386266749 at `dd06d94` (18 GTK cases, 21 strict PCM reports).
-The screenshot shows all four readings. A follow-up removes dim styling and
-gives values enough width to avoid an unnecessary sample-rate line break;
-its final screenshot review is pending. Physical validation remains open.
+The final contrast/width correction at `22345d7` passed full installed run
+47388548376 (18 GTK cases and 21 strict PCM reports) and Nix source run
+47388548183. The final screenshot was inspected: all four readings are legible,
+with no overlap or unnecessary connection/sample-rate line breaks. Physical
+validation remains open.
 
 For readback on Windows, `diagnostics/read-mk2-windows.ps1` accepts the optional
 `-IncludeStatus` switch together with the explicit MK.2 vendor-interface path.

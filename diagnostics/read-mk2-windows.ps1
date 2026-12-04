@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory = $true)]
     [string] $DevicePath,
-    [switch] $IncludeStatus
+    [switch] $IncludeStatus,
+    [switch] $IncludeMeters
 )
 $ErrorActionPreference = 'Stop'
 if ($DevicePath -notmatch '^\\\\\?\\USB#VID_0FD9&PID_00B6&MI_03#') {
@@ -39,7 +40,7 @@ public sealed class OpenWaveMk2ReadOnly : IDisposable {
 
     private SafeFileHandle file;
     private IntPtr usb;
-    private bool statusSupported;
+    private bool telemetrySupported;
     public OpenWaveMk2ReadOnly(string path) {
         file = CreateFile(path, 0xc0000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
         if (file.IsInvalid) {
@@ -60,16 +61,17 @@ public sealed class OpenWaveMk2ReadOnly : IDisposable {
         }
     }
     public byte[] Read(ushort selector) {
-        if (selector == 0) statusSupported = false;
+        if (selector == 0) telemetrySupported = false;
         ushort length;
         switch (selector) {
             case 0: length = 117; break;
             case 1: length = 6; break;
             case 4: length = 38; break;
             case 5: length = 2; break;
+            case 2:
             case 6:
-                if (!statusSupported) throw new InvalidOperationException("Status requires a successful identity read for MK.2 firmware 1.0.15 or newer in the 1.x family");
-                length = 17;
+                if (!telemetrySupported) throw new InvalidOperationException("Telemetry requires a successful identity read for MK.2 firmware 1.0.15 or newer in the 1.x family");
+                length = (ushort)(selector == 2 ? 21 : 17);
                 break;
             default: throw new ArgumentOutOfRangeException("selector");
         }
@@ -82,7 +84,7 @@ public sealed class OpenWaveMk2ReadOnly : IDisposable {
             throw new Win32Exception(Marshal.GetLastWin32Error(), "USB read failed");
         if (transferred != length) throw new InvalidOperationException("Short USB block");
         if (selector == 0)
-            statusSupported = bytes[5] == 1 && (bytes[6] > 0 || bytes[7] >= 15);
+            telemetrySupported = bytes[5] == 1 && (bytes[6] > 0 || bytes[7] >= 15);
         return bytes;
     }
     public void Dispose() {
@@ -110,6 +112,14 @@ try {
             sampleRateHz = [BitConverter]::ToUInt32($status, 10)
             storingSettings = ($status[14] -band 1) -ne 0
             microphoneDetectionRaw = [BitConverter]::ToUInt16($status, 15)
+        }
+    }
+    if ($IncludeMeters) {
+        # Preserve the exact sample for comparison with the Linux decoder.
+        # No continuous polling, USB tap changes or settings writes.
+        $result.meters = [ordered]@{
+            block = 2
+            bytes = @($probe.Read(2))
         }
     }
     $result | ConvertTo-Json -Depth 3
