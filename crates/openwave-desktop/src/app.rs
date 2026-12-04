@@ -1837,6 +1837,85 @@ mod tests {
 
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]
+    fn backup_restore_dialog_requires_confirmation_and_stops_after_commit() {
+        let (rig, ui) = fixture();
+        let root = rig.paths().identity;
+        let current = openwave_runtime::backup::capture_configuration(&root, 0).unwrap();
+        let mut target = current.clone();
+        target.files.insert(
+            "sources.json".into(),
+            Some(serde_json::json!({"restored":{"kind":"app","name":"Restored"}})),
+        );
+        let inspection = Arc::new(openwave_runtime::backup::RestoreInspection {
+            preview: target.preview_against(&current).unwrap(),
+            current: current.clone(),
+            target: target.clone(),
+        });
+        ui.inspect_command.set(Some(CommandId(920)));
+        ui.event(RuntimeEvent::BackupInspected {
+            id: CommandId(920),
+            inspection: inspection.clone(),
+        });
+        let dialog = ui
+            .window
+            .dialogs()
+            .item(0)
+            .unwrap()
+            .downcast::<adw::AlertDialog>()
+            .unwrap();
+        dialog.emit_by_name::<()>("response", &[&"close"]);
+        assert!(ui.restore_command.get().is_none());
+        assert_eq!(
+            openwave_runtime::backup::capture_configuration(&root, 0).unwrap(),
+            current
+        );
+        dialog.force_close();
+        until(&rig, &ui, || ui.window.dialogs().n_items() == 0);
+        ui.inspect_command.set(Some(CommandId(921)));
+        ui.event(RuntimeEvent::BackupInspected {
+            id: CommandId(921),
+            inspection,
+        });
+        let dialog = ui
+            .window
+            .dialogs()
+            .item(0)
+            .unwrap()
+            .downcast::<adw::AlertDialog>()
+            .unwrap();
+        dialog.emit_by_name::<()>("response", &[&"restore"]);
+        assert!(ui.shutdown_requested.get());
+        assert!(ui.restore_command.get().is_some());
+        until(&rig, &ui, || ui.stopped.get());
+        assert!(ui.restore_command.get().is_none());
+        assert_eq!(
+            openwave_runtime::backup::capture_configuration(&root, 0)
+                .unwrap()
+                .files,
+            target.files
+        );
+        let saved = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("openwave-before-restore-")
+            })
+            .unwrap();
+        assert_eq!(
+            openwave_runtime::backup::read_archive(&saved)
+                .unwrap()
+                .files,
+            current.files
+        );
+        assert_eq!(rig.shutdown_attempts(), 1);
+        ui.window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
     fn reload_interface_replaces_views_without_commands() {
         let (rig, ui) = fixture();
         ui.activate();

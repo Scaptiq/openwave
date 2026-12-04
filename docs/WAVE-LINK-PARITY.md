@@ -7,6 +7,21 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+An installed GTK regression now drives the restore dialog's response handler
+through cancellation and explicit confirmation using the real controller and
+temporary stores. It checks unchanged configuration on cancellation, target
+contents after confirmation, retained pre-restore backup and one backend drain.
+It does not automate the native file chooser. Linux execution is pending.
+
+Native run 47420080398 at `b55c330` stopped before installed GTK/PCM at
+`unknown_discovery_retains_snapshot_and_does_not_mutate` (mutation count 19 vs
+18). The fixture set its failure flag between a successful graph read and that
+read's reconciliation, then incorrectly used the flag update as its baseline.
+The baseline is now captured under the backend lock at the first actual failed
+snapshot; the test checks no mutations through three further failed cycles.
+Production unknown-graph behavior is unchanged. This failure gives no installed
+PCM evidence for or against the output-route continuity correction.
+
 The backup preview now offers an explicit "Restore and close OpenWave" action;
 Close remains the default. Confirmation submits the exact inspected archive,
 not the selected filename. The controller rejects stale previews and pending

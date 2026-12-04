@@ -64,6 +64,7 @@ struct World {
     children: HashMap<u32, Vec<u32>>,
     definitions: Mixes,
     fail_snapshot: bool,
+    first_failed_snapshot_mutations: Option<usize>,
     fail_write: bool,
     fail_links: usize,
     fail_moves: usize,
@@ -292,6 +293,9 @@ impl GraphBackend for FakeBackend {
             return Err(failed());
         }
         if w.fail_snapshot {
+            if w.first_failed_snapshot_mutations.is_none() {
+                w.first_failed_snapshot_mutations = Some(w.mutations);
+            }
             Err(failed())
         } else {
             w.snapshot()
@@ -1407,11 +1411,10 @@ fn unknown_discovery_retains_snapshot_and_does_not_mutate() {
     let before = f.observation(|o| {
         o.captures.len() == 1 && o.meter_targets.iter().any(|t| t.key == "src:mic")
     });
-    let mutations = {
+    {
         let mut w = f.world.lock().expect("routing fixture lock poisoned");
         w.fail_snapshot = true;
-        w.mutations
-    };
+    }
     let after = f.observation(|o| o.errors.iter().any(|e| e.target == "graph"));
     assert_eq!(
         after
@@ -1432,13 +1435,15 @@ fn unknown_discovery_retains_snapshot_and_does_not_mutate() {
             .iter()
             .all(|capture| matches!(capture.muted, Observation::Unknown(_)))
     );
-    assert_eq!(
-        f.world
-            .lock()
-            .expect("routing fixture lock poisoned")
-            .mutations,
-        mutations
-    );
+    // A previous successful snapshot may still be reconciling when the test
+    // requests failure. Measure from the backend's first actual failed read,
+    // not from the unsynchronized flag update on the test thread.
+    f.cycles(3);
+    let (mutations, baseline) = {
+        let w = f.world.lock().expect("routing fixture lock poisoned");
+        (w.mutations, w.first_failed_snapshot_mutations)
+    };
+    assert_eq!(Some(mutations), baseline);
 }
 
 #[test]
