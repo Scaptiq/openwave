@@ -220,6 +220,8 @@ pub fn execute(
                     }
                     CaptureTap::Unknown => writeln!(output, "USB capture tap: unknown (3)")?,
                 }
+                output.flush()?;
+                return Ok(());
             } else if matches!(command, ProbeCommand::Meters) {
                 use openwave_core::hardware_meters;
                 let mut bytes = [0; hardware_meters::LENGTH];
