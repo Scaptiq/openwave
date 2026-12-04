@@ -16,6 +16,90 @@ struct Device {
     fail_write: bool,
     mismatch: bool,
 }
+
+#[test]
+fn mk2_status_is_read_only_firmware_gated_and_omits_serials() {
+    struct StatusDevice {
+        profile: ProfileId,
+        version: [u8; 3],
+        calls: Vec<u16>,
+        short: Option<u16>,
+    }
+    impl ProbeDevice for StatusDevice {
+        fn profile(&self) -> ProfileId {
+            self.profile
+        }
+        fn read_raw(&mut self, selector: u16, bytes: &mut [u8]) -> Result<usize> {
+            self.calls.push(selector);
+            bytes.fill(0);
+            match selector {
+                0 => {
+                    assert_eq!(bytes.len(), 117);
+                    bytes[5..8].copy_from_slice(&self.version);
+                    bytes[35..41].copy_from_slice(b"SECRET");
+                }
+                6 => {
+                    assert_eq!(bytes.len(), 17);
+                    bytes[0] = 3;
+                    bytes[10..14].copy_from_slice(&48000u32.to_le_bytes());
+                    bytes[14] = 1;
+                    bytes[15..17].copy_from_slice(&60u16.to_le_bytes());
+                }
+                _ => panic!("unexpected block"),
+            }
+            Ok(bytes.len() - usize::from(self.short == Some(selector)))
+        }
+        fn write_config(&mut self, _: &[u8]) -> Result<()> {
+            panic!("status must never write")
+        }
+    }
+    assert!(Args::try_parse_from(["probe", "status"]).is_ok());
+    for (profile, version, short, expected_calls, success) in [
+        (ProfileId::WaveXlrMk2, [1, 0, 15], None, vec![0, 6], true),
+        (ProfileId::WaveXlrMk2, [1, 0, 14], None, vec![0], false),
+        (ProfileId::WaveXlrMk2, [2, 0, 0], None, vec![0], false),
+        (ProfileId::XlrDockMk2, [1, 0, 15], None, vec![], false),
+        (ProfileId::WaveXlrMk2, [1, 0, 15], Some(0), vec![0], false),
+        (
+            ProfileId::WaveXlrMk2,
+            [1, 0, 15],
+            Some(6),
+            vec![0, 6],
+            false,
+        ),
+    ] {
+        let mut device = StatusDevice {
+            profile,
+            version,
+            short,
+            calls: vec![],
+        };
+        let mut output = Vec::new();
+        let result = execute(
+            &mut device,
+            &ProbeCommand::Status,
+            &mut Cursor::new(""),
+            &mut output,
+            &AtomicBool::new(false),
+        );
+        assert_eq!(result.is_ok(), success);
+        assert_eq!(device.calls, expected_calls);
+        let output = String::from_utf8(output).unwrap();
+        assert!(!output.contains("SECRET"));
+        if success {
+            assert!(output.contains("Microphone connected: true"));
+            assert!(output.contains("Headphones connected: true"));
+            assert!(output.contains("Sample rate: 48000 Hz"));
+            assert!(output.contains("Storing settings: true"));
+            assert!(output.contains("Microphone detection (raw): 60"));
+        } else {
+            assert!(
+                output.is_empty(),
+                "failed reads must not report false state"
+            );
+        }
+    }
+}
 impl Device {
     fn new() -> Self {
         Self {

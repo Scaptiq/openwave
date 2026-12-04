@@ -95,7 +95,13 @@ OpenWave's native implementation has passed device-free protocol, transport and 
 
 The pinned [OpenXLR status observations](https://github.com/emaspa/openxlr/blob/7f2f512b312851a044bd08b6da607b4c218a64bf/src/OpenXLR.Core/Devices/Mk2Status.cs)
 describe read-only block `0x0006`, exactly 17 bytes, on Wave XLR MK.2 firmware
-1.0.15. OpenWave does not yet poll or display this block.
+1.0.15. `openwave-probe status` now reads identity first and permits this
+status read only for the MK.2's 1.0.15-or-newer 1.x firmware layout. It reports
+the decoded fields without a serial or any writes. Incorrect transfer lengths
+fail without printing misleading connection flags. This uses the probe's
+existing exclusive vendor lease; close other vendor clients first. Automatic
+UI polling/display and physical acceptance are still outstanding. Core decoder
+tests pass locally; the read-only transport/CLI regression awaits Linux CI.
 
 | Bytes | Encoding | Reported meaning |
 |---|---|---|

@@ -2,6 +2,7 @@ pub mod calibration;
 pub mod effects;
 pub mod hardware_dsp;
 pub mod hardware_eq;
+pub mod hardware_status;
 pub mod health;
 pub mod model;
 pub mod outputs;

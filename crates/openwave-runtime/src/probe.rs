@@ -72,6 +72,8 @@ pub struct Args {
 }
 #[derive(Subcommand, Debug)]
 pub enum ProbeCommand {
+    /// Read firmware-gated MK.2 connection/storage status; no writes or serial output.
+    Status,
     /// Read blocks and report actual lengths; dumps may contain serials.
     Dump {
         #[arg(long, value_parser = integer)]
@@ -100,6 +102,9 @@ impl ProbeCommand {
     /// Validate again for non-CLI callers, before any config read or write.
     pub fn validate(&self, profile: ProfileId) -> Result<()> {
         match self {
+            Self::Status if profile != ProfileId::WaveXlrMk2 => Err(OperationError::invalid(
+                "Status decoding is only available for Wave XLR MK.2",
+            )),
             Self::Dump { len: 0, .. } => Err(OperationError::invalid(
                 "USB read length must be in 1..65535",
             )),
@@ -176,6 +181,45 @@ pub fn execute(
     let mut primary = [0; MAX_CONFIG_LEN];
     let primary = &mut primary[..config_block(device.profile()).1];
     match command {
+        ProbeCommand::Status => {
+            use openwave_core::{hardware_status, protocol::decode_wave_xlr_mk2_info};
+            let mut identity = [0; 117];
+            let count = device.read_raw(0, &mut identity)?;
+            if count != identity.len() {
+                return Err(OperationError::unavailable("Incomplete MK.2 identity read"));
+            }
+            let info = decode_wave_xlr_mk2_info(&identity)?;
+            if !hardware_status::supported(device.profile(), &info.firmware) {
+                return Err(OperationError::invalid(
+                    "Status requires MK.2 firmware 1.0.15 or newer in the 1.x family",
+                ));
+            }
+            let mut bytes = [0; hardware_status::LENGTH];
+            let count = device.read_raw(hardware_status::BLOCK, &mut bytes)?;
+            if count != bytes.len() {
+                return Err(OperationError::unavailable("Incomplete MK.2 status read"));
+            }
+            let status = hardware_status::decode(&bytes)?;
+            writeln!(output, "Firmware: {}", info.firmware)?;
+            writeln!(
+                output,
+                "Microphone connected: {}",
+                status.microphone_connected
+            )?;
+            writeln!(
+                output,
+                "Headphones connected: {}",
+                status.headphones_connected
+            )?;
+            writeln!(output, "Sample rate: {} Hz", status.sample_rate_hz)?;
+            writeln!(output, "Storing settings: {}", status.storing_settings)?;
+            writeln!(
+                output,
+                "Microphone detection (raw): {}",
+                status.microphone_detection_raw
+            )?;
+            output.flush()?;
+        }
         ProbeCommand::Dump { wvalue, len } => {
             let p = device.profile().profile();
             let mut bytes = vec![0; usize::from(*len)];
