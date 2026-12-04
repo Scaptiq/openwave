@@ -197,6 +197,12 @@ blocked so newly created threads inherit the mask required by the main loop's
 signal handling. The C test checks inheritance in a real pthread; live smoke
 also requires a successful worker shutdown report after each passing PCM test.
 This is a lifecycle correction, not proof that the intermittent silence is fixed.
+An additional native-fixture test now processes 800 stereo blocks through two
+instances with alternating 17/128/256/512-frame sizes inside a 4096-frame
+capacity. It checks prolonged silence, signal onset, renewed silence and signal
+return, with independent signed channels and poisoned output buffers. This
+passes locally on Windows; it narrows the chain-processing investigation but
+does not validate PipeWire transport or the Linux plugin binary.
 
 Diagnostic run 47361553554 (before the ownership correction) recorded silence
 with both stereo links active at every stage: tone → fixture sink → plugin →

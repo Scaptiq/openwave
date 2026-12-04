@@ -23,6 +23,58 @@ fn worker(root: &Path, request: &Value, suffix: &str) -> Output {
 
 #[test]
 #[ignore = "requires OPENWAVE_TEST_VST3 pointing to openwave-plugin-fixture"]
+fn live_sized_chain_blocks_resume_after_silence_without_stale_output() {
+    use openwave_plugin_host::chain::ChainRequest;
+    use vst3_host::AudioBuffers;
+
+    let module =
+        fs::canonicalize(std::env::var_os("OPENWAVE_TEST_VST3").expect("gain fixture path"))
+            .unwrap();
+    let request: ChainRequest = serde_json::from_value(json!({
+        "sample_rate":48000,"channels":2,"block_size":4096,
+        "effects":[
+            {"id":"first","module":module,"class_id":"4F50454E574156454741494E00000001","parameters":{"0":0.5}},
+            {"id":"second","module":module,"class_id":"4F50454E574156454741494E00000001","parameters":{"0":0.5}}
+        ]
+    })).unwrap();
+    let mut chain = request.load().unwrap();
+    let mut buffers = AudioBuffers::new(2, 2, 4096, 48000.0);
+    chain.start().unwrap();
+    // Exercise repeated short live blocks rather than only full offline blocks
+    // and one final tail. Silence flags must not latch across either transition.
+    for cycle in 0..800 {
+        let frames = [256, 128, 512, 17][cycle % 4];
+        let audible = (400..600).contains(&cycle) || cycle >= 700;
+        buffers.block_size = frames;
+        for channel in 0..2 {
+            let input = if audible {
+                if channel == 0 { 0.25 } else { -0.125 }
+            } else {
+                0.0
+            };
+            buffers.inputs[channel][..frames].fill(input);
+            buffers.outputs[channel][..frames].fill(f32::NAN);
+        }
+        chain.process(&mut buffers).unwrap();
+        for channel in 0..2 {
+            let expected = if audible {
+                if channel == 0 { 0.0625 } else { -0.03125 }
+            } else {
+                0.0
+            };
+            assert!(
+                buffers.outputs[channel][..frames]
+                    .iter()
+                    .all(|sample| *sample == expected),
+                "cycle {cycle}, channel {channel}, frames {frames}"
+            );
+        }
+    }
+    chain.stop().unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENWAVE_TEST_VST3 pointing to openwave-plugin-fixture"]
 fn real_vst3_gain_processes_stereo_and_rejects_mismatched_state() {
     let module =
         fs::canonicalize(std::env::var_os("OPENWAVE_TEST_VST3").expect("gain fixture path"))
