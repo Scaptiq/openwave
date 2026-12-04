@@ -27,6 +27,9 @@ pub enum EditTiming {
 }
 #[derive(Debug, Clone)]
 pub enum AppCommand {
+    InspectBackup {
+        archive: PathBuf,
+    },
     ExportBackup {
         destination: PathBuf,
     },
@@ -211,6 +214,10 @@ pub struct ShutdownError {
 #[derive(Debug, Clone)]
 pub enum RuntimeEvent {
     SnapshotChanged,
+    BackupInspected {
+        id: CommandId,
+        inspection: Arc<crate::backup::RestoreInspection>,
+    },
     CommandFinished {
         id: CommandId,
         result: CommandOutcome,

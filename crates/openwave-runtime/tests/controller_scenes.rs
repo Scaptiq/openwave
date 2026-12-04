@@ -79,6 +79,7 @@ struct Fixture {
     incoming: mpsc::Sender<BackendEvent>,
     outgoing: mpsc::Receiver<BackendCommand>,
     completed: mpsc::Receiver<(CommandId, CommandOutcome)>,
+    inspections: mpsc::Receiver<(CommandId, Arc<openwave_runtime::backup::RestoreInspection>)>,
     outcomes: HashMap<CommandId, CommandOutcome>,
     pump: Option<thread::JoinHandle<()>>,
 }
@@ -118,8 +119,12 @@ impl Fixture {
         })
         .unwrap();
         let (completion_send, completed) = mpsc::channel();
+        let (inspection_send, inspections) = mpsc::channel();
         let pump = thread::spawn(move || {
             while let Ok(event) = block_on(events.recv()) {
+                if let RuntimeEvent::BackupInspected { id, inspection } = &event {
+                    let _ = inspection_send.send((*id, inspection.clone()));
+                }
                 if let RuntimeEvent::CommandFinished { id, result } = event {
                     if completion_send.send((id, result)).is_err() {
                         break;
@@ -133,6 +138,7 @@ impl Fixture {
             incoming,
             outgoing,
             completed,
+            inspections,
             outcomes: HashMap::new(),
             pump: Some(pump),
         };
@@ -1393,4 +1399,49 @@ fn backup_export_uses_persisted_stores_and_never_overwrites_existing_files() {
         CommandOutcome::Rejected(_)
     ));
     assert!(!destination.exists());
+}
+
+#[test]
+fn backup_inspection_returns_matching_preview_without_routing_or_writes() {
+    let mut f = Fixture::new(json!({"name":"Recall"}), None);
+    let archive = tempfile::NamedTempFile::new().unwrap();
+    let current = openwave_runtime::backup::capture_configuration(f.root.path(), 0).unwrap();
+    let mut target = current.clone();
+    target
+        .files
+        .get_mut("mixes.json")
+        .unwrap()
+        .as_mut()
+        .unwrap()["outputs"]["personal"] = json!("headphones");
+    std::fs::write(archive.path(), target.encode().unwrap()).unwrap();
+    for _ in f.outgoing.try_iter() {}
+    let command = f.submit(AppCommand::InspectBackup {
+        archive: archive.path().into(),
+    });
+    assert!(matches!(f.outcome(command), CommandOutcome::Applied { .. }));
+    let (id, inspection) = f.inspections.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(id, command);
+    assert_eq!(inspection.target, target);
+    assert_eq!(inspection.current, current);
+    assert_eq!(
+        inspection.preview,
+        target.preview_against(&current).unwrap()
+    );
+    assert_eq!(
+        openwave_runtime::backup::capture_configuration(f.root.path(), 0).unwrap(),
+        current
+    );
+    assert!(!f.outgoing.try_iter().any(|command| matches!(
+        command,
+        BackendCommand::Routing { .. } | BackendCommand::Device { .. }
+    )));
+    std::fs::write(archive.path(), b"{broken").unwrap();
+    let command = f.submit(AppCommand::InspectBackup {
+        archive: archive.path().into(),
+    });
+    assert!(matches!(f.outcome(command), CommandOutcome::Rejected(_)));
+    assert!(matches!(
+        f.inspections.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
 }

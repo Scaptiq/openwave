@@ -25,6 +25,21 @@ impl Controller {
     }
     fn execute(&mut self, id: CommandId, command: AppCommand) -> Result<()> {
         match command {
+            AppCommand::InspectBackup { archive } => {
+                if !self.pending.is_empty() {
+                    return Err(OperationError::unavailable(
+                        "Finish pending control edits before inspecting a backup",
+                    ));
+                }
+                let root = self.store.matrix.path().parent().ok_or_else(|| {
+                    OperationError::invalid("Configuration directory is unavailable")
+                })?;
+                let inspection = Arc::new(crate::backup::inspect_restore(root, &archive)?);
+                let _ = self
+                    .events
+                    .completions
+                    .try_send(RuntimeEvent::BackupInspected { id, inspection });
+            }
             AppCommand::ExportBackup { destination } => {
                 if !self.pending.is_empty() {
                     return Err(OperationError::unavailable(

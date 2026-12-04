@@ -712,6 +712,7 @@ impl AppUi {
     fn event(self: &Rc<Self>, event: RuntimeEvent) {
         match event {
             RuntimeEvent::SnapshotChanged => self.refresh(self.handle.snapshot()),
+            RuntimeEvent::BackupInspected { .. } => {}
             RuntimeEvent::UninstallFinished(result) => {
                 self.uninstall_result.set(true);
                 if let Some(dialog) = self.uninstall.borrow().as_ref() {

@@ -7,6 +7,14 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+The controller now accepts `InspectBackup`, rejects inspection while debounced
+control edits are pending, and emits `BackupInspected` with the originating
+command ID and the retained inspection. Failure follows the normal rejected
+command path without a preview event. A controller regression checks matching
+IDs and exact archived/current contents, unchanged configuration, no routing or
+device commands, and rejection of a corrupt archive. Linux execution is pending;
+the desktop currently has no action requesting or presenting this event.
+
 Runtime restore inspection now reads a selected archive through a bounded,
 nonblocking, no-follow regular-file reader, validates it, captures the saved
 configuration and returns both decoded archives with their comparison. The
@@ -16,7 +24,7 @@ must recheck the current configuration and use the inspected target contents.
 Linux tests cover changed routing, unchanged configuration bytes, replacement of
 the selected path, corrupt current/target data, oversize archives, symlinks,
 directories and FIFOs; execution is pending. The four core backup tests still
-pass locally. The inspection is not yet exposed by a controller command or UI.
+pass locally. The inspection now has a controller command; the UI is pending.
 
 Installed run 47416800289 at `1260001` again failed the existing pointer-drag
 case with `NoTarget` and zero placement commands. It predates the continuous
