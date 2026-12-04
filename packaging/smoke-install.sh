@@ -105,7 +105,9 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
         [[ ! -e $root ]] || bwrap_args+=(--ro-bind "$root" "$root")
     done
     bwrap_args+=(--dir /etc)
-    for resource in /etc/fonts /etc/ld.so.cache /etc/ld.so.conf /etc/ld.so.conf.d /etc/passwd /etc/group; do
+    # Debian/Ubuntu library SONAMEs (including FFmpeg's BLAS/LAPACK dependencies)
+    # may resolve through /etc/alternatives into the already exposed /usr tree.
+    for resource in /etc/fonts /etc/ld.so.cache /etc/ld.so.conf /etc/ld.so.conf.d /etc/alternatives /etc/passwd /etc/group; do
         [[ ! -e $resource ]] || bwrap_args+=(--ro-bind "$resource" "$resource")
     done
     bwrap_args+=(--ro-bind "$output/machine-id" /etc/machine-id --proc /proc)

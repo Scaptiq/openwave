@@ -165,13 +165,20 @@ target loss and rejection of subsequent controls. Actual PipeWire validation of
 this session remains pending; the installed smoke now uses the session API.
 
 Run `47430849486` exposed a missing `source_inputs` field in the GTK fixture,
-now corrected. Run `47430366385` failed before playback because FFmpeg rejected
-the smoke WAV; bounded decoder stderr is now retained in the error to diagnose
-that failure. This does not yet establish a fix for the decoder failure.
+now corrected. Run `47430366385` failed before playback with a generic decoder
+error. With bounded stderr retained, run `47432635181` established that FFmpeg
+could not start: `libblas.so.3` was unavailable inside the smoke namespace.
+The system library symlink directory `/etc/alternatives` is now exposed read-only
+alongside the existing system libraries. Verification of this fixture fix is
+pending; no audio thresholds or device-isolation checks have been relaxed.
 
 Revision `87bdcf6` passed Nix source run `47432414682`, including the short
 float-WAV regression, bounded child diagnostics and both playback-session tests.
 This does not establish installed PipeWire playback success.
+
+Earlier revision `5d608a8` passed installed run `47429903205`: 29 GTK tests and
+the Soundboard worker/output loop-and-stop PCM case. That fixture used in-memory
+PCM, so it does not prove the newer decoded-WAV/session/controller path.
 
 Revision `0445312` passed Nix source run `47433253687`, including cancellation
 joining before playback cache deletion, configured triggers, and controller
