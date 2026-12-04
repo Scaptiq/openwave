@@ -21,6 +21,31 @@ fn hardware(value: Value) -> IndexMap<String, HardwarePatch> {
 }
 
 #[test]
+fn source_effect_patches_distinguish_preserve_clear_and_replace() {
+    let absent = SourcePatch::from_value(json!({})).unwrap();
+    assert_eq!(absent.fx, None);
+    assert_eq!(serde_json::to_value(absent).unwrap(), json!({}));
+    let clear = SourcePatch::from_value(json!({"fx":null})).unwrap();
+    assert_eq!(clear.fx, Some(None));
+    assert_eq!(serde_json::to_value(clear).unwrap(), json!({"fx":null}));
+    let patch =
+        SourcePatch::from_value(json!({"fx":{"clipguard":true,"comp_attack_ms":42}})).unwrap();
+    let roundtrip: SourcePatch =
+        serde_json::from_value(serde_json::to_value(&patch).unwrap()).unwrap();
+    assert_eq!(patch, roundtrip);
+    let mut invalid = patch;
+    invalid
+        .fx
+        .as_mut()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .comp_attack_ms = f64::NAN;
+    assert!(invalid.validate().is_err());
+    assert!(SourcePatch::from_value(json!({"fx":{"clipguard":"yes"}})).is_err());
+}
+
+#[test]
 fn stored_ids_are_preserved_and_new_names_replace_by_ascii_slug() {
     let original = "Legacy ID.with/slash";
     let id: SceneId = serde_json::from_value(json!(original)).unwrap();

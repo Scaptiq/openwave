@@ -97,6 +97,7 @@ impl Controller {
                             SourcePatch {
                                 level: Some(source.level),
                                 muted: Some(source.muted),
+                                fx: (source.kind == SourceKind::Device).then(|| source.fx.clone()),
                             },
                         )
                     })
@@ -196,9 +197,11 @@ impl Controller {
         // Publish only a successfully saved candidate. Hardware mirrors below use
         // that committed outcome, including when a source-store write fails.
         let before = self.store.sources.value().clone();
+        let mut recalled_fx = HashSet::new();
         if !patches.is_empty() {
             let result = self.store.sources.require_writable().and_then(|()| {
                 let mut sources = before.clone();
+                let mut candidate_fx = HashSet::new();
                 for (key, patch) in &patches {
                     let Some(source) = SourceId::new(key.clone())
                         .ok()
@@ -212,6 +215,21 @@ impl Controller {
                     };
                     if let Some(level) = patch.level {
                         sources.get_mut(&source).expect("existing source").level = level;
+                    }
+                    if let Some(fx) = &patch.fx {
+                        let record = sources.get_mut(&source).expect("existing source");
+                        if record.kind == SourceKind::Device {
+                            record.fx = fx
+                                .as_ref()
+                                .map(effects::FxSettings::validated)
+                                .transpose()?;
+                            candidate_fx.insert(source.clone());
+                        } else {
+                            skipped.push(OperationIssue {
+                                target: format!("source {key} effects"),
+                                message: "Effects require a capture source".into(),
+                            });
+                        }
                     }
                     if let Some(muted) = patch.muted {
                         routing::set_source_muted(&mut sources, &source, muted)?;
@@ -233,6 +251,7 @@ impl Controller {
                 if sources != before {
                     self.commit_sources(sources)?;
                 }
+                recalled_fx = candidate_fx;
                 Ok(())
             });
             if let Err(error) = result {
@@ -241,6 +260,7 @@ impl Controller {
         }
 
         let mut superseded = HashSet::new();
+        superseded.extend(recalled_fx.into_iter().map(PendingKey::Fx));
         for entry in &resolved.selected {
             for (present, field) in [
                 (entry.patch.gain_raw.is_some(), SettingField::Gain),

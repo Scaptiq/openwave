@@ -4,6 +4,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+use crate::effects::FxSettings;
 use crate::model::{ErrorCode, OperationError, OperationIssue, Result, UnitId};
 use crate::profiles::ProfileId;
 
@@ -66,6 +67,9 @@ pub struct SourcePatch {
     pub level: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub muted: Option<bool>,
+    /// Absent preserves current effects; null clears them; an object replaces them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fx: Option<Option<FxSettings>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -181,6 +185,11 @@ impl SourcePatch {
         let result = Self {
             level: number(&mut map, "level", 0.0, 1.0)?,
             muted: boolean(&mut map, "muted")?,
+            fx: match map.remove("fx") {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(value) => Some(Some(FxSettings::from_value(value)?)),
+            },
         };
         unsupported(&map, "source patch")?;
         Ok(result)
@@ -189,6 +198,9 @@ impl SourcePatch {
     pub fn validate(&self) -> Result<()> {
         if let Some(value) = self.level {
             finite(value, 0.0, 1.0, "level")?;
+        }
+        if let Some(Some(fx)) = &self.fx {
+            fx.validated()?;
         }
         Ok(())
     }

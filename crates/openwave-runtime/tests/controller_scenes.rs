@@ -563,7 +563,10 @@ fn save_uses_committed_levels_poll_cache_and_replaces_slug_without_private_field
     assert!(matches!(f.outcome(save), CommandOutcome::Applied { .. }));
     let saved = f.read("scenes.json")["scenes"]["saved-mix"].clone();
     assert_eq!(saved["name"], "Saved Mix!");
-    assert_eq!(saved["sources"]["a"], json!({"level":0.7,"muted":true}));
+    assert_eq!(
+        saved["sources"]["a"],
+        json!({"level":0.7,"muted":true,"fx":null})
+    );
     assert_eq!(
         saved["cells"]["a.personal"],
         json!({"volume":0.8,"muted":true})
@@ -603,6 +606,56 @@ fn save_uses_committed_levels_poll_cache_and_replaces_slug_without_private_field
     });
     assert!(matches!(f.outcome(delete), CommandOutcome::Applied { .. }));
     assert!(f.read("scenes.json")["scenes"].get("saved-mix").is_none());
+}
+
+#[test]
+fn scene_effects_restore_saved_settings_and_clear_without_overwriting_legacy_state() {
+    use openwave_core::effects::FxSettings;
+    let mut f = Fixture::new(json!({"name":"Legacy","sources":{"a":{"level":0.6}}}), None);
+    let settings =
+        FxSettings::from_value(json!({"clipguard":true,"comp":true,"comp_attack_ms":42})).unwrap();
+    let edit = f.submit(AppCommand::SetFx {
+        source: SourceId::new("a").unwrap(),
+        settings: settings.clone(),
+        timing: EditTiming::Immediate,
+    });
+    assert!(matches!(f.outcome(edit), CommandOutcome::Applied { .. }));
+    let legacy = f.apply();
+    let (_, failed) = scene_result(f.outcome(legacy));
+    assert!(failed.is_empty());
+    assert_eq!(f.read("sources.json")["a"]["fx"]["comp_attack_ms"], 42.0);
+    let save = f.submit(AppCommand::SaveScene {
+        name: "Effects".into(),
+    });
+    assert!(matches!(f.outcome(save), CommandOutcome::Applied { .. }));
+    let saved = f.read("scenes.json")["scenes"]["effects"].clone();
+    assert_eq!(
+        saved["sources"]["a"]["fx"],
+        serde_json::to_value(&settings).unwrap()
+    );
+    assert_eq!(saved["sources"]["b"]["fx"], Value::Null);
+
+    let pending = f.submit(AppCommand::SetFx {
+        source: SourceId::new("a").unwrap(),
+        settings: FxSettings::default(),
+        timing: EditTiming::Debounced,
+    });
+    let edit = f.submit(AppCommand::SetFx {
+        source: SourceId::new("b").unwrap(),
+        settings,
+        timing: EditTiming::Immediate,
+    });
+    assert!(matches!(f.outcome(edit), CommandOutcome::Applied { .. }));
+    let recall = f.submit(AppCommand::ApplyScene {
+        scene: SceneId::new("effects").unwrap(),
+    });
+    let (_, failed) = scene_result(f.outcome(recall));
+    assert!(failed.is_empty());
+    assert!(matches!(f.outcome(pending), CommandOutcome::Cancelled));
+    let sources = f.read("sources.json");
+    assert_eq!(sources["a"]["fx"]["comp_attack_ms"], 42.0);
+    assert!(sources["b"].get("fx").is_none_or(Value::is_null));
+    assert_eq!(sources["a"]["custom"], "retain");
 }
 
 #[test]
