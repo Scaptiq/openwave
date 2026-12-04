@@ -274,3 +274,10 @@ order within each group and placing Uncategorized last. Empty groups are omitted
 from playback but remain in category management. The GTK case checks reordered
 groups and that category removal keeps the sound playable in Uncategorized;
 this newest grouping check awaits the installed runner.
+
+Nix source run `47439101989` passed revision `c4a4470`, including compilation of
+the category creation and sound-assignment UI; its ignored GTK cases still need
+the installed runner. The `aa12098` Soundboard screenshot from run `47436791393`
+was inspected: master volume, simultaneous-playback option, output selector and
+sound row remain legible at 620 by 520 without clipping. That capture predates
+the targeted-stop and category controls, so it does not verify their layout.
