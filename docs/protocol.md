@@ -56,8 +56,10 @@ active capture's cancellation flag; queued captures are cancelled without USB
 access. The caller waits for cleanup even after cancellation, and restoration
 errors are not replaced with a successful or merely cancelled result. The calibration controller captures the exact serial-matched device incarnation
 at session start and passes it through the worker to this queue for each noise
-and speech measurement. A changed binding expires the session. Other inputs
-retain their existing host capture path. Measurements and restoration errors
+and speech measurement. A changed binding expires the session. An input identified by USB vendor/product IDs as a Wave XLR MK.2 is refused
+when no unique serial-matched device owner is available; it cannot silently
+fall back to the host-only path. Other inputs retain their existing host capture
+path. Missing USB metadata is not evidence that an unbound device has a raw tap. Measurements and restoration errors
 return through the calibration worker; cancellation cannot mask a restoration
 failure. The session records observed gain, mute and phantom state; changes or
 unavailable settings expire it, including changes later reverted. The USB owner

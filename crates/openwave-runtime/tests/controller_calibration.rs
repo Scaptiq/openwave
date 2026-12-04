@@ -723,3 +723,44 @@ fn mk2_calibration_expires_on_observed_input_changes_and_does_not_revive() {
         );
     }
 }
+
+#[test]
+fn identified_mk2_never_falls_back_to_host_capture_without_exact_usb_binding() {
+    for (vendor, product) in [
+        (serde_json::json!(4057), serde_json::json!(182)),
+        (serde_json::json!("0x0fd9"), serde_json::json!("0X00B6")),
+        (serde_json::json!("4057"), serde_json::json!("182")),
+    ] {
+        let mut f = Fixture::new(Some(1));
+        f.capture
+            .properties
+            .insert("device.vendor.id".into(), vendor);
+        f.capture
+            .properties
+            .insert("device.product.id".into(), product);
+        f.graph(f.capture.clone());
+        f.until(|s| s.captures[0].properties.contains_key("device.product.id"));
+        assert!(matches!(
+            f.submit(AppCommand::StartCalibration {
+                source: f.source.clone()
+            }),
+            CommandOutcome::Rejected(_)
+        ));
+        let snapshot = connect_mk2(&mut f);
+        let token = f.start();
+        let mut duplicate = snapshot;
+        duplicate.id.address += 1;
+        duplicate.id.incarnation += 1;
+        f.incoming.send(BackendEvent::Unit(duplicate)).unwrap();
+        f.expired();
+        assert!(matches!(
+            f.submit(AppCommand::RecordNoise { token }),
+            CommandOutcome::Rejected(_)
+        ));
+        assert!(
+            !f.commands
+                .try_iter()
+                .any(|c| matches!(c, BackendCommand::RecordCalibration { .. }))
+        );
+    }
+}

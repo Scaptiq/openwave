@@ -67,6 +67,29 @@ impl Controller {
                 "Calibration needs the current capture object.serial",
             ));
         }
+        let usb_id = |key| {
+            capture.properties.get(key).and_then(|value| {
+                value
+                    .as_u64()
+                    .and_then(|id| u16::try_from(id).ok())
+                    .or_else(|| {
+                        let text = value.as_str()?;
+                        match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+                            Some(hex) => u16::from_str_radix(hex, 16).ok(),
+                            None => text.parse::<u16>().ok(),
+                        }
+                    })
+            })
+        };
+        if usb_id("device.vendor.id") == Some(0x0fd9)
+            && usb_id("device.product.id") == Some(0x00b6)
+            && self.calibration_unit(source).is_none()
+        {
+            return Err(OperationError::new(
+                ErrorCode::Identity,
+                "Wave XLR MK.2 calibration needs an unambiguous connection to its USB control interface",
+            ));
+        }
         capture_channels(capture.channels)?;
         Ok(capture)
     }
