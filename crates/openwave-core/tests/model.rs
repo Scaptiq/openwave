@@ -33,6 +33,13 @@ fn remote_soundboard_state_distinguishes_unavailable_and_omits_managed_assets() 
     snapshot.soundboard = Observation::Known(std::sync::Arc::new(library));
     snapshot.soundboard_loading = Some("sound".into());
     snapshot.soundboard_voices = 2;
+    snapshot.soundboard_progress =
+        std::sync::Arc::new(vec![openwave_core::soundboard::VoiceProgress {
+            sound: "sound".into(),
+            position: 24000,
+            start: 0,
+            end: 48000,
+        }]);
     snapshot.errors = std::sync::Arc::new(vec![
         OperationIssue {
             target: "soundboard-command".into(),
@@ -49,6 +56,8 @@ fn remote_soundboard_state_distinguishes_unavailable_and_omits_managed_assets() 
     assert_eq!(state["available"], true);
     assert_eq!(state["loading_sound"], "sound");
     assert_eq!(state["active_voices"], 2);
+    assert_eq!(state["progress"][0]["position"], 24000);
+    assert_eq!(state["progress"][0]["sound"], "sound");
     assert_eq!(state["sounds"][0]["id"], "sound");
     assert_eq!(state["sounds"][0]["playback"]["gain"], 0.5);
     assert!(state["sounds"][0].get("asset").is_none());

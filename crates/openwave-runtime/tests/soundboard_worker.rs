@@ -28,9 +28,45 @@ fn audio(reply: Reply) -> (Box<[[f32; 2]; 480]>, usize) {
         Reply::Audio {
             frames,
             active_voices,
+            ..
         } => (frames, active_voices),
         _ => panic!("expected audio response"),
     }
+}
+
+#[test]
+fn render_reports_positions_for_the_returned_audio_block() {
+    let mut worker = PlaybackWorker::spawn().unwrap();
+    receive(
+        worker
+            .submit(Command::Trigger {
+                clip: Arc::new(Clip::new("progress".into(), vec![[0.25; 2]; 2000]).unwrap()),
+                playback: playback(),
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    let Reply::Audio {
+        progress,
+        active_voices,
+        frames,
+    } = receive(worker.submit(Command::Render).unwrap()).unwrap()
+    else {
+        panic!("expected audio")
+    };
+    assert_eq!(active_voices, 1);
+    assert_eq!(frames[479], [0.25; 2]);
+    assert_eq!(progress.len(), 1);
+    assert_eq!(progress[0].sound, "progress");
+    assert_eq!(progress[0].position, 480);
+    assert_eq!((progress[0].start, progress[0].end), (0, 2000));
+    receive(worker.submit(Command::StopAll).unwrap()).unwrap();
+    let Reply::Audio { progress, .. } = receive(worker.submit(Command::Render).unwrap()).unwrap()
+    else {
+        panic!("expected audio")
+    };
+    assert!(progress.is_empty());
+    worker.shutdown().unwrap();
 }
 
 #[test]

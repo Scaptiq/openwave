@@ -67,6 +67,7 @@ pub(super) struct SoundPlayer {
     pending: Vec<(CommandId, mpsc::Receiver<Result<PlaybackReply>>)>,
     configuration: (f32, bool),
     configuration_reply: Option<mpsc::Receiver<Result<PlaybackReply>>>,
+    next_progress: Instant,
 }
 pub(super) struct LoadJob {
     id: CommandId,
@@ -429,6 +430,7 @@ impl Controller {
                     pending: Vec::new(),
                     configuration: (1.0, false),
                     configuration_reply: None,
+                    next_progress: Instant::now(),
                 });
             }
             let player = self.sound_player.as_mut().unwrap();
@@ -583,10 +585,32 @@ impl Controller {
 
     fn sync_sound_playback_view(&mut self) {
         let loading = self.sound_load.as_ref().map(|job| job.sound.clone());
-        let voices = self
+        let mut voices = self
             .sound_player
             .as_ref()
             .map_or(0, |player| player.session.active_voices());
+        // Position updates need not rebuild/publish the application at audio rate.
+        // Voice-count changes and teardown are reflected immediately.
+        let progress = if let Some(player) = &mut self.sound_player {
+            if Instant::now() >= player.next_progress || voices != self.view.soundboard_voices {
+                player.next_progress = Instant::now() + Duration::from_millis(100);
+                Some(player.session.progress())
+            } else {
+                None
+            }
+        } else {
+            Some(Vec::new())
+        };
+        if let Some(progress) = progress {
+            // Count and positions in one published snapshot describe the same
+            // rendered block, even if the output advances between reads.
+            voices = progress.len();
+            if *self.view.soundboard_progress != progress {
+                self.view.soundboard_progress = Arc::new(progress);
+                self.view.revision = self.view.revision.saturating_add(1);
+                self.dirty = true;
+            }
+        }
         if self.view.soundboard_loading != loading || self.view.soundboard_voices != voices {
             self.view.soundboard_loading = loading;
             self.view.soundboard_voices = voices;

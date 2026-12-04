@@ -809,6 +809,7 @@ pub struct AppSnapshot {
     pub soundboard_import: Option<CommandId>,
     pub soundboard_loading: Option<String>,
     pub soundboard_voices: usize,
+    pub soundboard_progress: Arc<Vec<crate::soundboard::VoiceProgress>>,
     pub pending_soundboard_gain: Option<f32>,
     pub soundboard_output: Option<NodeIdentity>,
     pub revision: u64,
@@ -842,6 +843,7 @@ impl Default for AppSnapshot {
             soundboard_import: None,
             soundboard_loading: None,
             soundboard_voices: 0,
+            soundboard_progress: Arc::default(),
             pending_soundboard_gain: None,
             soundboard_output: None,
             soundboard: Observation::Unknown(OperationError::unavailable(
@@ -911,6 +913,7 @@ impl AppSnapshot {
             "pending_gain": self.pending_soundboard_gain,
             "importing": self.soundboard_import.is_some(),
             "loading_sound": self.soundboard_loading, "active_voices": self.soundboard_voices,
+            "progress": self.soundboard_progress,
             "errors": self.soundboard_issues().collect::<Vec<_>>(),
         }))?)
     }

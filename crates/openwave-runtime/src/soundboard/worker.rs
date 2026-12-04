@@ -46,6 +46,7 @@ pub enum PlaybackReply {
     Audio {
         frames: Box<[[f32; 2]; BLOCK_FRAMES]>,
         active_voices: usize,
+        progress: Vec<openwave_core::soundboard::VoiceProgress>,
     },
 }
 struct Request {
@@ -169,6 +170,7 @@ fn execute(player: &mut Player, command: PlaybackCommand) -> Result<PlaybackRepl
             return Ok(PlaybackReply::Audio {
                 frames,
                 active_voices: player.active_voices(),
+                progress: player.progress(),
             });
         }
     }

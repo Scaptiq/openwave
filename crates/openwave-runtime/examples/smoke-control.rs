@@ -318,7 +318,15 @@ fn soundboard_app() -> Result {
         )?;
         wait_for("active controller voice", || {
             let snapshot = state("soundboard")?;
-            if snapshot["active_voices"] == 1 {
+            if snapshot["active_voices"] == 1
+                && snapshot["progress"].as_array().is_some_and(|voices| {
+                    voices.len() == 1
+                        && voices[0]["sound"] == sound
+                        && voices[0]["position"]
+                            .as_u64()
+                            .is_some_and(|position| position > 0)
+                })
+            {
                 Ok(())
             } else {
                 Err(format!("Playback not active: {snapshot}").into())
@@ -361,7 +369,10 @@ fn soundboard_app() -> Result {
     stop?;
     wait_for("controller Soundboard stop", || {
         let snapshot = state("soundboard")?;
-        if snapshot["active_voices"] == 0 && snapshot["loading_sound"].is_null() {
+        if snapshot["active_voices"] == 0
+            && snapshot["loading_sound"].is_null()
+            && snapshot["progress"].as_array().is_some_and(Vec::is_empty)
+        {
             Ok(())
         } else {
             Err(format!("Stop not applied: {snapshot}").into())

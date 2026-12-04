@@ -1,6 +1,49 @@
 use openwave_core::soundboard::*;
 use std::sync::Arc;
 
+#[test]
+fn progress_tracks_trim_overlap_restart_loop_and_stop() {
+    let clip = Arc::new(Clip::new("sound".into(), vec![[0.25; 2]; 100]).unwrap());
+    let mut player = Player::default();
+    let mut playback = Playback {
+        mode: PlaybackMode::Overlap,
+        start: 20,
+        end: 80,
+        fade_in: 0,
+        fade_out: 0,
+        gain: 1.0,
+    };
+    player.trigger(clip.clone(), playback).unwrap();
+    player.render(&mut [[0.0; 2]; 10]).unwrap();
+    player.trigger(clip.clone(), playback).unwrap();
+    assert_eq!(
+        player
+            .progress()
+            .iter()
+            .map(|voice| voice.position)
+            .collect::<Vec<_>>(),
+        [30, 20]
+    );
+    assert!(
+        player
+            .progress()
+            .iter()
+            .all(|voice| voice.sound == "sound" && voice.start == 20 && voice.end == 80)
+    );
+    playback.mode = PlaybackMode::Restart;
+    player.trigger(clip.clone(), playback).unwrap();
+    assert_eq!(player.progress().len(), 1);
+    assert_eq!(player.progress()[0].position, 20);
+    player.render(&mut [[0.0; 2]; 60]).unwrap();
+    assert!(player.progress().is_empty());
+    playback.mode = PlaybackMode::Loop;
+    player.trigger(clip, playback).unwrap();
+    player.render(&mut [[0.0; 2]; 65]).unwrap();
+    assert_eq!(player.progress()[0].position, 25);
+    player.stop("sound");
+    assert!(player.progress().is_empty());
+}
+
 #[derive(Debug)]
 struct GeneratedPcm {
     failure: u8,

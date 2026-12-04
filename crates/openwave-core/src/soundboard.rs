@@ -174,6 +174,16 @@ impl Playback {
     }
 }
 
+/// Rendered source position of one voice, in 48 kHz frames. Voices are ordered
+/// oldest first; this is producer progress, not the device's audible playhead.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct VoiceProgress {
+    pub sound: String,
+    pub position: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
 struct Voice {
     clip: Arc<Clip>,
     playback: Playback,
@@ -207,6 +217,17 @@ impl Player {
     }
     pub fn active_voices(&self) -> usize {
         self.voices.len()
+    }
+    pub fn progress(&self) -> Vec<VoiceProgress> {
+        self.voices
+            .iter()
+            .map(|voice| VoiceProgress {
+                sound: voice.clip.id.clone(),
+                position: voice.cursor,
+                start: voice.playback.start,
+                end: voice.playback.end,
+            })
+            .collect()
     }
     pub fn stop_all(&mut self) {
         self.voices.clear();

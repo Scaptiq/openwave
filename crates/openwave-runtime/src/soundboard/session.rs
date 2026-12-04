@@ -44,6 +44,7 @@ pub struct PlaybackSession {
     cancel: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
     voices: Arc<AtomicUsize>,
+    progress: Arc<Mutex<Vec<openwave_core::soundboard::VoiceProgress>>>,
     observed: Arc<Mutex<(Instant, Option<NodeIdentity>)>>,
     thread: Option<JoinHandle<Result<()>>>,
     events: Receiver<SessionEvent>,
@@ -73,6 +74,8 @@ impl PlaybackSession {
         let ended = finished.clone();
         let voices = Arc::new(AtomicUsize::new(0));
         let active = voices.clone();
+        let progress = Arc::new(Mutex::new(Vec::new()));
+        let rendered = progress.clone();
         let observed = Arc::new(Mutex::new((Instant::now(), Some(target))));
         let destination = observed.clone();
         let (send, events) = mpsc::channel();
@@ -118,6 +121,7 @@ impl PlaybackSession {
                             let PlaybackReply::Audio {
                                 frames,
                                 active_voices,
+                                progress,
                             } = reply
                             else {
                                 return Err(OperationError::unavailable(
@@ -142,6 +146,8 @@ impl PlaybackSession {
                                 &stopping,
                             )?;
                             active.store(active_voices, Ordering::Release);
+                            *rendered.lock().unwrap_or_else(|poison| poison.into_inner()) =
+                                progress;
                         }
                         Ok(())
                     })();
@@ -155,6 +161,10 @@ impl PlaybackSession {
                     result.and(stopped)
                 })();
                 active.store(0, Ordering::Release);
+                rendered
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .clear();
                 ended.store(true, Ordering::Release);
                 let _ = send.send(SessionEvent::Stopped(result.clone()));
                 result
@@ -164,6 +174,7 @@ impl PlaybackSession {
             cancel,
             finished,
             voices,
+            progress,
             observed,
             thread: Some(thread),
             events,
@@ -193,6 +204,12 @@ impl PlaybackSession {
     }
     pub fn active_voices(&self) -> usize {
         self.voices.load(Ordering::Acquire)
+    }
+    pub fn progress(&self) -> Vec<openwave_core::soundboard::VoiceProgress> {
+        self.progress
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
     }
     pub fn next_event(&self) -> Option<SessionEvent> {
         match self.events.try_recv() {
@@ -331,6 +348,7 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2));
         assert!(stopped.load(Ordering::Acquire));
         assert_eq!(session.active_voices(), 0);
+        assert!(session.progress().is_empty());
         assert!(session.submit(PlaybackCommand::StopAll).is_err());
         session.stop().unwrap();
     }

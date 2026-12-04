@@ -409,3 +409,25 @@ not clear it, and library/transport errors are retained. The local model suite
 passes (10 tests); controller rejection/recovery and GTK status regression checks
 await Linux CI. This fixes missing feedback, not the unexplained intermittent
 Shuffle activation failure.
+
+Per-sound playback progress now travels with each rendered block through the
+output session to controller snapshots and the public `soundboard` read action.
+Each voice reports its sound ID, source-frame position and trim bounds; it does
+not expose media paths. The controller publishes position changes at roughly
+100 ms intervals and handles voice-count changes/teardown promptly. Count and
+positions in a published snapshot describe the same sampled block.
+
+Sound rows show elapsed/trimmed duration while playing, with the newest overlap's
+position and a voice count when several copies play. Idle rows return to their
+trimmed duration. Progress updates retain the existing controls and touch only
+current/previous active rows, not every library entry. These are rendered source
+positions, not device-clock/acoustic playheads; output buffering adds latency.
+This is a time display, not a waveform or interactive seek control.
+
+Local verification passes 10 core playback tests, 10 model tests, six exact-source
+worker tests and two session tests with the bounded fixture output. Coverage
+includes trim offsets, overlaps, restart, loop wrap, completion, targeted stop,
+block-aligned position reports and session teardown. Linux CI additionally checks
+the GTK row update/reset without rebuilding controls, captures the progress view,
+and requires real controller playback progress followed by empty progress after
+stop in the installed PCM scenario. Those new installed checks are pending.

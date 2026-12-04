@@ -8,6 +8,7 @@ use openwave_core::{
 use openwave_runtime::controller::{AppCommand, EditTiming};
 use std::{
     cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
     rc::Rc,
     sync::Arc,
 };
@@ -16,6 +17,8 @@ pub(crate) struct SoundboardWindow {
     pub window: adw::Window,
     body: gtk::Box,
     status: gtk::Label,
+    progress_rows: RefCell<HashMap<String, (adw::ActionRow, String)>>,
+    active_rows: RefCell<HashSet<String>>,
     import: gtk::Button,
     gain: SnapshotScale<()>,
     multiple: gtk::CheckButton,
@@ -219,6 +222,58 @@ mod tests {
         assert!(commands.borrow().is_empty());
         view.render(normal);
         assert!(view.status.text().contains("Active sounds: 2"));
+        let normal = view.latest.borrow().clone();
+        let mut playing = (*normal).clone();
+        playing.soundboard_progress = Arc::new(vec![
+            openwave_core::soundboard::VoiceProgress {
+                sound: "applause".into(),
+                position: 36000,
+                start: 0,
+                end: 48000,
+            },
+            openwave_core::soundboard::VoiceProgress {
+                sound: "applause".into(),
+                position: 24000,
+                start: 0,
+                end: 48000,
+            },
+        ]);
+        let row = view.progress_rows.borrow()["applause"].0.clone();
+        view.render(Arc::new(playing));
+        assert_eq!(
+            row.subtitle().as_deref(),
+            Some("0.5 / 1.0 seconds · 2 voices")
+        );
+        assert_eq!(
+            view.progress_rows.borrow()["applause"].0,
+            row,
+            "progress must not rebuild controls"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        while std::time::Instant::now() < deadline {
+            while glib::MainContext::default().pending() {
+                glib::MainContext::default().iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if std::path::Path::new("/work/evidence").is_dir() {
+            assert!(
+                std::process::Command::new("timeout")
+                    .args([
+                        "5",
+                        "import",
+                        "-window",
+                        "root",
+                        "/work/evidence/soundboard-progress.png"
+                    ])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        view.render(normal);
+        assert_eq!(row.subtitle().as_deref(), Some("1.0 seconds"));
+        assert!(commands.borrow().is_empty());
         let mut grouped = (*view.latest.borrow().clone()).clone();
         let mut library = (**grouped.soundboard.known().unwrap()).clone();
         library.sounds[0].category = Some("effects".into());
@@ -464,6 +519,8 @@ impl SoundboardWindow {
             chooser_open: Cell::new(false),
             latest: RefCell::new(snapshot.clone()),
             key: RefCell::new(None),
+            progress_rows: RefCell::new(HashMap::new()),
+            active_rows: RefCell::new(HashSet::new()),
             submit,
         });
         let weak = Rc::downgrade(&view);
@@ -532,6 +589,7 @@ impl SoundboardWindow {
     }
     pub fn render(&self, snapshot: Arc<AppSnapshot>) {
         *self.latest.borrow_mut() = snapshot.clone();
+        self.render_progress(&snapshot);
         let active = matches!(snapshot.lifecycle, Lifecycle::Starting | Lifecycle::Running);
         let editable = active && snapshot.soundboard.known().is_some();
         self.gain.widget.set_sensitive(editable);
@@ -600,6 +658,8 @@ impl SoundboardWindow {
             return;
         }
         *self.key.borrow_mut() = Some(key);
+        self.progress_rows.borrow_mut().clear();
+        self.active_rows.borrow_mut().clear();
         while let Some(child) = self.body.first_child() {
             self.body.remove(&child);
         }
@@ -820,8 +880,16 @@ impl SoundboardWindow {
             for (index, &sound) in sounds.iter().enumerate() {
                 let row = adw::ActionRow::builder()
                     .title(&sound.name)
-                    .subtitle(format!("{:.1} seconds", sound.frames as f64 / 48000.0))
+                    .subtitle(format!(
+                        "{:.1} seconds",
+                        (sound.playback.end - sound.playback.start) as f64 / 48000.0
+                    ))
                     .build();
+                row.set_widget_name(&format!("soundboard-row-{}", sound.id));
+                self.progress_rows.borrow_mut().insert(
+                    sound.id.clone(),
+                    (row.clone(), row.subtitle().unwrap().to_string()),
+                );
                 let modes =
                     gtk::DropDown::from_strings(&["Play / stop", "Restart", "Overlap", "Loop"]);
                 modes.set_valign(gtk::Align::Center);
@@ -976,6 +1044,42 @@ impl SoundboardWindow {
             }
             group.add(&list);
             self.body.append(&group);
+        }
+        self.render_progress(&snapshot);
+    }
+
+    fn render_progress(&self, snapshot: &AppSnapshot) {
+        let mut playing = HashMap::new();
+        for voice in snapshot.soundboard_progress.iter() {
+            let entry = playing
+                .entry(voice.sound.as_str())
+                .or_insert((voice, 0usize));
+            entry.0 = voice; // The newest overlap is the visible playhead.
+            entry.1 += 1;
+        }
+        let rows = self.progress_rows.borrow();
+        let mut active = self.active_rows.borrow_mut();
+        for id in active.drain() {
+            if !playing.contains_key(id.as_str()) {
+                if let Some((row, idle)) = rows.get(&id) {
+                    row.set_subtitle(idle);
+                }
+            }
+        }
+        for (id, (voice, count)) in playing {
+            if let Some((row, _)) = rows.get(id) {
+                let elapsed = voice.position.saturating_sub(voice.start) as f64 / 48000.0;
+                let duration = voice.end.saturating_sub(voice.start) as f64 / 48000.0;
+                let text = if count > 1 {
+                    format!("{elapsed:.1} / {duration:.1} seconds · {count} voices")
+                } else {
+                    format!("{elapsed:.1} / {duration:.1} seconds")
+                };
+                if row.subtitle().as_deref() != Some(text.as_str()) {
+                    row.set_subtitle(&text);
+                }
+                active.insert(id.to_owned());
+            }
         }
     }
 }
