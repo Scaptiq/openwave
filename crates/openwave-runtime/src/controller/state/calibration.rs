@@ -12,6 +12,7 @@ pub(super) struct CalibrationSession {
     recording: Option<(CommandId, bool)>,
     floor: Option<Metrics>,
     proposal: Option<(Analysis, ToneProposal)>,
+    gain_proposal: Option<analysis::GainProposal>,
 }
 
 impl Controller {
@@ -211,6 +212,7 @@ impl Controller {
         self.view.calibration = Some(CalibrationSnapshot {
             token: token.clone(),
             phase: CalibrationPhase::NoiseReady,
+            gain_proposal: None,
         });
         self.calibration = Some(CalibrationSession {
             unit,
@@ -220,6 +222,7 @@ impl Controller {
             recording: None,
             floor: None,
             proposal: None,
+            gain_proposal: None,
         });
         self.clear_issue("calibration");
         self.dirty = true;
@@ -237,6 +240,7 @@ impl Controller {
         let session = self.calibration.as_ref().expect("validated session");
         if session.recording.is_some()
             || session.proposal.is_some()
+            || session.gain_proposal.is_some()
             || speech != session.floor.is_some()
         {
             return Err(OperationError::invalid(
@@ -267,6 +271,41 @@ impl Controller {
         } else {
             CalibrationPhase::RecordingNoise
         });
+        Ok(())
+    }
+
+    pub(super) fn accept_calibration_gain(
+        &mut self,
+        command: CommandId,
+        token: &CalibrationToken,
+    ) -> Result<()> {
+        self.refresh_calibration_validity();
+        self.validate_calibration(token)?;
+        let session = self.calibration.as_ref().expect("validated session");
+        let proposal = session.gain_proposal.as_ref().ok_or_else(|| {
+            OperationError::invalid(
+                "Measure both phases and review microphone gain before applying",
+            )
+        })?;
+        let (unit, reference) = session
+            .unit
+            .zip(session.input_reference)
+            .ok_or_else(|| OperationError::invalid("No captured MK.2 input reference"))?;
+        self.device_setting(
+            command,
+            unit,
+            DeviceSetting::CalibrationGain {
+                reference,
+                gain_db: proposal.proposed_db,
+            },
+            EditTiming::Immediate,
+        )?;
+        // Measurements describe the old gain. Never reuse their software-effect
+        // proposal after a gain change, including an uncertain write failure.
+        self.calibration = None;
+        self.view.calibration = None;
+        self.clear_issue("calibration");
+        self.dirty = true;
         Ok(())
     }
 
@@ -370,6 +409,24 @@ impl Controller {
                 .as_ref()
                 .and_then(|session| session.floor.as_ref())
                 .expect("speech requires noise");
+            let gain = match self
+                .calibration
+                .as_ref()
+                .and_then(|session| session.input_reference)
+            {
+                Some(reference) => match analysis::propose_mk2_gain(
+                    &floor.peaks_db,
+                    &metrics.peaks_db,
+                    reference.gain_raw,
+                ) {
+                    Ok(gain) => Some(gain),
+                    Err(error) => {
+                        self.expire_calibration(error);
+                        return;
+                    }
+                },
+                None => None,
+            };
             let proposal =
                 analysis::analyze(&floor.peaks_db, &metrics.peaks_db).and_then(|analysis| {
                     let tone = analysis::analyze_tone(floor, &metrics)?;
@@ -380,32 +437,45 @@ impl Controller {
                     let settings = analysis.proposed_settings(&current, Some(&tone))?;
                     Ok((analysis, tone, settings))
                 });
-            let (analysis, tone, settings) = match proposal {
-                Ok(proposal) => proposal,
+            let proposal = match proposal {
+                Ok(proposal) => Some(proposal),
+                Err(_) if gain.is_some() => None,
                 Err(error) => {
                     self.expire_calibration(error);
                     return;
                 }
             };
-            let mut summary = format!(
-                "Noise floor: {:.1} dB\nQuiet / loud speech: {:.1} / {:.1} dB\n\nGate: {:.1} dB\nCompressor: {:.1} dB, {:.1}:1\nLow cut: {} Hz\nHigh shelf: {:+.0} dB",
-                analysis.measured.floor_db,
-                analysis.measured.quiet_voice_db,
-                analysis.measured.loud_voice_db,
-                settings.gate_thresh,
-                settings.comp_thresh,
-                settings.comp_ratio,
-                settings.lowcut,
-                settings.eq_high
-            );
-            if tone.mono == Some(true) {
-                summary.push_str("\nMono: enabled (one channel is very quiet)");
+            self.calibration
+                .as_mut()
+                .expect("current session")
+                .gain_proposal = gain.clone();
+            if let Some(snapshot) = &mut self.view.calibration {
+                snapshot.gain_proposal = gain;
             }
-            self.calibration.as_mut().expect("current session").proposal = Some((analysis, tone));
-            self.calibration_phase(CalibrationPhase::Review {
-                proposal: settings,
-                summary,
-            });
+            if let Some((analysis, tone, settings)) = proposal {
+                let mut summary = format!(
+                    "Noise floor: {:.1} dB\nQuiet / loud speech: {:.1} / {:.1} dB\n\nGate: {:.1} dB\nCompressor: {:.1} dB, {:.1}:1\nLow cut: {} Hz\nHigh shelf: {:+.0} dB",
+                    analysis.measured.floor_db,
+                    analysis.measured.quiet_voice_db,
+                    analysis.measured.loud_voice_db,
+                    settings.gate_thresh,
+                    settings.comp_thresh,
+                    settings.comp_ratio,
+                    settings.lowcut,
+                    settings.eq_high
+                );
+                if tone.mono == Some(true) {
+                    summary.push_str("\nMono: enabled (one channel is very quiet)");
+                }
+                self.calibration.as_mut().expect("current session").proposal =
+                    Some((analysis, tone));
+                self.calibration_phase(CalibrationPhase::Review {
+                    proposal: settings,
+                    summary,
+                });
+            } else {
+                self.calibration_phase(CalibrationPhase::GainReview);
+            }
         } else {
             self.calibration.as_mut().expect("current session").floor = Some(metrics);
             self.calibration_phase(CalibrationPhase::SpeechReady);

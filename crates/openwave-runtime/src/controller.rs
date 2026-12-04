@@ -160,6 +160,9 @@ pub enum AppCommand {
     RecordSpeech {
         token: CalibrationToken,
     },
+    AcceptCalibrationGain {
+        token: CalibrationToken,
+    },
     AcceptCalibration {
         token: CalibrationToken,
     },

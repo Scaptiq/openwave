@@ -459,6 +459,9 @@ impl Controller {
             AppCommand::StartCalibration { source } => self.start_calibration(&source)?,
             AppCommand::RecordNoise { token } => self.record_calibration(id, &token, false)?,
             AppCommand::RecordSpeech { token } => self.record_calibration(id, &token, true)?,
+            AppCommand::AcceptCalibrationGain { token } => {
+                self.accept_calibration_gain(id, &token)?
+            }
             AppCommand::AcceptCalibration { token } => self.accept_calibration(&token)?,
             AppCommand::CancelCalibration { token } => self.cancel_calibration_token(&token)?,
             AppCommand::RunSetup => {
@@ -577,7 +580,7 @@ impl Controller {
         }
         Ok(())
     }
-    fn device_setting(
+    pub(super) fn device_setting(
         &mut self,
         id: CommandId,
         unit: UnitId,

@@ -213,6 +213,14 @@ impl Fixture {
         .clone()
     }
     fn recording(&self, token: &CalibrationToken, speech: bool) -> CommandId {
+        self.recording_for_unit(token, speech, None)
+    }
+    fn recording_for_unit(
+        &self,
+        token: &CalibrationToken,
+        speech: bool,
+        expected_unit: Option<UnitId>,
+    ) -> CommandId {
         let id = self
             .handle
             .submit(if speech {
@@ -233,7 +241,7 @@ impl Fixture {
                     unit,
                 } => {
                     assert_eq!(&actual, token);
-                    assert!(unit.is_none());
+                    assert_eq!(unit.map(|(unit, _)| unit), expected_unit);
                     assert_eq!(seconds, if speech { 5 } else { 3 });
                     return id;
                 }
@@ -762,5 +770,107 @@ fn identified_mk2_never_falls_back_to_host_capture_without_exact_usb_binding() {
                 .try_iter()
                 .any(|c| matches!(c, BackendCommand::RecordCalibration { .. }))
         );
+    }
+}
+
+#[test]
+fn mk2_gain_needs_explicit_acceptance_and_completes_only_after_device_result() {
+    for fail_write in [false, true] {
+        let mut f = Fixture::new(Some(1));
+        let unit = connect_mk2(&mut f);
+        let original = f.bytes();
+        let token = f.start();
+        assert!(matches!(
+            f.submit(AppCommand::AcceptCalibrationGain {
+                token: token.clone()
+            }),
+            CommandOutcome::Rejected(_)
+        ));
+        let noise = f.recording_for_unit(&token, false, Some(unit.id));
+        f.complete(&token, metrics(-85.0));
+        assert!(matches!(f.outcome(noise), CommandOutcome::Applied { .. }));
+        let speech = f.recording_for_unit(&token, true, Some(unit.id));
+        f.complete(&token, metrics(-55.0));
+        assert!(matches!(f.outcome(speech), CommandOutcome::Applied { .. }));
+        let review = f.until(|s| {
+            matches!(
+                s.calibration.as_ref().map(|s| &s.phase),
+                Some(CalibrationPhase::GainReview)
+            )
+        });
+        assert_eq!(
+            review
+                .calibration
+                .as_ref()
+                .unwrap()
+                .gain_proposal
+                .as_ref()
+                .unwrap()
+                .proposed_db,
+            43
+        );
+        assert!(
+            !f.commands
+                .try_iter()
+                .any(|c| matches!(c, BackendCommand::Device { .. }))
+        );
+        assert_eq!(f.bytes(), original);
+        let apply = f
+            .handle
+            .submit(AppCommand::AcceptCalibrationGain {
+                token: token.clone(),
+            })
+            .unwrap();
+        let job = loop {
+            if let BackendCommand::Device {
+                job,
+                unit: actual,
+                settings,
+            } = f.commands.recv_timeout(Duration::from_secs(3)).unwrap()
+            {
+                assert_eq!(actual, unit.id);
+                assert_eq!(
+                    settings,
+                    vec![DeviceSetting::CalibrationGain {
+                        reference: openwave_core::calibration::InputReference::from_state(
+                            unit.state.known().unwrap()
+                        ),
+                        gain_db: 43
+                    }]
+                );
+                break job;
+            }
+        };
+        let result = if fail_write {
+            Err(OperationError::unavailable("fixture readback mismatch"))
+        } else {
+            let mut state = unit.state.known().unwrap().clone();
+            state.gain_raw = 43;
+            Ok(state)
+        };
+        f.incoming
+            .send(BackendEvent::DeviceFinished {
+                job,
+                unit: unit.id,
+                result,
+            })
+            .unwrap();
+        let outcome = f.outcome(apply);
+        assert_eq!(
+            matches!(outcome, CommandOutcome::Applied { .. }),
+            !fail_write
+        );
+        if fail_write {
+            assert!(matches!(outcome, CommandOutcome::Rejected(_)));
+        }
+        assert_eq!(
+            f.bytes(),
+            original,
+            "gain acceptance must not change host effects"
+        );
+        assert!(matches!(
+            f.submit(AppCommand::AcceptCalibrationGain { token }),
+            CommandOutcome::Rejected(_)
+        ));
     }
 }

@@ -929,6 +929,18 @@ impl AppUi {
         let Some((heading, body)) = setup_text(phase) else {
             return;
         };
+        let gain_available = calibration.gain_proposal.is_some()
+            && matches!(
+                calibration.phase,
+                CalibrationPhase::Review { .. } | CalibrationPhase::GainReview
+            );
+        if gain_available {
+            let gain = calibration.gain_proposal.as_ref().expect("available gain");
+            body.push_str(&format!("\n\nMicrophone gain: {} ? {} dB\nPredicted loud speech: {:.1} dBFS\nPredicted peak: {:.1} dBFS\n\nApply microphone gain to change only the device gain. Repeat calibration afterward to configure software effects.", gain.current_db, gain.proposed_db, gain.predicted_loud_voice_dbfs, gain.predicted_peak_dbfs));
+            if gain.hardware_limited {
+                body.push_str("\nThe device gain limit prevents reaching the target level.");
+            }
+        }
         let dialog = adw::AlertDialog::builder()
             .heading(heading)
             .body(&body)
@@ -1021,12 +1033,13 @@ impl AppUi {
         if self.shutdown_requested.get() {
             return;
         }
-        let (heading, body) = match &calibration.phase {
+        let (heading, mut body) = match &calibration.phase {
             CalibrationPhase::NoiseReady => ("Measure room noise", "Stay quiet for three seconds after pressing Record. Only the raw microphone is measured. Current effects and hardware gain stay unchanged; proposed settings require explicit confirmation.".to_string()),
             CalibrationPhase::RecordingNoise => ("Recording room noise", "Please stay quiet.".to_string()),
             CalibrationPhase::SpeechReady => ("Measure speech", "Speak normally for five seconds after pressing Record.".to_string()),
             CalibrationPhase::RecordingSpeech => ("Recording speech", "Speak normally.".to_string()),
-            CalibrationPhase::Review { proposal, summary } => ("Review calibration", format!("{summary}\n\nGate: {:.1} dB\nCompressor: {:.1} dB, {:.1}:1\nLow cut: {} Hz\nHigh shelf: {:+.0} dB{}", proposal.gate_thresh, proposal.comp_thresh, proposal.comp_ratio, proposal.lowcut, proposal.eq_high, if proposal.mono { "\nMono: enabled" } else { "" })),
+            CalibrationPhase::GainReview => ("Review microphone gain", "Speech was measured. Set microphone gain before configuring software effects.".to_string()),
+            CalibrationPhase::Review { summary, .. } => ("Review calibration", summary.clone()),
             CalibrationPhase::Expired(message) => ("Calibration expired", format!("{message}\n\nNo proposed settings were applied. Repeat the measurements with the current input.")),
         };
         let dialog = adw::AlertDialog::builder()
@@ -1035,7 +1048,10 @@ impl AppUi {
             .build();
         dialog.add_response(
             "cancel",
-            if matches!(calibration.phase, CalibrationPhase::Review { .. }) {
+            if matches!(
+                calibration.phase,
+                CalibrationPhase::Review { .. } | CalibrationPhase::GainReview
+            ) {
                 "Keep current settings"
             } else {
                 "Cancel"
@@ -1049,7 +1065,7 @@ impl AppUi {
                 dialog.set_response_appearance("record", adw::ResponseAppearance::Suggested);
             }
             CalibrationPhase::Review { .. } => {
-                dialog.add_response("apply", "Apply");
+                dialog.add_response("apply", "Apply software effects");
                 dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
             }
             CalibrationPhase::RecordingNoise | CalibrationPhase::RecordingSpeech => {
@@ -1057,7 +1073,14 @@ impl AppUi {
                 spinner.start();
                 dialog.set_extra_child(Some(&spinner));
             }
-            CalibrationPhase::Expired(_) => {}
+            CalibrationPhase::Expired(_) | CalibrationPhase::GainReview => {}
+        }
+        if gain_available {
+            dialog.add_response("apply-gain", "Apply microphone gain");
+            dialog.set_response_appearance("apply-gain", adw::ResponseAppearance::Suggested);
+            if matches!(calibration.phase, CalibrationPhase::Review { .. }) {
+                dialog.set_response_appearance("apply", adw::ResponseAppearance::Default);
+            }
         }
         let token = calibration.token.clone();
         let phase = calibration.phase.clone();
@@ -1070,6 +1093,9 @@ impl AppUi {
                 return;
             }
             let command = match (response, &phase) {
+                ("apply-gain", _) if gain_available => AppCommand::AcceptCalibrationGain {
+                    token: token.clone(),
+                },
                 ("record", CalibrationPhase::NoiseReady) => AppCommand::RecordNoise {
                     token: token.clone(),
                 },
@@ -1151,6 +1177,76 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn calibration_gain_review_is_explicit_and_defaults_to_keep_settings() {
+        let (rig, ui) = fixture();
+        ui.activate();
+        until(&rig, &ui, || {
+            ui.main_presented.get() && !ui.render_pending.get()
+        });
+        let token = CalibrationToken {
+            session: 55,
+            source: SourceId::new("mic").unwrap(),
+            node_name: "fixture_mic".into(),
+            channels: 1,
+            identity: NodeIdentity {
+                server_cookie: 1,
+                object_serial: "test".into(),
+            },
+        };
+        let gain = openwave_core::calibration::GainProposal {
+            current_db: 30,
+            proposed_db: 48,
+            measured_peak_dbfs: -30.0,
+            predicted_peak_dbfs: -12.0,
+            predicted_loud_voice_dbfs: -12.0,
+            hardware_limited: false,
+        };
+        let mut snapshot = CalibrationSnapshot {
+            token,
+            phase: CalibrationPhase::GainReview,
+            gain_proposal: Some(gain),
+        };
+        ui.render_calibration(Some(&snapshot));
+        let dialog = ui.calibration_dialog.borrow().as_ref().unwrap().clone();
+        assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
+        assert_eq!(dialog.response_label("apply-gain"), "Apply microphone gain");
+        assert!(!dialog.has_response("apply"));
+        assert!(dialog.body().contains("30 ? 48 dB"));
+        snapshot.phase = CalibrationPhase::Review {
+            proposal: openwave_core::effects::FxSettings::default(),
+            summary: "Measured speech".into(),
+        };
+        ui.render_calibration(Some(&snapshot));
+        let dialog = ui.calibration_dialog.borrow().as_ref().unwrap().clone();
+        assert_eq!(dialog.response_label("apply"), "Apply software effects");
+        assert!(dialog.has_response("apply-gain"));
+        if std::env::var("OPENWAVE_SMOKE_SANDBOX").as_deref() == Ok("1") {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < deadline {
+                while glib::MainContext::default().pending() {
+                    glib::MainContext::default().iteration(false);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                std::process::Command::new("timeout")
+                    .args([
+                        "5",
+                        "import",
+                        "-window",
+                        "root",
+                        "/work/evidence/mk2-calibration-gain.png"
+                    ])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        ui.render_calibration(None);
     }
 
     #[test]

@@ -7,6 +7,15 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+The calibration dialog now presents the MK.2 gain candidate and has a separate
+?Apply microphone gain? action alongside software effects when both are valid.
+Clear quiet speech can review gain alone. Keeping current settings remains the
+default. Gain acceptance submits the captured reference through the verified
+USB queue, discards old measurements, leaves source effects unchanged and waits
+for device completion. Controller success/error cases and a private GTK review
+case with screenshot are added; their Linux acceptance is pending. This does
+not yet configure onboard DSP or prove physical calibration behavior.
+
 Nix source run 47402646509 at `e47d8bb` passed both the retained-description
 lease-release regression and the previously failing original-user lease retry.
 The full installed workflow is still pending. Auto Gain level analysis now

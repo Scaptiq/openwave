@@ -761,6 +761,7 @@ pub enum CalibrationPhase {
     RecordingNoise,
     SpeechReady,
     RecordingSpeech,
+    GainReview,
     Review {
         proposal: FxSettings,
         summary: String,
@@ -771,6 +772,7 @@ pub enum CalibrationPhase {
 pub struct CalibrationSnapshot {
     pub token: CalibrationToken,
     pub phase: CalibrationPhase,
+    pub gain_proposal: Option<crate::calibration::GainProposal>,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum SetupPhase {

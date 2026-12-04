@@ -24,7 +24,7 @@ Writes are whole-block read-modify-write operations: read the profile's config, 
 ### Applying an accepted MK.2 calibration gain
 
 `VendorDevice::apply_calibration_gain` is the guarded application primitive;
-it is not yet exposed by the calibration dialog. It accepts only the supported
+it is selected by the calibration dialog's explicit microphone-gain action. It accepts only the supported
 MK.2 firmware, a 0..80 dB candidate and an unmuted input reference. It rereads
 the device and refuses changed gain/mute/phantom state or an enabled/unknown
 device gain lock. Only byte 0 of settings block 4 changes; the full settings
@@ -35,8 +35,10 @@ incarnation-scoped device queue and completion event. It cannot be encoded by
 the ordinary config patcher or combined with other settings; admission rejects
 invalid references rather than clamping them. The controller applies its gain-
 lock preference even if selection changes. The sidebar can project its pending
-gain like an ordinary gain edit. Explicit calibration-dialog acceptance still
-needs to be connected. No physical gain write was performed for this implementation.
+gain like an ordinary gain edit. The calibration dialog offers microphone gain separately from software effects
+and defaults to keeping the current settings. Gain acceptance submits only this
+verified device operation and discards the old measurements. Command completion
+waits for the device result; software effects are not saved by this action. No physical gain write was performed for this implementation.
 
 ### MK.2 USB capture tap diagnostic
 
