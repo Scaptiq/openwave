@@ -505,3 +505,12 @@ Soundboard PCM/progress/Shuffle checks, then failed the later plugin-bypass PCM
 settling deadline. Its recording contains the old 0.0005 signal, a silent interval,
 then the requested 0.002 signal only around three seconds. This is an unresolved
 transition-latency failure, not a reason to relax the PCM measurement deadline.
+
+Waveform requests are now wired into the controller as a single background job,
+identified by a caller-provided UUID and sound ID. Snapshots expose loading,
+completed peaks or failure for that request. A new request supersedes and drains
+the previous job; cancellation only affects a matching request, and shutdown
+joins the worker before deleting its cache. Analysis does not require a playback
+output and never starts audio. Runtime tests cover real-decoder results, stale
+editor cancellation, missing sounds and cache lifetime; those await Linux CI.
+The editor still needs the request/cancel wiring and waveform rendering.

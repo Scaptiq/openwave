@@ -16,7 +16,9 @@ impl Controller {
         }
         let soundboard_command = matches!(
             &command,
-            AppCommand::RemoveSound { .. }
+            AppCommand::RequestSoundWaveform { .. }
+                | AppCommand::CancelSoundWaveform { .. }
+                | AppCommand::RemoveSound { .. }
                 | AppCommand::ShuffleSoundCategory { .. }
                 | AppCommand::PlaceSound { .. }
                 | AppCommand::CreateSoundCategory { .. }
@@ -55,6 +57,19 @@ impl Controller {
     }
     fn execute(&mut self, id: CommandId, command: AppCommand) -> Result<()> {
         match command {
+            AppCommand::RequestSoundWaveform { request, sound } => {
+                self.start_sound_waveform(id, request, sound)?
+            }
+            AppCommand::CancelSoundWaveform { request } => {
+                if self
+                    .view
+                    .soundboard_waveform
+                    .as_ref()
+                    .is_some_and(|preview| preview.request == request)
+                {
+                    self.drain_sound_waveform();
+                }
+            }
             AppCommand::RemoveSound { expected } => {
                 self.store.preferences.require_writable()?;
                 let library = self
@@ -1276,6 +1291,7 @@ impl Controller {
         self.cancel_pending(|_| true);
         self.cancel_calibration();
         self.drain_sound_import();
+        self.drain_sound_waveform();
         if let Err(error) = self.stop_sound_playback() {
             self.issue("soundboard-playback", error);
         }

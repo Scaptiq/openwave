@@ -804,12 +804,20 @@ pub enum SetupPhase {
     Ready,
 }
 #[derive(Debug, Clone)]
+pub struct SoundWaveformPreview {
+    pub request: String,
+    pub sound: String,
+    /// None while analysis is running; failed analyses never expose partial peaks.
+    pub result: Option<Result<Arc<crate::soundboard::Waveform>>>,
+}
+#[derive(Debug, Clone)]
 pub struct AppSnapshot {
     pub soundboard: Observation<Arc<crate::soundboard::library::Library>>,
     pub soundboard_import: Option<CommandId>,
     pub soundboard_loading: Option<String>,
     pub soundboard_voices: usize,
     pub soundboard_progress: Arc<Vec<crate::soundboard::VoiceProgress>>,
+    pub soundboard_waveform: Option<Arc<SoundWaveformPreview>>,
     pub pending_soundboard_gain: Option<f32>,
     pub soundboard_output: Option<NodeIdentity>,
     pub revision: u64,
@@ -844,6 +852,7 @@ impl Default for AppSnapshot {
             soundboard_loading: None,
             soundboard_voices: 0,
             soundboard_progress: Arc::default(),
+            soundboard_waveform: None,
             pending_soundboard_gain: None,
             soundboard_output: None,
             soundboard: Observation::Unknown(OperationError::unavailable(

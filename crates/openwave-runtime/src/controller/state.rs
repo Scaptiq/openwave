@@ -14,6 +14,7 @@ mod mutations;
 mod mutes;
 mod scene;
 mod sound_playback;
+mod sound_waveform;
 mod soundboard;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -102,6 +103,7 @@ struct Controller {
     store: ConfigStore,
     soundboard: Option<crate::soundboard::LibraryStore>,
     sound_import: Option<soundboard::ImportJob>,
+    sound_waveform: Option<sound_waveform::WaveformJob>,
     sound_player: Option<sound_playback::SoundPlayer>,
     sound_load: Option<sound_playback::LoadJob>,
     sound_shuffle: sound_playback::SoundShuffle,
@@ -275,6 +277,7 @@ impl Controller {
             store,
             soundboard,
             sound_import: None,
+            sound_waveform: None,
             sound_player: None,
             sound_load: None,
             sound_shuffle: sound_playback::SoundShuffle::default(),
@@ -322,6 +325,7 @@ impl Controller {
     fn run(mut self, receiver: mpsc::Receiver<CommandEnvelope>) {
         while !self.stopped {
             self.poll_sound_import();
+            self.poll_sound_waveform();
             self.poll_sound_playback();
             for _ in 0..256 {
                 let Some(event) = self.backend.next_event() else {
@@ -360,6 +364,7 @@ impl Controller {
             }
         }
         self.drain_sound_import();
+        self.drain_sound_waveform();
         if let Err(error) = self.stop_sound_playback() {
             self.issue("soundboard-playback", error);
         }

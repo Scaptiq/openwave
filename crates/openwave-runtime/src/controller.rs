@@ -27,6 +27,13 @@ pub enum EditTiming {
 }
 #[derive(Debug, Clone)]
 pub enum AppCommand {
+    RequestSoundWaveform {
+        request: String,
+        sound: String,
+    },
+    CancelSoundWaveform {
+        request: String,
+    },
     RemoveSound {
         expected: openwave_core::soundboard::library::Sound,
     },

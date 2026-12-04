@@ -1839,6 +1839,65 @@ fn controller_import_publishes_only_after_decode_and_keeps_saved_settings() {
     assert_eq!(library.gain, 0.6);
     assert_eq!(library.sounds[0].frames, 4800);
     assert_eq!(library.sounds[0].name, "Imported");
+    let request = uuid::Uuid::new_v4().to_string();
+    let analyse = f.submit(AppCommand::RequestSoundWaveform {
+        request: request.clone(),
+        sound: library.sounds[0].id.clone(),
+    });
+    assert!(matches!(f.outcome(analyse), CommandOutcome::Applied { .. }));
+    let preview = f.handle.snapshot().soundboard_waveform.clone().unwrap();
+    assert_eq!(preview.request, request);
+    let waveform = preview.result.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(waveform.frames, 4800);
+    assert_eq!(waveform.peaks.len(), 1024);
+    assert!(
+        waveform
+            .peaks
+            .iter()
+            .all(|peak| peak.min == -0.25 && peak.max == 0.25)
+    );
+    assert!(!std::fs::read_dir(f.root.path()).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".soundboard-waveform-")
+    }));
+    let old_close = f.submit(AppCommand::CancelSoundWaveform {
+        request: uuid::Uuid::new_v4().to_string(),
+    });
+    assert!(matches!(
+        f.outcome(old_close),
+        CommandOutcome::Applied { .. }
+    ));
+    assert_eq!(
+        f.handle
+            .snapshot()
+            .soundboard_waveform
+            .as_ref()
+            .unwrap()
+            .request,
+        request
+    );
+    let close = f.submit(AppCommand::CancelSoundWaveform { request });
+    assert!(matches!(f.outcome(close), CommandOutcome::Applied { .. }));
+    assert!(f.handle.snapshot().soundboard_waveform.is_none());
+    let missing = f.submit(AppCommand::RequestSoundWaveform {
+        request: uuid::Uuid::new_v4().to_string(),
+        sound: "removed".into(),
+    });
+    assert!(matches!(f.outcome(missing), CommandOutcome::Rejected(_)));
+    assert!(
+        f.handle
+            .snapshot()
+            .soundboard_waveform
+            .as_ref()
+            .unwrap()
+            .result
+            .as_ref()
+            .unwrap()
+            .is_err()
+    );
     let play = f.submit(AppCommand::PlaySound {
         sound: library.sounds[0].id.clone(),
     });
