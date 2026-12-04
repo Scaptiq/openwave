@@ -196,9 +196,13 @@ For readback on Windows, `diagnostics/read-mk2-windows.ps1` accepts the optional
 Its native helper refuses block 6 until a successful supported identity read,
 requests exactly 17 bytes, and never submits OUT transfers. The output adds
 decoded status without the identity serial. PowerShell parsing and native
-helper compilation were checked on 2026-12-04; no device was opened because
-`WavelinkSEService` was running. This is diagnostic-tool validation, not a
-physical status result.
+helper compilation were checked on 2026-12-04. A subsequent read-only attempt
+with both status and meters failed at opening the vendor interface with
+Win32 error 5 (access denied). PnP reported the MK.2 vendor interface present
+and OK; the session was not elevated and `WavelinkSEService` was running.
+These observations do not distinguish permissions from another access
+restriction. No interface was opened, no transfer was submitted, and no service
+was stopped. Physical status/meter readback remains unverified.
 
 | Bytes | Encoding | Reported meaning |
 |---|---|---|
