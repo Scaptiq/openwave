@@ -46,7 +46,24 @@ found 360 named exports and the following anchors (preferred image base
   The getter then tail-jumps through a pointer. This establishes the embedded
   session-key literal, not a hardware register number.
 - `CSharp_EWLWWaveDeviceProxy_SetBoolValueForKey` at `0x41f1` jumps to
-  `0x810d0`. Its body requires further instruction/call-target analysis.
+  `0x810d0`. Independent static disassembly with installed Visual Studio
+  `dumpbin` follows its call at `0x81140` through thunk `0x8b16` to
+  `0x1509e0`. The wrapper converts the incoming integer to a boolean and
+  supplies the string key. The target handles a keyed value and calls
+  `0x151bb0` through thunk `0xf3fd`; that helper conditionally dispatches
+  through an object's virtual table. This is still a generic parameter path,
+  not a direct USB write or proof of a microphone-specific wire field.
+
+The same package also contains `waveapi.dll` (15,737,656 bytes), SHA-256
+`3c236a0d7504067e4d070cb31657c0f09db9f8f5ebbd6f17d68950efa79a21f1`.
+Read-only PE/string inspection found `/xlr1/mic_detection_disabled` at RVA
+`0xd83d18` and `/xlr2/mic_detection_disabled` at `0xd83db8` (image base
+`0x180000000`). Its exports include `LWT::SessionAPI::getParam`, `read`,
+`write`, and `LWT::SessionAPI::Param::set`. Disassembly shows multiple
+references to the literals in parameter-construction code. These are useful
+next investigation anchors, but the XLR1/XLR2 names do not establish that
+those descriptors apply to the single-input MK.2. Device/version selection
+and serialization must be traced before deriving any hardware control.
 
 Trace the caller of the microphone-detection setter and the corresponding
 implementation in the installed `EWLWAudioEngine.dll`. Device-family dispatch,
