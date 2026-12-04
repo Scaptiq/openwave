@@ -62,8 +62,11 @@ trigger and do not rewrite the managed original. `EditSound` checks the current
 sound against its expected value while preserving edits to other library
 settings; media identity/length forgery remains rejected. Controller and GTK
 editor regressions passed, and `soundboard-editor.png` was inspected.
-Waveform editing, category shuffle integration, per-sound progress display and
-the newest category UI acceptance remain open.
+Category shuffle, per-sound progress, foreground shortcuts and category UI have
+subsequently passed installed Linux checks (evidence below). Waveform rendering
+has passed source compilation; installed rendering and edge-drag acceptance are
+still pending. Custom images, background shortcuts, undo/redo, media backup,
+Stream Deck integration and MyInstants import remain gaps.
 
 Missing metadata is not seeded on read. Corrupt, oversized and nonregular files
 are rejected, and an external byte change detected before saving prevents
