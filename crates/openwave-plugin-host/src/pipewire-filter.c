@@ -5,6 +5,7 @@
 #include <pipewire/filter.h>
 #include <spa/param/latency-utils.h>
 #include <spa/param/buffers.h>
+#include <spa/param/audio/format-utils.h>
 #include <signal.h>
 #include <pthread.h>
 #include <inttypes.h>
@@ -221,13 +222,21 @@ int openwave_plugin_filter(const char *name, const char *owner, unsigned channel
      * pair on every port, with bounded sample storage. */
     uint8_t port_bytes[1024];
     struct spa_pod_builder port_builder = SPA_POD_BUILDER_INIT(port_bytes, sizeof(port_bytes));
-    const struct spa_pod *port_params[1] = {spa_pod_builder_add_object(&port_builder,
+    /* Avoid format.dsp's locked default buffer alternative: PipeWire 1.0 keeps
+     * that alternative even when user buffer parameters are supplied. */
+    const struct spa_pod *port_params[2];
+    port_params[0] = spa_pod_builder_add_object(&port_builder,
+        SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat,
+        SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_audio),
+        SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_dsp),
+        SPA_FORMAT_AUDIO_format, SPA_POD_Id(SPA_AUDIO_FORMAT_DSP_F32));
+    port_params[1] = spa_pod_builder_add_object(&port_builder,
         SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers,
         SPA_PARAM_BUFFERS_buffers, SPA_POD_Int(2),
         SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(1),
         SPA_PARAM_BUFFERS_size, SPA_POD_CHOICE_RANGE_Int((int32_t)(capacity * sizeof(float)),
             (int32_t)sizeof(float), (int32_t)(capacity * sizeof(float))),
-        SPA_PARAM_BUFFERS_stride, SPA_POD_Int((int32_t)sizeof(float)))};
+        SPA_PARAM_BUFFERS_stride, SPA_POD_Int((int32_t)sizeof(float)));
     const char *positions[2] = {channels == 1 ? "MONO" : "FL", "FR"};
     for (unsigned channel = 0; channel < channels; channel++) {
         char input[32], output[32];
@@ -235,12 +244,12 @@ int openwave_plugin_filter(const char *name, const char *owner, unsigned channel
         snprintf(output, sizeof(output), "output_%s", positions[channel]);
         worker.inputs[channel] = pw_filter_add_port(worker.filter, PW_DIRECTION_INPUT,
             PW_FILTER_PORT_FLAG_MAP_BUFFERS, sizeof(unsigned),
-            pw_properties_new(PW_KEY_FORMAT_DSP, "32 bit float mono audio",
-                PW_KEY_PORT_NAME, input, "audio.channel", positions[channel], NULL), port_params, 1);
+            pw_properties_new(PW_KEY_PORT_NAME, input,
+                "audio.channel", positions[channel], NULL), port_params, 2);
         worker.outputs[channel] = pw_filter_add_port(worker.filter, PW_DIRECTION_OUTPUT,
             PW_FILTER_PORT_FLAG_MAP_BUFFERS, sizeof(unsigned),
-            pw_properties_new(PW_KEY_FORMAT_DSP, "32 bit float mono audio",
-                PW_KEY_PORT_NAME, output, "audio.channel", positions[channel], NULL), port_params, 1);
+            pw_properties_new(PW_KEY_PORT_NAME, output,
+                "audio.channel", positions[channel], NULL), port_params, 2);
         if (!worker.inputs[channel] || !worker.outputs[channel]) goto done;
     }
     if (!pw_loop_add_signal(pw_main_loop_get_loop(worker.loop), SIGINT, quit, &worker) ||

@@ -235,6 +235,12 @@ alternate without depriving the graph of a buffer each other quantum. This
 change awaits the new RMS-gated Linux run; the GTK editor failure also remains
 open.
 
+PipeWire 1.0.5 source review also showed that `format.dsp` installs a locked
+one-buffer alternative which user-supplied buffer parameters do not remove.
+The worker therefore supplies explicit DSP `EnumFormat` and two-buffer
+`Buffers` parameters without invoking that shorthand. The RMS-gated live test
+must still confirm the resulting transport.
+
 The GTK chain-test failure was traced to test selection, not a confirmed bypass
 implementation defect: `descendants` traverses siblings in reverse order, so
 the test toggled and removed the second instance while expecting the first to
