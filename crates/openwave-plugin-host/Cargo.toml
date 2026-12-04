@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
+default-run = "openwave-plugin-host"
 
 [dependencies]
 serde.workspace = true

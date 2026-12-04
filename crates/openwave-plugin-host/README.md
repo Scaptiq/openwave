@@ -7,6 +7,16 @@ Third-party code executes only in the worker process. The future supervisor
 must enforce deadlines and reap crashed/hung workers; this binary alone is
 neither a sandbox nor a timeout mechanism.
 
+Module inspection is available through the library's `inspect(module, probe,
+timeout)` API and the `openwave-plugin-probe` helper. The supervisor uses a
+private result directory, bounds the JSON response to 16 MiB, checks its schema
+and module identity, and kills/reaps the direct child on timeout. Plugin stdout
+cannot corrupt the result or fill an unread pipe. It returns factory class IDs
+and the default audio class's bus information; it does not assert that every
+class has that bus layout. Call it on a background task. This is crash isolation,
+not filesystem/network confinement or containment of plugin-spawned descendants.
+Directory enumeration, caching and the mixer-facing plugin picker remain open.
+
 ```sh
 cargo run -p openwave-plugin-host -- \
   --request request.json --input input.f32 --output output.f32 --report report.json
@@ -40,10 +50,10 @@ Publishing the PCM and JSON is not one atomic filesystem operation: accept a
 result only after successful process exit and the presence of both files.
 Plugins can abort/hang or print arbitrary text, so stdout is not the protocol.
 
-`cargo test -p openwave-plugin-host` checks block framing, stereo order and
-invalid-audio handling. The ignored `worker` integration test takes
+`cargo test -p openwave-plugin-host` checks block framing, stereo order,
+invalid-audio handling and failed/hung probe subprocesses. The ignored `worker` integration test takes
 `OPENWAVE_TEST_VST3`, the path to the gain example built from the locked `vst3`
-0.3.0 crate. It verifies actual VST3 processing, state-envelope restoration,
+0.3.0 crate. It verifies isolated class/bus inspection, actual VST3 processing, state-envelope restoration,
 class mismatch rejection and no-overwrite behavior. That fixture does not
 persist gain in opaque state; full opaque state recall still needs a stateful
 effect fixture. Linux CI builds/runs this test independently of the local

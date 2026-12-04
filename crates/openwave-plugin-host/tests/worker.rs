@@ -28,6 +28,21 @@ fn real_vst3_gain_processes_stereo_and_rejects_mismatched_state() {
         fs::canonicalize(std::env::var_os("OPENWAVE_TEST_VST3").expect("gain fixture path"))
             .unwrap();
     let root = tempfile::tempdir().unwrap();
+    let inspected = openwave_plugin_host::inspect(
+        &module,
+        Path::new(env!("CARGO_BIN_EXE_openwave-plugin-probe")),
+        std::time::Duration::from_secs(10),
+    )
+    .unwrap();
+    assert!(
+        inspected
+            .details
+            .classes
+            .iter()
+            .any(|class| class.class_id == "6E33225254224A00AA69301AF318797D")
+    );
+    assert_eq!(inspected.details.buses.audio_inputs[0].channel_count, 2);
+    assert_eq!(inspected.details.buses.audio_outputs[0].channel_count, 2);
     let samples: Vec<f32> = (0..4099)
         .flat_map(|i| {
             let value = (i as f32 * 0.1).sin() * 0.2;
