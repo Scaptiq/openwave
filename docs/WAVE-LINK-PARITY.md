@@ -260,6 +260,18 @@ that report. The corrected ownership path still awaits live acceptance.
 
 ## Local read-only hardware check
 
+Linux run 47371915823 at `596df0c` passed both standalone VST3 recordings,
+including the strict 10 ms RMS continuity checks, after removing the locked
+single-buffer negotiation alternative. All 16 isolated GTK tests passed,
+including chain editing and MK.2 device gain-lock targeting. This supersedes
+the pending standalone/GTK results above, but is not full audio acceptance:
+the installed app's dry source-send recording failed continuity. Its measured
+2–4 second interval has eight failing 10 ms windows, unlike the earlier
+every-other-quantum plugin failure. The smoke harness now records simultaneous
+intake, mix and virtual-source taps and bounded `pw-top` statistics to locate
+that loss; no continuity tolerance has been relaxed. Physical MK.2 gain-lock
+behavior remains unverified.
+
 The MK.2 device gain-lock bit now has firmware-guarded decoding, patching and a
 separate sidebar switch. Local protocol tests cover all flag combinations and
 preservation of the rest of the block. Linux transport/GTK tests are registered;

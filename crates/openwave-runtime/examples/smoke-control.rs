@@ -275,7 +275,10 @@ fn ports(graph: &[Value], id: &Value, direction: &str) -> Vec<(String, u64)> {
 }
 fn link_fixture(source: &str, target: &str) -> Result {
     // Fixture-only links. Never repair an OpenWave-owned route here.
-    if !source.starts_with("fixture_") && target != "smoke_recorder" {
+    let recorder = target
+        .strip_prefix("smoke_recorder_")
+        .is_some_and(|pid| pid.parse::<u32>().is_ok());
+    if !source.starts_with("fixture_") && !recorder {
         return Err("Only fixture/measurement links may be created by smoke tooling".into());
     }
     let g = graph()?;
@@ -331,6 +334,9 @@ fn record(source: &str, file: &str, expected: f64) -> Result {
         .write(true)
         .create_new(true)
         .open(file)?;
+    // Independent taps must never attach to another recording's input ports.
+    let recorder = format!("smoke_recorder_{}", std::process::id());
+    let properties = format!("--properties={{ node.name = {recorder} node.autoconnect = false }}");
     let mut child = Command::new("timeout")
         .args([
             "--signal=INT",
@@ -343,14 +349,14 @@ fn record(source: &str, file: &str, expected: f64) -> Result {
             "--rate=48000",
             "--channels=2",
             "--target=0",
-            "--properties={ node.name = smoke_recorder node.autoconnect = false }",
+            &properties,
             "-",
         ])
         .stdout(Stdio::from(output))
         .spawn()?;
     let outcome = (|| -> Result {
         wait_for("measurement stereo links", || {
-            link_fixture(source, "smoke_recorder")
+            link_fixture(source, &recorder)
         })?;
         thread::sleep(Duration::from_secs(5));
         let bytes = fs::read(file)?;

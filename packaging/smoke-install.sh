@@ -232,6 +232,15 @@ stop() {
     pids=("${next[@]}")
     printf -v "$variable" ''
 }
+finish() {
+    local variable=$1 pid=${!1} next=() item status=0
+    wait "$pid" || status=$?
+    # wait reaped this child: remove its PID without signalling it again.
+    for item in "${pids[@]}"; do [[ $item == "$pid" ]] || next+=("$item"); done
+    pids=("${next[@]}")
+    printf -v "$variable" ''
+    return "$status"
+}
 wait_command() {
     local count
     for ((count=0;count<150;count++)); do
@@ -447,7 +456,17 @@ start_tone
 /smoke-control action set-cell-level "('music', 'personal', 0.4)"
 assert_state '.sources[] | select(.id == "music") | .level == 0.5'
 /smoke-control assert-routes
-/smoke-control record openwave_capture_personal /work/evidence/source-send.f32 0.002
+# Simultaneous taps distinguish source starvation, mix-send loss and the final
+# virtual-source bridge. Every tap retains the same strict continuity checks.
+start audio_stats_pid audio-stats.log timeout 15 pw-top --batch-mode --iterations=12
+start intake_probe_pid intake-probe.log /smoke-control record openwave_src_music /work/evidence/source-intake.f32 0.25
+start mix_probe_pid mix-probe.log /smoke-control record openwave_personal_mix /work/evidence/source-mix.f32 0.002
+baseline_status=0
+/smoke-control record openwave_capture_personal /work/evidence/source-send.f32 0.002 || baseline_status=$?
+finish intake_probe_pid || baseline_status=1
+finish mix_probe_pid || baseline_status=1
+stop audio_stats_pid
+((baseline_status == 0)) || exit "$baseline_status"
 # The 1 kHz app tone must pass through the input EQ before the mix send.
 # -6 dB gives 0.002 * 10^(-6/20); dry fallback would fail this measurement.
 /smoke-control action apply-scene "'app-eq'"
