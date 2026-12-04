@@ -175,6 +175,11 @@ It also checks mapped capacity before access and treats empty chunks as silence.
 This corrects ownership; whether it resolves the observed delayed/silent signal
 still requires the installed Linux PCM test. No RT-thread or plugin-lifecycle
 change is included.
+The Linux workflow also compiles a deterministic C regression test against the
+production callback: its fake buffer owner overwrites inputs immediately upon
+return, asserts exclusive ownership during processing, and checks silence/error
+paths and mapped-buffer bounds. This complements rather than replaces live PCM
+acceptance; its first CI result is pending.
 
 ## Local read-only hardware check
 
@@ -183,7 +188,9 @@ separate sidebar switch. Local protocol tests cover all flag combinations and
 preservation of the rest of the block. Linux transport/GTK tests are registered;
 the actual device lock behavior remains unverified. Scenes now save the observed
 lock, recall it only when the connected unit reports support, and supersede any
-pending lock edit. Legacy scenes leave the lock alone. Core schema tests pass
+queued scene field edit. Already dispatched switch writes finish before the
+scene's lock write; switches are immediate, not debounced. Legacy scenes leave
+the lock alone. Core schema tests pass
 locally; the new controller recall tests still require a completed Linux run.
 Another read-only attempt on 2026-12-04 returned Win32 error 5 before any USB
 transfer, so it supplied no new hardware-state evidence.

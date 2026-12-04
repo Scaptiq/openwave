@@ -926,7 +926,7 @@ fn recall_supersedes_only_its_pending_cell_and_device_fields() {
 }
 
 #[test]
-fn device_gain_lock_scene_saves_recalls_and_supersedes_pending_edits() {
+fn device_gain_lock_scene_saves_and_recalls_after_an_in_flight_toggle() {
     let mut f = Fixture::new(
         json!({"name":"Recall","hardware":{"wave_xlr_mk2:A":{"hardware_gain_lock":true}}}),
         None,
@@ -944,13 +944,18 @@ fn device_gain_lock_scene_saves_recalls_and_supersedes_pending_edits() {
         f.read("scenes.json")["scenes"]["locked"]["hardware"]["wave_xlr_mk2:A"]["hardware_gain_lock"],
         json!(true)
     );
-    let pending = f.submit(AppCommand::SetDeviceSetting {
+    let toggle = f.submit(AppCommand::SetDeviceSetting {
         unit: a.id,
         setting: DeviceSetting::HardwareGainLock(false),
-        timing: EditTiming::Debounced,
+        timing: EditTiming::Immediate,
     });
+    let first = f.job();
+    assert_eq!(first.2, vec![DeviceSetting::HardwareGainLock(false)]);
     let recalled = f.apply();
-    assert!(matches!(f.outcome(pending), CommandOutcome::Cancelled));
+    // A dispatched USB write cannot be cancelled. Recall must follow it with
+    // the saved value, retaining completion ownership for both requests.
+    f.finish_job(&first, false);
+    assert!(matches!(f.outcome(toggle), CommandOutcome::Applied { .. }));
     let job = f.job();
     assert_eq!(job.1, a.id);
     assert_eq!(job.2, vec![DeviceSetting::HardwareGainLock(true)]);

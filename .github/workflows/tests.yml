@@ -67,6 +67,12 @@ jobs:
         run: rustup toolchain install 1.98.1 --profile minimal --component rustfmt --component clippy
       - name: Exercise native behavior
         run: cargo test --locked --workspace
+      - name: Verify asynchronous plugin buffer ownership
+        run: |
+          cc -std=gnu11 -Wall -Werror \
+            crates/openwave-plugin-host/tests/pipewire-buffer-lifetime.c \
+            $(pkg-config --cflags --libs libpipewire-0.3) -o "$RUNNER_TEMP/plugin-buffer-test"
+          "$RUNNER_TEMP/plugin-buffer-test"
       - name: Exercise real native VST3 effect worker
         run: |
           # A deterministic test-only native plugin, never an installed user plugin.
