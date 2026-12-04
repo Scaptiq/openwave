@@ -101,7 +101,23 @@ fn seven_import_formats_decode_from_managed_blobs_without_audio_devices() {
             assert_eq!(media.read_frames(0, &mut tail).unwrap(), 4);
             assert_eq!(tail[0], [0.25, -0.5]);
         }
-        drop(media);
+        let clip = std::sync::Arc::new(media.into_clip(extension.into()).unwrap());
+        let mut player = openwave_core::soundboard::Player::default();
+        let playback = openwave_core::soundboard::Playback {
+            mode: openwave_core::soundboard::PlaybackMode::Loop,
+            start: 0,
+            end: clip.frame_count(),
+            fade_in: 0,
+            fade_out: 0,
+            gain: 1.0,
+        };
+        player.trigger(clip, playback).unwrap();
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
+        let mut rendered = [[0.0; 2]; 9000];
+        player.render(&mut rendered).unwrap();
+        assert!(rendered.iter().any(|frame| frame[0].abs() > 0.1));
+        assert_eq!(player.active_voices(), 1);
+        drop(player);
         assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
     }
 }

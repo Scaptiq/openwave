@@ -1,5 +1,115 @@
 use openwave_core::soundboard::*;
 use std::sync::Arc;
+
+#[derive(Debug)]
+struct GeneratedPcm {
+    failure: u8,
+}
+impl PcmSource for GeneratedPcm {
+    fn frame_count(&self) -> usize {
+        10_000_000
+    }
+    fn read_frames(
+        &self,
+        start: usize,
+        output: &mut [[f32; 2]],
+    ) -> openwave_core::model::Result<usize> {
+        assert!(output.len() <= 256, "source reads must remain bounded");
+        assert!(start + output.len() <= self.frame_count());
+        if start >= 256 {
+            match self.failure {
+                1 => return Ok(output.len() - 1),
+                2 => {
+                    return Err(openwave_core::model::OperationError::unavailable(
+                        "cache read failed",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        for (index, frame) in output.iter_mut().enumerate() {
+            let sample = match self.failure {
+                3 if start + index >= 256 => f32::NAN,
+                4 => f32::MAX,
+                _ => ((start + index) % 32) as f32 / 16.0,
+            };
+            *frame = [sample, -sample];
+        }
+        Ok(output.len())
+    }
+}
+
+#[test]
+fn positional_sources_match_memory_for_trim_fades_loops_and_overlap() {
+    for mode in [
+        PlaybackMode::PlayStop,
+        PlaybackMode::Restart,
+        PlaybackMode::Overlap,
+        PlaybackMode::Loop,
+    ] {
+        let streamed = Arc::new(
+            Clip::from_source("sound".into(), Arc::new(GeneratedPcm { failure: 0 })).unwrap(),
+        );
+        let frames: Vec<_> = (0..1024)
+            .map(|i| {
+                let sample = (i % 32) as f32 / 16.0;
+                [sample, -sample]
+            })
+            .collect();
+        let memory = Arc::new(Clip::new("sound".into(), frames).unwrap());
+        let p = Playback {
+            mode,
+            start: 17,
+            end: 900,
+            fade_in: 27,
+            fade_out: 35,
+            gain: 0.75,
+        };
+        let mut a = Player::default();
+        let mut b = Player::default();
+        for _ in 0..3 {
+            a.trigger(streamed.clone(), p).unwrap();
+            b.trigger(memory.clone(), p).unwrap();
+            for count in [1, 257, 17, 1000] {
+                let mut actual = vec![[0.0; 2]; count];
+                let mut expected = actual.clone();
+                a.render(&mut actual).unwrap();
+                b.render(&mut expected).unwrap();
+                assert_eq!(actual, expected, "{mode:?}");
+                assert_eq!(a.active_voices(), b.active_voices());
+                if count == 1 && mode != PlaybackMode::Loop {
+                    // Retrigger while the first voice is still active.
+                    a.trigger(streamed.clone(), p).unwrap();
+                    b.trigger(memory.clone(), p).unwrap();
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn source_failures_discard_partial_audio_and_stop_voices() {
+    for failure in 1..=4 {
+        let clip = Arc::new(
+            Clip::from_source("fault".into(), Arc::new(GeneratedPcm { failure })).unwrap(),
+        );
+        let mut player = Player::default();
+        let p = Playback {
+            end: 512,
+            ..play(PlaybackMode::Overlap)
+        };
+        player.trigger(clip.clone(), p).unwrap();
+        if failure == 4 {
+            player.trigger(clip, p).unwrap();
+        }
+        let mut output = [[9.0; 2]; 512];
+        assert!(player.render(&mut output).is_err(), "failure {failure}");
+        assert_eq!(output, [[0.0; 2]; 512]);
+        assert_eq!(player.active_voices(), 0);
+        player.render(&mut output).unwrap();
+        assert_eq!(output, [[0.0; 2]; 512]);
+    }
+}
 fn clip(id: &str) -> Arc<Clip> {
     Arc::new(Clip::new(id.into(), vec![[0.25, -0.5]; 8]).unwrap())
 }
@@ -33,7 +143,7 @@ fn retrigger_modes_and_cross_sound_policy_are_distinct() {
         .trigger(a.clone(), play(PlaybackMode::Overlap))
         .unwrap();
     let mut output = [[0.0; 2]; 1];
-    player.render(&mut output);
+    player.render(&mut output).unwrap();
     assert_eq!(output, [[0.5, -1.0]]);
     player
         .trigger(b.clone(), play(PlaybackMode::Restart))
@@ -67,7 +177,7 @@ fn trim_fades_loop_and_gain_render_exact_frame_boundaries() {
     };
     player.trigger(a.clone(), p).unwrap();
     let mut output = [[9.0; 2]; 9];
-    player.render(&mut output);
+    player.render(&mut output).unwrap();
     assert_eq!(
         output,
         [
@@ -83,7 +193,7 @@ fn trim_fades_loop_and_gain_render_exact_frame_boundaries() {
         ]
     );
     player.trigger(a, p).unwrap();
-    player.render(&mut output);
+    player.render(&mut output).unwrap();
     assert_eq!(output, [[0.0; 2]; 9]);
 }
 
@@ -116,7 +226,7 @@ fn invalid_edits_and_overlap_exhaustion_preserve_active_audio() {
     assert_eq!(player.active_voices(), MAX_VOICES);
     assert!(Clip::new("bad".into(), vec![[f32::NAN, 0.0]]).is_err());
     let mut output = [[0.0; 2]; 9];
-    player.render(&mut output);
+    player.render(&mut output).unwrap();
     assert_eq!(output[0], [16.0, -32.0]);
     assert_eq!(output[8], [0.0; 2]);
     assert_eq!(player.active_voices(), 0);
@@ -135,10 +245,10 @@ fn rendering_is_independent_of_callback_block_size() {
     whole.trigger(a.clone(), p).unwrap();
     split.trigger(a, p).unwrap();
     let mut expected = [[0.0; 2]; 23];
-    whole.render(&mut expected);
+    whole.render(&mut expected).unwrap();
     let mut actual = [[0.0; 2]; 23];
     for chunk in actual.chunks_mut(3) {
-        split.render(chunk);
+        split.render(chunk).unwrap();
     }
     assert_eq!(actual, expected);
 }
@@ -160,11 +270,11 @@ fn restart_rewinds_and_trim_excludes_outside_frames() {
     let mut player = Player::default();
     player.trigger(a.clone(), p).unwrap();
     let mut first = [[0.0; 2]; 2];
-    player.render(&mut first);
+    player.render(&mut first).unwrap();
     assert_eq!(first, [[0.1; 2], [0.2; 2]]);
     player.trigger(a, p).unwrap();
     let mut restarted = [[0.0; 2]; 4];
-    player.render(&mut restarted);
+    player.render(&mut restarted).unwrap();
     assert_eq!(restarted, [[0.1; 2], [0.2; 2], [0.3; 2], [0.0; 2]]);
     assert!(Clip::new("overflow".into(), vec![[f32::MAX; 2]]).is_err());
 }

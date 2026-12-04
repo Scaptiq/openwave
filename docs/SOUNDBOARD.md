@@ -18,17 +18,24 @@ drop the child and temporary cache. No audio device is opened for decoding.
 
 Decoded reads are positional and bounded in memory, allowing multiple voices
 to read different positions independently. They must run on a worker, not a
-device callback. Float overshoots from lossy codecs are preserved. The existing
-in-memory core player still needs a streaming adapter and appropriate handling
-of those overshoots before these caches can be played.
+device callback. Float overshoots from lossy codecs are preserved. The core
+player accepts positional PCM sources, including the decoder cache, and reads
+at most 256 frames per source call. Memory and cache sources share the same
+trim, fade, loop and retrigger implementation. Non-finite samples, numerical
+overflow, short reads and IO failures silence the entire output block, stop
+active voices and return an error for the worker to report.
 
 Linux integration tests generate and decode all seven formats, check exact WAV
 and FLAC samples, backward seeks and EOF, and exercise an exact storage budget,
 pre-cancellation, damaged asset hashes and invalid audio. These tests require
 FFmpeg and the built maintenance helper; their CI result is authoritative.
+The seven-format test also plays the cache through the core player across a
+loop boundary and verifies that the active clip retains the temporary cache.
+Core tests compare positional reads with memory playback and inject source
+failures after a partially rendered block.
 
 Still required: decoder/cache lifecycle integration with persistent library
-transactions; cache-backed playback, routing and controls; images and shortcuts;
+transactions; the playback worker, routing and controls; images and shortcuts;
 Stream Deck integration; library/media backup; Flatpak decoder packaging; and
 end-to-end playback acceptance. Native/Nix dependency declarations include
 FFmpeg, but this does not establish codec coverage on every distribution.

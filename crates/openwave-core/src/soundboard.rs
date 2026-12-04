@@ -85,33 +85,61 @@ pub enum PlaybackMode {
 #[derive(Clone, Debug)]
 pub struct Clip {
     id: String,
-    frames: Arc<[[f32; 2]]>,
+    frames: usize,
+    source: Arc<dyn PcmSource>,
+}
+
+/// Immutable, positional 48 kHz stereo PCM. Runtime implementations may perform
+/// disk IO, so their player must render on a worker, not a device callback.
+pub trait PcmSource: std::fmt::Debug + Send + Sync {
+    fn frame_count(&self) -> usize;
+    fn read_frames(&self, start: usize, output: &mut [[f32; 2]]) -> Result<usize>;
+}
+
+#[derive(Debug)]
+struct MemoryPcm(Vec<[f32; 2]>);
+impl PcmSource for MemoryPcm {
+    fn frame_count(&self) -> usize {
+        self.0.len()
+    }
+    fn read_frames(&self, start: usize, output: &mut [[f32; 2]]) -> Result<usize> {
+        let available = self
+            .0
+            .get(start..)
+            .ok_or_else(|| OperationError::invalid("Invalid PCM position"))?;
+        let count = available.len().min(output.len());
+        output[..count].copy_from_slice(&available[..count]);
+        Ok(count)
+    }
 }
 impl Clip {
     pub fn new(id: String, frames: Vec<[f32; 2]>) -> Result<Self> {
-        if id.is_empty()
-            || id.len() > 128
-            || id.contains('\0')
-            || frames.is_empty()
-            || frames
-                .iter()
-                .flatten()
-                .any(|sample| !sample.is_finite() || sample.abs() > 1.0)
+        if frames
+            .iter()
+            .flatten()
+            .any(|sample| !sample.is_finite() || sample.abs() > f32::MAX / MAX_VOICES as f32)
         {
+            return Err(OperationError::invalid("Invalid soundboard PCM"));
+        }
+        Self::from_source(id, Arc::new(MemoryPcm(frames)))
+    }
+
+    /// Keep a source alive for every overlapping voice without loading it all.
+    /// Samples are checked again during rendering, including streamed sources.
+    pub fn from_source(id: String, source: Arc<dyn PcmSource>) -> Result<Self> {
+        let frames = source.frame_count();
+        if id.is_empty() || id.len() > 128 || id.contains('\0') || frames == 0 {
             return Err(OperationError::invalid(
-                "Invalid soundboard clip identity or PCM",
+                "Invalid soundboard clip identity or length",
             ));
         }
-        Ok(Self {
-            id,
-            frames: frames.into(),
-        })
+        Ok(Self { id, frames, source })
     }
     pub fn id(&self) -> &str {
         &self.id
     }
     pub fn frame_count(&self) -> usize {
-        self.frames.len()
+        self.frames
     }
 }
 
@@ -128,7 +156,7 @@ pub struct Playback {
 }
 impl Playback {
     fn validate(&self, clip: &Clip) -> Result<()> {
-        self.validate_frames(clip.frames.len())
+        self.validate_frames(clip.frames)
     }
     pub fn validate_frames(&self, frames: usize) -> Result<()> {
         if self.start >= self.end
@@ -225,14 +253,29 @@ impl Player {
         Ok(())
     }
 
-    /// Sum active voices into the supplied buffer. No allocation, files or locks
-    /// are needed while rendering. Fades are linear and restart on each loop.
-    /// Summed levels are not normalized; downstream mix headroom still applies.
-    pub fn render(&mut self, output: &mut [[f32; 2]]) {
+    /// Sum active voices using bounded positional reads. Source IO belongs on a
+    /// worker. Fades restart on each loop; levels are not normalized. On a read
+    /// or numerical failure, stop playback, silence the whole block and report
+    /// the error instead of sending partial or non-finite audio downstream.
+    pub fn render(&mut self, output: &mut [[f32; 2]]) -> Result<()> {
         output.fill([0.0; 2]);
+        if let Err(error) = self.render_inner(output) {
+            self.stop_all();
+            output.fill([0.0; 2]);
+            return Err(error);
+        }
+        self.voices.retain(|voice| {
+            voice.playback.mode == PlaybackMode::Loop || voice.cursor < voice.playback.end
+        });
+        Ok(())
+    }
+
+    fn render_inner(&mut self, output: &mut [[f32; 2]]) -> Result<()> {
+        let mut buffer = [[0.0; 2]; 256];
         for voice in &mut self.voices {
             let p = voice.playback;
-            for frame in output.iter_mut() {
+            let mut written = 0;
+            while written < output.len() {
                 if voice.cursor == p.end {
                     if p.mode == PlaybackMode::Loop {
                         voice.cursor = p.start;
@@ -240,27 +283,54 @@ impl Player {
                         break;
                     }
                 }
-                let position = voice.cursor - p.start;
-                let remaining = p.end - voice.cursor - 1;
-                let fade_in = if p.fade_in == 0 {
-                    1.0
-                } else {
-                    (position as f32 / p.fade_in as f32).min(1.0)
-                };
-                let fade_out = if p.fade_out == 0 {
-                    1.0
-                } else {
-                    (remaining as f32 / p.fade_out as f32).min(1.0)
-                };
-                let gain = p.gain * self.gain * fade_in * fade_out;
-                for (out, sample) in frame.iter_mut().zip(voice.clip.frames[voice.cursor]) {
-                    *out += sample * gain;
+                let count = (p.end - voice.cursor)
+                    .min(output.len() - written)
+                    .min(buffer.len());
+                if voice
+                    .clip
+                    .source
+                    .read_frames(voice.cursor, &mut buffer[..count])?
+                    != count
+                {
+                    return Err(OperationError::unavailable(
+                        "Soundboard PCM ended before its declared length",
+                    ));
                 }
-                voice.cursor += 1;
+                for (frame, samples) in output[written..written + count]
+                    .iter_mut()
+                    .zip(&buffer[..count])
+                {
+                    let position = voice.cursor - p.start;
+                    let remaining = p.end - voice.cursor - 1;
+                    let fade_in = if p.fade_in == 0 {
+                        1.0
+                    } else {
+                        (position as f32 / p.fade_in as f32).min(1.0)
+                    };
+                    let fade_out = if p.fade_out == 0 {
+                        1.0
+                    } else {
+                        (remaining as f32 / p.fade_out as f32).min(1.0)
+                    };
+                    let gain = p.gain * self.gain * fade_in * fade_out;
+                    for (out, sample) in frame.iter_mut().zip(samples) {
+                        if !sample.is_finite() {
+                            return Err(OperationError::invalid(
+                                "Soundboard PCM contains a non-finite sample",
+                            ));
+                        }
+                        *out += sample * gain;
+                        if !out.is_finite() {
+                            return Err(OperationError::invalid(
+                                "Soundboard sum exceeded the PCM range",
+                            ));
+                        }
+                    }
+                    voice.cursor += 1;
+                }
+                written += count;
             }
         }
-        self.voices.retain(|voice| {
-            voice.playback.mode == PlaybackMode::Loop || voice.cursor < voice.playback.end
-        });
+        Ok(())
     }
 }

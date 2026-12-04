@@ -22,11 +22,16 @@ pub struct DecodeBudget {
 /// Verified 48 kHz stereo float PCM. Owns its temporary cache until committed
 /// by a future library transaction; dropping it cleans up unsuccessful imports.
 /// Lossy-codec overshoots above 0 dBFS are preserved, not silently normalized.
+#[derive(Debug)]
 pub struct DecodedMedia {
     cache: tempfile::NamedTempFile,
     frames: u64,
 }
 impl DecodedMedia {
+    /// Transfer cache ownership to a clip shared by its active voices.
+    pub fn into_clip(self, id: String) -> Result<openwave_core::soundboard::Clip> {
+        openwave_core::soundboard::Clip::from_source(id, std::sync::Arc::new(self))
+    }
     pub fn frame_count(&self) -> u64 {
         self.frames
     }
@@ -55,6 +60,16 @@ impl DecodedMedia {
             }
         }
         Ok(count)
+    }
+}
+
+impl openwave_core::soundboard::PcmSource for DecodedMedia {
+    fn frame_count(&self) -> usize {
+        // Checked before constructing DecodedMedia.
+        self.frames as usize
+    }
+    fn read_frames(&self, start: usize, output: &mut [[f32; 2]]) -> Result<usize> {
+        DecodedMedia::read_frames(self, start as u64, output)
     }
 }
 
@@ -168,7 +183,7 @@ pub fn decode_media(
     }
     child.terminate()?;
     let bytes = cache.as_file().metadata()?.len();
-    if bytes == 0 || bytes % 8 != 0 || bytes > budget.bytes {
+    if bytes == 0 || bytes % 8 != 0 || bytes > budget.bytes || usize::try_from(bytes / 8).is_err() {
         return Err(OperationError::invalid(
             "Decoded sound is empty, incomplete or exceeds the cache budget",
         ));
