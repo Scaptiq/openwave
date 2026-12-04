@@ -841,7 +841,11 @@ fn udev_admission_requires_meaning_not_pid_substrings() {
         &rules.replace("SUBSYSTEM==", "SUBSYSTEM!=")
     ));
     let reordered = "MODE = \"0666\", ATTR{idProduct} == \"007d\", SUBSYSTEM == \"usb\", ATTR{idVendor} == \"0fd9\"\nMODE=\"0666\", ATTR{idProduct}==\"00a6\", ATTR{idVendor}==\"0fd9\", SUBSYSTEM==\"usb\"\nSUBSYSTEM==\"usb\", ATTR{idVendor}==\"0fd9\", ATTR{idProduct}==\"0070\", MODE=\"0666\"\nATTR{idProduct}==\"00c7\", MODE=\"0666\", SUBSYSTEM==\"usb\", ATTR{idVendor}==\"0fd9\"\n";
-    assert!(setup::udev_contents_cover(reordered));
+    // The old 00a6 identity must not grant coverage for the MK.2 (00b6).
+    assert!(!setup::udev_contents_cover(reordered));
+    assert!(setup::udev_contents_cover(
+        &reordered.replace("00a6", "00b6")
+    ));
 }
 #[test]
 fn outdated_owned_usb_rule_alone_asks_only_for_a_usb_update() {

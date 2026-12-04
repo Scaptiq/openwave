@@ -29,7 +29,9 @@ Controls absent from a profile are hidden, not emulated. Profile capabilities al
 
 The Dock's known banks are tested using reads of all three documented blocks. A stall or short block allows trying the other bank; disconnects and timeouts do not. A transient USB I/O read failure is retried once on the same bank, based on upstream streaming observations. If neither bank returns every complete block, connection fails without enabling writes. The chosen bank stays fixed until disconnect. Only explicitly changed blocks are written, preserving unrelated DSP flags and reserved bytes. Dock controls use the vendor protocol directly; OpenWave does not apply the legacy ALSA mirror scales to this UAC2 device.
 
-Onboard DSP/EQ controls are not exposed by this addition. Existing OpenWave source effects remain host-side PipeWire processing. Firmware/API offsets and vendor meter blocks for `00c7` are not assumed from another model.
+Wave XLR MK.2 exposes Low Cut, Expander, Voice Tune and Compressor enable switches. On 2026-11-30, settings byte 1 masks `0x10`, `0x20`, `0x40` and `0x80` were each toggled on one physical `00b6` unit running firmware 1.0.15 through Windows WinUSB. Each submitted 38-byte block was read back exactly, and the original block was restored and verified after testing. This verifies USB transport and bit persistence; acoustic behavior, correspondence to the official application's controls, and the Linux native backend still require end-to-end testing.
+
+Hardware DSP parameter editing, hardware EQ and Clipguard 2.0 are not implemented. Existing OpenWave source effects, including the software Clip Guard limiter, remain host-side PipeWire processing. Firmware/API offsets and vendor meter blocks for `00c7` are not assumed from another model.
 
 **48 V is a real hardware write.** Verify the selected unit, cable and microphone manufacturer's instructions before enabling it. Some microphones and connected equipment must not receive phantom power. Reduce monitoring levels before changing power or connecting equipment. A scene deliberately cannot toggle phantom power. Do not use raw probe writes to bypass these precautions.
 
