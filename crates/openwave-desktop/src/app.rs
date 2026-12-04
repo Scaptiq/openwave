@@ -1493,6 +1493,7 @@ mod tests {
         (rig, ui)
     }
 
+    #[track_caller]
     fn until(rig: &Rig, ui: &Rc<AppUi>, condition: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -1517,6 +1518,23 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    fn wait_for_dialog_open(rig: &Rig, ui: &Rc<AppUi>, dialog: &adw::AlertDialog) {
+        // Mapping precedes libadwaita's second-frame sheet opening. Clicking
+        // Close before that opening can leave the initially closed sheet alive.
+        let frames = Rc::new(Cell::new(0));
+        let observed = frames.clone();
+        dialog.add_tick_callback(move |_, _| {
+            observed.set(observed.get() + 1);
+            if observed.get() >= 3 {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+        until(rig, ui, || frames.get() >= 3);
+        assert!(dialog.is_mapped());
     }
 
     #[test]
@@ -1868,7 +1886,7 @@ mod tests {
             .unwrap()
             .downcast::<adw::AlertDialog>()
             .unwrap();
-        until(&rig, &ui, || dialog.is_mapped());
+        wait_for_dialog_open(&rig, &ui, &dialog);
         let close = descendants::<gtk::Button>(&dialog)
             .into_iter()
             .find(|button| button.label().as_deref() == Some("Close"))
@@ -1892,7 +1910,7 @@ mod tests {
             .unwrap()
             .downcast::<adw::AlertDialog>()
             .unwrap();
-        until(&rig, &ui, || dialog.is_mapped());
+        wait_for_dialog_open(&rig, &ui, &dialog);
         let restore = descendants::<gtk::Button>(&dialog)
             .into_iter()
             .find(|button| button.label().as_deref() == Some("Restore and close OpenWave"))

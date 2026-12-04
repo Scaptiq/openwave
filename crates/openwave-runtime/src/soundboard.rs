@@ -62,7 +62,7 @@ fn copy_hash(mut input: File, mut output: impl Write) -> Result<StagedAsset> {
         ));
     }
     Ok(StagedAsset {
-        id: format!("{:x}", hash.finalize()),
+        id: crate::installation::digest_hex(hash.finalize()),
         bytes,
     })
 }
