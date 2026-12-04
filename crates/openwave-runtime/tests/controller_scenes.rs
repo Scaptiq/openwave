@@ -1656,6 +1656,46 @@ fn sound_edit_preserves_library_settings_and_rejects_stale_or_forged_media() {
 }
 
 #[test]
+fn soundboard_history_rejects_stale_requests_and_restores_persisted_state() {
+    let mut f = Fixture::new(json!({"name":"Recall"}), None);
+    let original = f.handle.snapshot().soundboard.known().unwrap().clone();
+    let policy = f.submit(AppCommand::SetSoundboardMultiple { enabled: true });
+    assert!(matches!(f.outcome(policy), CommandOutcome::Applied { .. }));
+    f.wait_snapshot(|snapshot| snapshot.soundboard_can_undo);
+    let edited = f.handle.snapshot().soundboard.known().unwrap().clone();
+    let stale = f.submit(AppCommand::RestoreSoundboardHistory {
+        expected: original.clone(),
+        redo: false,
+    });
+    assert!(matches!(f.outcome(stale), CommandOutcome::Rejected(_)));
+    assert_eq!(f.handle.snapshot().soundboard.known(), Some(&edited));
+    let undo = f.submit(AppCommand::RestoreSoundboardHistory {
+        expected: edited.clone(),
+        redo: false,
+    });
+    assert!(matches!(f.outcome(undo), CommandOutcome::Applied { .. }));
+    f.wait_snapshot(|snapshot| {
+        snapshot.soundboard_can_redo && snapshot.soundboard.known() == Some(&original)
+    });
+    let persisted = openwave_core::soundboard::library::Library::decode(
+        &std::fs::read(f.root.path().join("soundboard.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(persisted, *original);
+    let redo = f.submit(AppCommand::RestoreSoundboardHistory {
+        expected: original.clone(),
+        redo: true,
+    });
+    assert!(matches!(f.outcome(redo), CommandOutcome::Applied { .. }));
+    f.wait_snapshot(|snapshot| {
+        !snapshot.soundboard_can_redo && snapshot.soundboard.known() == Some(&edited)
+    });
+    let reload = f.submit(AppCommand::ReloadSoundboard);
+    assert!(matches!(f.outcome(reload), CommandOutcome::Applied { .. }));
+    f.wait_snapshot(|snapshot| !snapshot.soundboard_can_undo && !snapshot.soundboard_can_redo);
+}
+
+#[test]
 fn soundboard_volume_coalesces_without_overwriting_other_settings() {
     use openwave_runtime::controller::EditTiming;
     let mut f = Fixture::new(json!({"name":"Recall"}), None);

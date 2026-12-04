@@ -134,12 +134,18 @@ impl LibraryStore {
         self.restore_history(true)
     }
 
-    fn restore_history(&mut self, redo: bool) -> Result<()> {
+    /// Inspect the next restoration so the controller can validate references
+    /// before stopping playback or changing the library.
+    pub fn history_candidate(&self, redo: bool) -> Result<Library> {
         let stack = if redo { &self.redo } else { &self.undo };
         let previous = stack
             .back()
             .ok_or_else(|| OperationError::invalid("No soundboard change to restore"))?;
-        let candidate = Library::decode(previous)?;
+        Library::decode(previous)
+    }
+
+    fn restore_history(&mut self, redo: bool) -> Result<()> {
+        let candidate = self.history_candidate(redo)?;
         let current = self.library.encode()?;
         // Keep both stacks intact unless the durable transaction succeeds.
         // External edits and uncertain writes use the normal save guards.

@@ -89,6 +89,10 @@ pub enum AppCommand {
         import: CommandId,
     },
     ReloadSoundboard,
+    RestoreSoundboardHistory {
+        expected: Arc<openwave_core::soundboard::library::Library>,
+        redo: bool,
+    },
     UpdateSoundboard {
         expected: Arc<openwave_core::soundboard::library::Library>,
         library: Arc<openwave_core::soundboard::library::Library>,

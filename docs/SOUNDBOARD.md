@@ -555,5 +555,12 @@ normal edits. Failed edits and no-ops preserve redo; a successful new change
 starts a new branch. Reopening the store clears history. Tests cover durable
 restoration, branch behavior, retention bounds, external changes and restoring
 removed/imported sounds from managed media after deleting the selected original.
-Linux execution is pending. Controller actions, playback cancellation and visible
-Undo/Redo controls are still required before this is a user-facing feature.
+Controller restoration now checks the expected current library and verifies that
+the restored output is still an app channel. It cancels pending volume edits and
+imports, stops playback, then commits the restoration. Failures are reported as
+Soundboard command issues; stopping audio does not imply a failed save succeeded.
+Snapshots expose history availability and the Soundboard has Undo/Redo buttons
+with playback-stop tooltips. Controller tests cover stale requests, durable
+undo/redo and history clearing on reload; GTK tests cover availability and exact
+command dispatch without mutation during rendering. Linux execution and visual
+acceptance of these additions are pending.

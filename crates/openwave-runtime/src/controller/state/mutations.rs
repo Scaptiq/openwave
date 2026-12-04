@@ -33,6 +33,7 @@ impl Controller {
                 | AppCommand::ImportSound { .. }
                 | AppCommand::CancelSoundImport { .. }
                 | AppCommand::ReloadSoundboard
+                | AppCommand::RestoreSoundboardHistory { .. }
                 | AppCommand::UpdateSoundboard { .. }
         );
         // Admission failures (stale edits, unavailable output, queue pressure)
@@ -55,6 +56,53 @@ impl Controller {
     }
     fn execute(&mut self, id: CommandId, command: AppCommand) -> Result<()> {
         match command {
+            AppCommand::RestoreSoundboardHistory { expected, redo } => {
+                self.store.preferences.require_writable()?;
+                let store = self.soundboard.as_ref().ok_or_else(|| {
+                    OperationError::unavailable("Soundboard library is unavailable")
+                })?;
+                if store.current() != expected.as_ref() {
+                    return Err(OperationError::new(
+                        ErrorCode::Busy,
+                        "Soundboard changed; review the current library before restoring",
+                    ));
+                }
+                if !(if redo {
+                    store.can_redo()
+                } else {
+                    store.can_undo()
+                }) {
+                    return Err(OperationError::unavailable(
+                        "No soundboard change can be restored",
+                    ));
+                }
+                let candidate = store.history_candidate(redo)?;
+                if candidate.output_source.as_ref().is_some_and(|id| {
+                    !self
+                        .store
+                        .sources
+                        .value()
+                        .get(id)
+                        .is_some_and(|source| source.kind == SourceKind::App)
+                }) {
+                    return Err(OperationError::invalid(
+                        "The restored soundboard output channel no longer exists",
+                    ));
+                }
+                self.cancel_pending(|key| *key == PendingKey::SoundboardGain);
+                self.drain_sound_import();
+                self.stop_sound_playback()?;
+                let store = self.soundboard.as_mut().expect("validated store");
+                if redo {
+                    store.redo()?;
+                } else {
+                    store.undo()?;
+                }
+                self.view.soundboard = Observation::Known(Arc::new(store.current().clone()));
+                self.view.soundboard_output = None;
+                self.view.revision = self.view.revision.saturating_add(1);
+                self.dirty = true;
+            }
             AppCommand::RequestSoundWaveform { request, sound } => {
                 self.start_sound_waveform(id, request, sound)?
             }

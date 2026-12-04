@@ -387,6 +387,14 @@ impl Controller {
         self.apply(request.id, request.command);
     }
     fn publish(&mut self) {
+        self.view.soundboard_can_undo = self
+            .soundboard
+            .as_ref()
+            .is_some_and(|store| store.can_undo());
+        self.view.soundboard_can_redo = self
+            .soundboard
+            .as_ref()
+            .is_some_and(|store| store.can_redo());
         if !self.dirty {
             return;
         }

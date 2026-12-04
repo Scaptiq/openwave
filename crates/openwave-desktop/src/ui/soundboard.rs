@@ -20,6 +20,8 @@ pub(crate) struct SoundboardWindow {
     progress_rows: RefCell<HashMap<String, (adw::ActionRow, String)>>,
     active_rows: RefCell<HashSet<String>>,
     import: gtk::Button,
+    undo: gtk::Button,
+    redo: gtk::Button,
     gain: SnapshotScale<()>,
     multiple: gtk::CheckButton,
     rendered_multiple: Cell<Option<bool>>,
@@ -97,6 +99,25 @@ mod tests {
                 .find(|button| button.widget_name() == "soundboard-play-applause")
                 .unwrap()
         };
+        assert!(!view.undo.is_sensitive() && !view.redo.is_sensitive());
+        snapshot.soundboard_can_undo = true;
+        snapshot.soundboard_can_redo = true;
+        view.render(Arc::new(snapshot.clone()));
+        assert!(
+            commands.borrow().is_empty(),
+            "history rendering must not submit changes"
+        );
+        assert!(view.undo.is_sensitive() && view.redo.is_sensitive());
+        for (button, direction) in [(&view.undo, false), (&view.redo, true)] {
+            button.emit_clicked();
+            assert!(matches!(commands.borrow_mut().remove(0),
+                AppCommand::RestoreSoundboardHistory { expected, redo }
+                if redo == direction && Some(&expected) == snapshot.soundboard.known()));
+        }
+        snapshot.soundboard_can_undo = false;
+        snapshot.soundboard_can_redo = false;
+        view.render(Arc::new(snapshot.clone()));
+        assert!(!view.undo.is_sensitive() && !view.redo.is_sensitive());
         assert!(!play().is_sensitive());
         snapshot.soundboard_output = Some(NodeIdentity {
             server_cookie: 7,
@@ -481,6 +502,20 @@ impl SoundboardWindow {
         settings.set_margin_start(20);
         settings.set_margin_end(20);
         settings.set_margin_bottom(16);
+        let history = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let undo = gtk::Button::with_label("Undo");
+        undo.set_widget_name("soundboard-undo");
+        undo.set_tooltip_text(Some(
+            "Undo the last saved soundboard change; stops playback",
+        ));
+        let redo = gtk::Button::with_label("Redo");
+        redo.set_widget_name("soundboard-redo");
+        redo.set_tooltip_text(Some(
+            "Redo the last undone soundboard change; stops playback",
+        ));
+        history.append(&undo);
+        history.append(&redo);
+        settings.append(&history);
         let volume_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         volume_row.append(&gtk::Label::new(Some("Soundboard volume")));
         let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
@@ -531,6 +566,8 @@ impl SoundboardWindow {
             body,
             status,
             import,
+            undo,
+            redo,
             gain,
             multiple,
             rendered_multiple: Cell::new(None),
@@ -549,6 +586,20 @@ impl SoundboardWindow {
             }
         });
         view.render(snapshot);
+        for (button, redo) in [(&view.undo, false), (&view.redo, true)] {
+            let weak = Rc::downgrade(&view);
+            button.connect_clicked(move |_| {
+                if let Some(view) = weak.upgrade() {
+                    let snapshot = view.latest.borrow().clone();
+                    if let Some(library) = snapshot.soundboard.known() {
+                        (view.submit)(AppCommand::RestoreSoundboardHistory {
+                            expected: library.clone(),
+                            redo,
+                        });
+                    }
+                }
+            });
+        }
         view
     }
     fn choose_sound(self: &Rc<Self>) {
@@ -611,6 +662,10 @@ impl SoundboardWindow {
         self.render_progress(&snapshot);
         let active = matches!(snapshot.lifecycle, Lifecycle::Starting | Lifecycle::Running);
         let editable = active && snapshot.soundboard.known().is_some();
+        self.undo
+            .set_sensitive(editable && snapshot.soundboard_can_undo);
+        self.redo
+            .set_sensitive(editable && snapshot.soundboard_can_redo);
         self.gain.widget.set_sensitive(editable);
         self.multiple.set_sensitive(editable);
         self.gain.render(snapshot.soundboard.known().map(|library| {

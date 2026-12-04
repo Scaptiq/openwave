@@ -818,6 +818,8 @@ pub struct AppSnapshot {
     pub soundboard_voices: usize,
     pub soundboard_progress: Arc<Vec<crate::soundboard::VoiceProgress>>,
     pub soundboard_waveform: Option<Arc<SoundWaveformPreview>>,
+    pub soundboard_can_undo: bool,
+    pub soundboard_can_redo: bool,
     pub pending_soundboard_gain: Option<f32>,
     pub soundboard_output: Option<NodeIdentity>,
     pub revision: u64,
@@ -854,6 +856,8 @@ impl Default for AppSnapshot {
             soundboard_progress: Arc::default(),
             soundboard_waveform: None,
             pending_soundboard_gain: None,
+            soundboard_can_undo: false,
+            soundboard_can_redo: false,
             soundboard_output: None,
             soundboard: Observation::Unknown(OperationError::unavailable(
                 "Soundboard library has not been loaded",
