@@ -1,0 +1,140 @@
+use openwave_core::{
+    model::{ErrorCode, OperationError, Result},
+    soundboard::{Clip, PcmSource, Playback, PlaybackMode},
+};
+use openwave_runtime::soundboard::{
+    PlaybackCommand as Command, PlaybackReply as Reply, PlaybackWorker,
+};
+use std::{
+    sync::{Arc, Mutex, mpsc},
+    time::Duration,
+};
+
+fn playback() -> Playback {
+    Playback {
+        mode: PlaybackMode::Overlap,
+        start: 0,
+        end: 2000,
+        fade_in: 0,
+        fade_out: 0,
+        gain: 1.0,
+    }
+}
+fn receive(reply: mpsc::Receiver<Result<Reply>>) -> Result<Reply> {
+    reply.recv_timeout(Duration::from_secs(3)).unwrap()
+}
+fn audio(reply: Reply) -> (Box<[[f32; 2]; 480]>, usize) {
+    match reply {
+        Reply::Audio {
+            frames,
+            active_voices,
+        } => (frames, active_voices),
+        _ => panic!("expected audio response"),
+    }
+}
+
+#[test]
+fn ordered_controls_render_exactly_once_even_when_a_reply_is_dropped() {
+    let mut worker = PlaybackWorker::spawn().unwrap();
+    let clip = Arc::new(Clip::new("clip".into(), vec![[0.25, -0.5]; 2000]).unwrap());
+    drop(
+        worker
+            .submit(Command::Trigger {
+                clip: clip.clone(),
+                playback: playback(),
+            })
+            .unwrap(),
+    );
+    let triggered = worker
+        .submit(Command::Trigger {
+            clip,
+            playback: playback(),
+        })
+        .unwrap();
+    let rendered = worker.submit(Command::Render).unwrap();
+    assert!(matches!(
+        receive(triggered).unwrap(),
+        Reply::Applied { active_voices: 2 }
+    ));
+    let (frames, voices) = audio(receive(rendered).unwrap());
+    assert_eq!(voices, 2);
+    assert!(frames.iter().all(|frame| *frame == [0.5, -1.0]));
+    assert!(receive(worker.submit(Command::SetGain(f32::NAN)).unwrap()).is_err());
+    let (frames, _) = audio(receive(worker.submit(Command::Render).unwrap()).unwrap());
+    assert_eq!(frames[0], [0.5, -1.0]);
+    receive(worker.submit(Command::StopAll).unwrap()).unwrap();
+    let (frames, voices) = audio(receive(worker.submit(Command::Render).unwrap()).unwrap());
+    assert_eq!(voices, 0);
+    assert!(frames.iter().all(|frame| *frame == [0.0; 2]));
+    worker.shutdown().unwrap();
+    assert!(worker.submit(Command::Render).is_err());
+}
+
+#[derive(Debug)]
+struct SlowPcm {
+    started: mpsc::SyncSender<std::thread::ThreadId>,
+    release: Mutex<mpsc::Receiver<()>>,
+}
+impl PcmSource for SlowPcm {
+    fn frame_count(&self) -> usize {
+        2000
+    }
+    fn read_frames(&self, _: usize, _: &mut [[f32; 2]]) -> Result<usize> {
+        self.started.send(std::thread::current().id()).unwrap();
+        self.release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap();
+        Err(OperationError::unavailable("fixture disk failure"))
+    }
+}
+
+#[test]
+fn disk_read_is_off_caller_thread_and_backpressure_does_not_block_control_admission() {
+    let mut worker = PlaybackWorker::spawn().unwrap();
+    let (started, reading) = mpsc::sync_channel(1);
+    let (release, resumed) = mpsc::sync_channel(1);
+    let clip = Arc::new(
+        Clip::from_source(
+            "slow".into(),
+            Arc::new(SlowPcm {
+                started,
+                release: Mutex::new(resumed),
+            }),
+        )
+        .unwrap(),
+    );
+    receive(
+        worker
+            .submit(Command::Trigger {
+                clip,
+                playback: playback(),
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    let block = worker.submit(Command::Render).unwrap();
+    let reader = reading.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert_ne!(reader, std::thread::current().id());
+    let queued: Vec<_> = (0..32)
+        .map(|_| worker.submit(Command::StopAll).unwrap())
+        .collect();
+    let error = match worker.submit(Command::Render) {
+        Err(error) => error,
+        Ok(_) => panic!("unbounded queue"),
+    };
+    assert_eq!(error.code, ErrorCode::Busy);
+    release.send(()).unwrap();
+    assert!(receive(block).is_err());
+    for reply in queued {
+        assert!(matches!(
+            receive(reply).unwrap(),
+            Reply::Applied { active_voices: 0 }
+        ));
+    }
+    let (frames, voices) = audio(receive(worker.submit(Command::Render).unwrap()).unwrap());
+    assert_eq!(voices, 0);
+    assert!(frames.iter().all(|frame| *frame == [0.0; 2]));
+    worker.shutdown().unwrap();
+}

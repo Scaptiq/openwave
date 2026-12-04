@@ -34,8 +34,23 @@ loop boundary and verifies that the active clip retains the temporary cache.
 Core tests compare positional reads with memory playback and inject source
 failures after a partially rendered block.
 
+The playback worker owns the player and its cache reads on a named thread.
+It accepts at most 32 queued commands without blocking the submitting thread,
+returns one acknowledgement per accepted operation, and renders fixed 480-frame
+blocks on request. Dropping an acknowledgement does not repeat or cancel the
+operation. The eventual transport must request only the next block it needs.
+Shutdown rejects new work and cancels queued operations, but waits for an
+in-flight filesystem read; this is not a hard IO timeout.
+
+The decoder-only revision `5a12c33` passed the Nix source build and both real
+FFmpeg integration tests in run `47426030339`. Cache-player integration and
+the worker need their own subsequent Linux acceptance. The worker's exact
+source and two integration tests also pass in an isolated Windows Rust harness:
+ordered controls/dropped acknowledgements, off-thread disk reads, bounded queue
+admission and recovery after a source failure. This does not test PipeWire.
+
 Still required: decoder/cache lifecycle integration with persistent library
-transactions; the playback worker, routing and controls; images and shortcuts;
+transactions; the audio transport, routing and controls; images and shortcuts;
 Stream Deck integration; library/media backup; Flatpak decoder packaging; and
 end-to-end playback acceptance. Native/Nix dependency declarations include
 FFmpeg, but this does not establish codec coverage on every distribution.

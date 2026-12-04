@@ -1,6 +1,7 @@
 //! Managed media staging. A staged blob is not a playable library entry until
 //! a decoder has verified its content and measured its decoded frame count.
 mod decode;
+mod worker;
 pub use decode::{DecodeBudget, DecodedMedia, decode_media};
 use openwave_core::model::{OperationError, Result};
 use rustix::fs::{Mode, OFlags, open};
@@ -11,6 +12,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::Path,
 };
+pub use worker::{PlaybackCommand, PlaybackReply, PlaybackWorker};
 
 /// Wave Link's documented per-import limit is 50 MB (decimal bytes).
 pub const MAX_IMPORT_BYTES: u64 = 50_000_000;
