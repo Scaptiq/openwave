@@ -232,6 +232,29 @@ mod device {
     }
 
     #[test]
+    fn mk2_device_gain_lock_requires_connection_firmware_and_writes_only_settings() {
+        for firmware in ["Unavailable", "1.0.14", "2.0.0", "1.0.15"] {
+            let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+            backend.vendor.usb_info.as_mut().unwrap().firmware = firmware.into();
+            let before = fixture_lock(&memory).blocks.clone();
+            let locked = before[&4][2] & 4 == 0;
+            let result = backend.apply(&[DeviceSetting::HardwareGainLock(locked)]);
+            let m = fixture_lock(&memory);
+            if firmware == "1.0.15" {
+                assert_eq!(result.unwrap().hardware_gain_lock, Some(locked));
+                assert_eq!(m.writes, [4]);
+                let mut expected = before;
+                expected.get_mut(&4).unwrap()[2] ^= 4;
+                assert_eq!(m.blocks, expected);
+            } else {
+                assert!(result.is_err());
+                assert!(m.writes.is_empty());
+                assert_eq!(m.blocks, before);
+            }
+        }
+    }
+
+    #[test]
     fn mk2_clipguard_uses_connection_firmware_and_never_writes_unknown_layouts() {
         for firmware in ["Unavailable", "1.0.14", "2.0.0", "1.0.15"] {
             let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);

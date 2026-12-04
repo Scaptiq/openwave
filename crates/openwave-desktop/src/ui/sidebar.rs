@@ -38,6 +38,7 @@ pub struct Sidebar {
     voice_tune: adw::SwitchRow,
     voice_tune_strength: DeviceSlider,
     hardware_clipguard: adw::SwitchRow,
+    hardware_gain_lock: adw::SwitchRow,
     hardware_dynamics: Vec<(DspParameter, DeviceSlider)>,
     hardware_eq: HardwareEq,
     compressor: adw::SwitchRow,
@@ -140,7 +141,7 @@ impl Sidebar {
         );
         let gain_lock = gtk::ToggleButton::builder()
             .valign(gtk::Align::Center)
-            .tooltip_text("Lock gain")
+            .tooltip_text("Lock gain in OpenWave")
             .build();
         gain_lock.set_child(Some(&icons.image("changes-allow-symbolic", 16)));
         gain_lock.add_css_class("flat");
@@ -171,6 +172,11 @@ impl Sidebar {
             .subtitle("On-device protection; requires MK.2 firmware 1.0.15 or newer")
             .build();
         microphone.add(&hardware_clipguard);
+        let hardware_gain_lock = adw::SwitchRow::builder()
+            .title("Device gain lock")
+            .subtitle("Block gain changes from USB volume controls on the MK.2")
+            .build();
+        microphone.add(&hardware_gain_lock);
         let hardware_dynamics: Vec<_> = DspParameter::ALL
             .into_iter()
             .map(|parameter| {
@@ -311,6 +317,7 @@ impl Sidebar {
             (&expander, DeviceSetting::Expander),
             (&voice_tune, DeviceSetting::VoiceTune),
             (&hardware_clipguard, DeviceSetting::HardwareClipGuard),
+            (&hardware_gain_lock, DeviceSetting::HardwareGainLock),
             (&compressor, DeviceSetting::Compressor),
             (&low_z, DeviceSetting::LowImpedance),
         ] {
@@ -485,6 +492,7 @@ impl Sidebar {
             voice_tune,
             voice_tune_strength,
             hardware_clipguard,
+            hardware_gain_lock,
             hardware_dynamics,
             hardware_eq,
             compressor,
@@ -580,6 +588,7 @@ impl Sidebar {
         self.expander.set_visible(has_wave_fx);
         self.voice_tune.set_visible(has_wave_fx);
         self.hardware_clipguard.set_visible(has_wave_fx);
+        self.hardware_gain_lock.set_visible(has_wave_fx);
         for (_, slider) in &self.hardware_dynamics {
             slider.set_visible(has_wave_fx);
         }
@@ -640,6 +649,7 @@ impl Sidebar {
         let mut voice_tune = state.and_then(|state| state.voice_tune);
         let mut voice_tune_strength = state.and_then(|state| state.voice_tune_strength);
         let mut hardware_clipguard = state.and_then(|state| state.hardware_clipguard);
+        let mut hardware_gain_lock = state.and_then(|state| state.hardware_gain_lock);
         let mut hardware_dynamics = state.and_then(|state| state.hardware_dynamics.clone());
         let mut hardware_eq = state.and_then(|state| state.hardware_eq);
         let mut compressor = state.and_then(|state| state.compressor);
@@ -661,6 +671,7 @@ impl Sidebar {
                     }
                     DeviceSetting::VoiceTuneStrength(value) => voice_tune_strength = Some(value),
                     DeviceSetting::HardwareClipGuard(value) => hardware_clipguard = Some(value),
+                    DeviceSetting::HardwareGainLock(value) => hardware_gain_lock = Some(value),
                     DeviceSetting::Compressor(value) => compressor = Some(value),
                     DeviceSetting::MonitorMix(value) => monitor = Some(value),
                     DeviceSetting::Mute(_) => {}
@@ -721,6 +732,10 @@ impl Sidebar {
             .set_sensitive(hardware_clipguard.is_some());
         self.hardware_clipguard
             .set_active(hardware_clipguard.unwrap_or(false));
+        self.hardware_gain_lock
+            .set_sensitive(hardware_gain_lock.is_some());
+        self.hardware_gain_lock
+            .set_active(hardware_gain_lock.unwrap_or(false));
         self.voice_tune_strength.render(
             unit.and_then(|unit| voice_tune_strength.map(|value| (unit.id, f64::from(value)))),
             voice_tune == Some(true),
@@ -797,6 +812,52 @@ fn info_row(expander: &adw::ExpanderRow, title: &str) -> gtk::Label {
 mod tests {
     use super::*;
     use crate::ui::test_support::{Rig, descendants, icons, unit};
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn mk2_device_gain_lock_renders_without_writes_and_targets_the_selected_unit() {
+        use openwave_core::{model::Observation, profiles::ProfileId, protocol::ConfigBuffer};
+        adw::init().unwrap();
+        let mut mk2 = unit("MK2", 1, 0.0);
+        mk2.id.profile = ProfileId::WaveXlrMk2;
+        let config =
+            ConfigBuffer::decode_vendor(ProfileId::WaveXlrMk2, &[0; 38], &[0; 2], &[0; 6]).unwrap();
+        mk2.state = Observation::Known(config.clone().with_firmware("1.0.15").state());
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let received = commands.clone();
+        let sidebar = Sidebar::new(
+            icons(),
+            Rc::new(move |command| received.borrow_mut().push(command)),
+        );
+        sidebar.render(Arc::new(AppSnapshot {
+            lifecycle: Lifecycle::Running,
+            selected_unit: Some(mk2.id),
+            units: vec![mk2.clone()].into(),
+            ..Default::default()
+        }));
+        assert!(commands.borrow().is_empty());
+        assert!(sidebar.hardware_gain_lock.is_sensitive());
+        sidebar.hardware_gain_lock.set_active(true);
+        assert!(
+            matches!(&commands.borrow()[0], AppCommand::SetDeviceSetting {
+            unit, setting: DeviceSetting::HardwareGainLock(true), ..
+        } if *unit == mk2.id)
+        );
+        assert_eq!(commands.borrow().len(), 1);
+        mk2.state = Observation::Known(config.with_firmware("1.0.14").state());
+        sidebar.render(Arc::new(AppSnapshot {
+            lifecycle: Lifecycle::Running,
+            selected_unit: Some(mk2.id),
+            units: vec![mk2].into(),
+            ..Default::default()
+        }));
+        assert!(!sidebar.hardware_gain_lock.is_sensitive());
+        assert_eq!(
+            commands.borrow().len(),
+            1,
+            "refresh must not clear an unknown device bit"
+        );
+    }
 
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]

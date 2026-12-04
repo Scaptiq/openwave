@@ -274,6 +274,9 @@ impl Fixture {
                     DeviceSetting::HardwareClipGuard(value) => {
                         state.hardware_clipguard = Some(*value)
                     }
+                    DeviceSetting::HardwareGainLock(value) => {
+                        state.hardware_gain_lock = Some(*value)
+                    }
                     DeviceSetting::VoiceTuneStrength(value) => {
                         state.voice_tune_strength = Some(*value)
                     }

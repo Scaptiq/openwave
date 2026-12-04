@@ -58,6 +58,15 @@ No phantom or low-impedance offset is defined for Wave:3. All unlisted bytes rem
 
 ### Wave XLR MK.2 / XLR Dock MK.2: `0fd9:00b6` / `0fd9:00c7`
 
+The Wave XLR MK.2 device gain lock uses settings byte 2 bit `0x04`, exposed only
+with the verified 1.0.15-or-newer 1.x layout. Its setter changes only this bit;
+older firmware used it for Clipguard and is refused. This follows the pinned
+OpenXLR wire observations linked below, which describe blocking USB volume gain
+changes. The separate OpenWave gain-lock preference still guards application
+edits. The device bit is polled and explicitly controlled, not automatically
+asserted at connection or saved/recalled by scenes. Local physical behavior
+and interaction with direct vendor gain writes remain unverified.
+
 The Wave XLR MK.2 uses vendor request `0x01`, `wIndex=0x0203`, and the same documented settings, headphone and monitor blocks as the Dock. The Dock detects between its `0x0103` and `0x0203` banks; the Wave XLR MK.2 uses the fixed bank. OpenWave independently implements these wire facts; no upstream implementation code is included.
 
 Reads use `bmRequestType=0xC1`, writes use `0x41`, and both use `bRequest=0x01`. The `wValue` selects a block; `wIndex` is the bank. Only vendor interface 3 is claimed, without driver detach, alternate-setting changes or device reset.

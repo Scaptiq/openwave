@@ -332,6 +332,50 @@ fn mk2_clipguard_requires_known_firmware_and_preserves_gain_lock() {
 }
 
 #[test]
+fn mk2_device_gain_lock_is_firmware_scoped_and_preserves_every_other_bit() {
+    let settings = [0xa5; 38];
+    for version in ["", "Unavailable", "1.0.14", "2.0.0", "1.0.15.extra"] {
+        let mut config =
+            ConfigBuffer::decode_vendor(ProfileId::WaveXlrMk2, &settings, &[48, 3], &[100; 6])
+                .unwrap()
+                .with_firmware(version);
+        let before = config.clone();
+        assert_eq!(config.state().hardware_gain_lock, None);
+        assert!(config.apply(DeviceSetting::HardwareGainLock(true)).is_err());
+        assert_eq!(config, before);
+    }
+    for flags in 0..=u8::MAX {
+        for enabled in [false, true] {
+            let mut original = settings;
+            original[2] = flags;
+            let mut config =
+                ConfigBuffer::decode_vendor(ProfileId::WaveXlrMk2, &original, &[48, 3], &[100; 6])
+                    .unwrap()
+                    .with_firmware("1.0.15");
+            config
+                .apply(DeviceSetting::HardwareGainLock(enabled))
+                .unwrap();
+            let mut expected = original;
+            expected[2] = (flags & !4) | if enabled { 4 } else { 0 };
+            assert_eq!(config.as_bytes(), expected);
+            assert_eq!(config.state().hardware_gain_lock, Some(enabled));
+            assert_eq!(config.state().hardware_clipguard, Some(flags & 0x10 == 0));
+            assert_eq!(
+                config
+                    .blocks()
+                    .map(|(selector, bytes)| (selector, bytes.to_vec()))
+                    .collect::<Vec<_>>(),
+                vec![(4, expected.to_vec()), (5, vec![48, 3]), (1, vec![100; 6])]
+            );
+        }
+    }
+    let mut dock = ConfigBuffer::decode_dock(&settings, &[48, 3], &[100; 6])
+        .unwrap()
+        .with_firmware("1.0.15");
+    assert!(dock.apply(DeviceSetting::HardwareGainLock(true)).is_err());
+}
+
+#[test]
 fn mk2_voice_tune_strength_preserves_all_other_settings_and_clamps_writes() {
     let original = [0xa5; 38];
     let mut config =
@@ -407,6 +451,7 @@ fn dock_patches_preserve_reserved_bits_and_every_unrelated_block() {
                 | DeviceSetting::Expander(_)
                 | DeviceSetting::VoiceTune(_)
                 | DeviceSetting::HardwareClipGuard(_)
+                | DeviceSetting::HardwareGainLock(_)
                 | DeviceSetting::HardwareDsp(_, _)
                 | DeviceSetting::HardwareEqEnabled(_)
                 | DeviceSetting::HardwareEqBand(_, _)

@@ -26,7 +26,7 @@ still required before a completion claim.
 | Independent mixes and routing matrix | Dynamic mixes, source trims, send gain/mute and capture publication exist. | Five concurrent mixes with distinct PCM signals/levels, persisted routing, device removal/reconnect and capture consumers verified. |
 | Multiple playback devices for one mix | Output lists, scenes, independent routes and checkbox selection implemented. Explicit assignments transfer outputs between mixes; routing claims each physical identity once and retires old assignments first. | Pass current Linux/GTK tests and new PCM checks on both outputs, unplug and replug; validate with physical outputs. |
 | Effects on every input | Built-in PipeWire DSP now accepts capture and app sources. Apps are processed from their owned stereo intake bus before mix sends; scenes include both source kinds. | Run current routing/controller/GTK checks and installed PCM test proving a 6 dB app EQ cut and bypass restoration; validate grouped app streams, stereo separation and failure recovery. |
-| Third-party effects | Offline native VST3 worker implemented with class-bound state and parameter overrides; a real gain-plugin test passes locally on Windows. **Missing:** live mixer integration, scanner, UI and scene lifecycle. Built-in LADSPA effects do not satisfy this requirement. | Linux-compatible plugin scan/isolation, ordered chains, editor/parameters, bypass, state persistence and audio validation; explicitly document cross-platform plugin format limits. |
+| Third-party effects | Native VST3 scanner, ordered live worker, mixer/scene integration and draft chain/parameter dialogs implemented. Isolated single/dual-plugin PCM passed Linux; current installed integration and GTK acceptance remain pending. | Full installed signal path and recovery, native editor support, live state capture and seamless edits; verify actual third-party plugins and document format limits. |
 | MK.2 base controls | VID/PID and vendor interface supported. Settings-block transport and four DSP switch bits were read back/restored on firmware 1.0.15 under Windows. | Linux reads/writes, gain/mute/phantom/headphones/crossfade, physical controls and reconnect verified on the actual device. Verify headphone-mode semantics against Wave Link. |
 | MK.2 onboard DSP and Clipguard | Low cut, expander, Voice Tune strength, compressor parameters, four-band EQ and Clipguard controls implemented with firmware/layout guards. | Current Linux/GTK tests pass; controlled hardware readback and acoustic comparisons for each effect, bypass, band type and parameter range. |
 | Auto Gain | Host PCM calibration can propose gain and source DSP with explicit acceptance. | Verify MK.2 raw measurement tap, gain mapping and the resulting hardware DSP proposal against the intended Auto Gain workflow. Current software proposal is not full Wave FX initialization. |
@@ -155,6 +155,13 @@ the same chain result. Missing or crashed active plugins must produce a visible
 error and silence, consistent with the existing effect failure policy.
 
 ## Local read-only hardware check
+
+The MK.2 device gain-lock bit now has firmware-guarded decoding, patching and a
+separate sidebar switch. Local protocol tests cover all flag combinations and
+preservation of the rest of the block. Linux transport/GTK tests are registered;
+the actual device lock behavior and scene integration remain unverified/open.
+Another read-only attempt on 2026-12-04 returned Win32 error 5 before any USB
+transfer, so it supplied no new hardware-state evidence.
 
 `diagnostics/read-mk2-windows.ps1 -DevicePath '<vendor-interface-path>'` reads only
 documented blocks 0, 1, 4 and 5 at bank 0x0203. It requires the exact `00b6`,

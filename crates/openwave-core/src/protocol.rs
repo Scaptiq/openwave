@@ -62,6 +62,7 @@ pub struct DeviceState {
     pub voice_tune: Option<bool>,
     pub voice_tune_strength: Option<u16>,
     pub hardware_clipguard: Option<bool>,
+    pub hardware_gain_lock: Option<bool>,
     pub hardware_dynamics: Option<crate::hardware_dsp::Dynamics>,
     pub hardware_eq: Option<crate::hardware_eq::Equalizer>,
     pub compressor: Option<bool>,
@@ -182,6 +183,7 @@ impl ConfigBuffer {
                 voice_tune: profile.has_wave_fx().then(|| self.bytes[1] & 0x40 != 0),
                 voice_tune_strength: profile.has_wave_fx().then(|| u16::from(self.bytes[10])),
                 hardware_clipguard: self.mk2_limiter_layout.then(|| self.bytes[2] & 0x10 == 0),
+                hardware_gain_lock: self.mk2_limiter_layout.then(|| self.bytes[2] & 0x04 != 0),
                 hardware_eq: self
                     .mk2_limiter_layout
                     .then(|| crate::hardware_eq::decode(&self.bytes))
@@ -212,6 +214,7 @@ impl ConfigBuffer {
             voice_tune: None,
             voice_tune_strength: None,
             hardware_clipguard: None,
+            hardware_gain_lock: None,
             hardware_dynamics: None,
             hardware_eq: None,
             compressor: None,
@@ -289,6 +292,15 @@ impl ConfigBuffer {
                     }
                     self.bytes[2] = (self.bytes[2] & !0x18) | if value { 0 } else { 0x10 };
                 }
+                DeviceSetting::HardwareGainLock(value) => {
+                    if !self.mk2_limiter_layout {
+                        return Err(OperationError::new(
+                            ErrorCode::Unsupported,
+                            "Device gain lock requires verified MK.2 firmware 1.0.15 or newer in the 1.x family",
+                        ));
+                    }
+                    self.bytes[2] = (self.bytes[2] & !0x04) | if value { 0x04 } else { 0 };
+                }
                 DeviceSetting::Compressor(value) => {
                     self.bytes[1] = (self.bytes[1] & !0x80) | (u8::from(value) << 7);
                 }
@@ -318,6 +330,7 @@ impl ConfigBuffer {
             | DeviceSetting::VoiceTune(_)
             | DeviceSetting::VoiceTuneStrength(_)
             | DeviceSetting::HardwareClipGuard(_)
+            | DeviceSetting::HardwareGainLock(_)
             | DeviceSetting::HardwareDsp(_, _)
             | DeviceSetting::HardwareEqEnabled(_)
             | DeviceSetting::HardwareEqBand(_, _)
@@ -378,6 +391,9 @@ pub fn validate_setting(profile: ProfileId, setting: DeviceSetting) -> Result<De
         }
         DeviceSetting::HardwareClipGuard(_) if !p.has_wave_fx() => {
             return Err(unsupported("hardware Clipguard"));
+        }
+        DeviceSetting::HardwareGainLock(_) if profile != ProfileId::WaveXlrMk2 => {
+            return Err(unsupported("device gain lock"));
         }
         DeviceSetting::VoiceTuneStrength(_) if !p.has_wave_fx() => {
             return Err(unsupported("voice tune strength"));
