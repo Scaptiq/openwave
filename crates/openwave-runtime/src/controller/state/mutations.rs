@@ -36,6 +36,7 @@ impl Controller {
                 self.cancel_sound_import(import)?;
             }
             AppCommand::ReloadSoundboard => {
+                self.view.soundboard_output = None;
                 let root = self.store.matrix.path().parent().ok_or_else(|| {
                     OperationError::invalid("Configuration directory is unavailable")
                 })?;
@@ -82,6 +83,9 @@ impl Controller {
                     ));
                 }
                 store.save_metadata((*library).clone())?;
+                if library.output_source != expected.output_source {
+                    self.view.soundboard_output = None;
+                }
                 self.view.soundboard = Observation::Known(Arc::new(store.current().clone()));
                 self.view.revision = self.view.revision.saturating_add(1);
                 self.dirty = true;
@@ -1033,6 +1037,7 @@ impl Controller {
         }
         self.frozen = true;
         self.view.lifecycle = Lifecycle::Frozen;
+        self.view.soundboard_output = None;
         self.held_captures.clear();
         self.handovers.clear();
         self.cancel_pending(|_| true);

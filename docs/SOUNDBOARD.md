@@ -50,6 +50,14 @@ Decode storage is bounded by available disk space minus 64 MiB, and decoding
 has a five-minute deadline. Cancellation cannot impose a hard deadline on a
 blocked filesystem read. Controller import and teardown tests await Linux CI.
 
+Mixer observations now report `source_inputs` for owned application-channel
+sinks before DSP and per-mix sends. Ownership, current server cookie and Pulse
+module ID must agree. Unknown graph observations clear that map. The controller
+exposes `soundboard_output` only for the selected application channel in a
+current routing revision; changing topology/selection, an unknown graph or
+shutdown clears the destination. This supplies target identity for the upcoming
+playback lifecycle, but does not yet start playback from a UI command.
+
 The runtime decoder verifies the staged hash and uses a supervised FFmpeg
 process to produce a temporary 48 kHz stereo float PCM cache. It admits only
 MP3, WAV, OGG, MOV/M4A, AAC, FLAC and ASF/WMA demuxers and local-file input.
@@ -117,6 +125,10 @@ new split-import concurrency test still awaits Linux CI. The worker's exact
 source and two integration tests also pass in an isolated Windows Rust harness:
 ordered controls/dropped acknowledgements, off-thread disk reads, bounded queue
 admission and recovery after a source failure. This does not test PipeWire.
+
+Revision `5d608a8` passed Nix source run `47429903043`, including controller
+import publication and cache lifetime during cancellation/join. The newer
+source-input ownership and controller target-revision regressions await CI.
 
 Still required: playback-worker/output lifecycle,
 channel routing and controls; abandoned-cache and unreferenced-asset cleanup;

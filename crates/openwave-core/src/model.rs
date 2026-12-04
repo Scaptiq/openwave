@@ -807,6 +807,7 @@ pub enum SetupPhase {
 pub struct AppSnapshot {
     pub soundboard: Observation<Arc<crate::soundboard::library::Library>>,
     pub soundboard_import: Option<CommandId>,
+    pub soundboard_output: Option<NodeIdentity>,
     pub revision: u64,
     pub desired: Arc<DesiredState>,
     pub units: Arc<Vec<UnitSnapshot>>,
@@ -836,6 +837,7 @@ impl Default for AppSnapshot {
         Self {
             revision: 0,
             soundboard_import: None,
+            soundboard_output: None,
             soundboard: Observation::Unknown(OperationError::unavailable(
                 "Soundboard library has not been loaded",
             )),

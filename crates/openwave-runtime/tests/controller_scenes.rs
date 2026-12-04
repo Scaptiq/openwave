@@ -1493,6 +1493,51 @@ fn soundboard_edits_publish_persisted_state_and_reject_stale_views() {
 }
 
 #[test]
+fn soundboard_destination_requires_current_graph_revision_and_disappears_on_unknown_graph() {
+    let mut f = Fixture::new(json!({"name":"Recall"}), None);
+    let mut source = Source::new("Soundboard".into(), SourceKind::App);
+    source.id = SourceId::new("soundboard").unwrap();
+    let add = f.submit(AppCommand::AddSource { source });
+    assert!(matches!(f.outcome(add), CommandOutcome::Applied { .. }));
+    let routing_revision = f.handle.snapshot().revision;
+    let expected = f.handle.snapshot().soundboard.known().unwrap().clone();
+    let mut library = (*expected).clone();
+    library.output_source = Some(SourceId::new("soundboard").unwrap());
+    let edit = f.submit(AppCommand::UpdateSoundboard {
+        expected,
+        library: Arc::new(library),
+    });
+    assert!(matches!(f.outcome(edit), CommandOutcome::Applied { .. }));
+    let target = NodeIdentity {
+        server_cookie: 7,
+        object_serial: "901".into(),
+    };
+    let observation = |revision, marker: &str| MixerObservation {
+        observation: Observation::Known(()),
+        revision,
+        default_sink: Some(marker.into()),
+        source_inputs: IndexMap::from([(SourceId::new("soundboard").unwrap(), target.clone())]),
+        ..Default::default()
+    };
+    f.incoming
+        .send(BackendEvent::Graph(observation(
+            routing_revision - 1,
+            "stale",
+        )))
+        .unwrap();
+    f.wait_snapshot(|snapshot| snapshot.default_output.as_deref() == Some("stale"));
+    assert!(f.handle.snapshot().soundboard_output.is_none());
+    f.incoming
+        .send(BackendEvent::Graph(observation(routing_revision, "fresh")))
+        .unwrap();
+    f.wait_snapshot(|snapshot| snapshot.soundboard_output.as_ref() == Some(&target));
+    f.incoming
+        .send(BackendEvent::Graph(MixerObservation::default()))
+        .unwrap();
+    f.wait_snapshot(|snapshot| snapshot.soundboard_output.is_none());
+}
+
+#[test]
 fn controller_import_publishes_only_after_decode_and_keeps_saved_settings() {
     let mut f = Fixture::new(json!({"name":"Recall"}), None);
     let source = f.root.path().join("selected.wav");

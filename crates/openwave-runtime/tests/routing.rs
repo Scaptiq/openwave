@@ -1511,7 +1511,8 @@ fn foreign_same_name_is_not_adopted_and_reused_module_is_never_unloaded() {
         .stream("Music", "Music", "headphones");
     f.app("music", "Music");
     f.apply();
-    f.observation(|o| o.errors.iter().any(|e| e.target == "source:music"));
+    let observed = f.observation(|o| o.errors.iter().any(|e| e.target == "source:music"));
+    assert!(!observed.source_inputs.contains_key(&sid("music")));
     {
         let w = f.world.lock().expect("routing fixture lock poisoned");
         assert_eq!(w.destination(stream), Some("headphones"));
@@ -1521,6 +1522,28 @@ fn foreign_same_name_is_not_adopted_and_reused_module_is_never_unloaded() {
     f.apply();
     f.mixer.stop().unwrap();
     assert!(!f.world.lock().unwrap().unloads.contains(&8));
+}
+
+#[test]
+fn injection_inputs_require_current_owned_app_sinks_and_unknown_graph_revokes_them() {
+    let mut f = Fixture::new();
+    f.app("soundboard", "Soundboard");
+    f.device("mic", "not-connected", 1);
+    f.apply();
+    let observed = f.observation(|o| o.source_inputs.contains_key(&sid("soundboard")));
+    assert_eq!(
+        observed.source_inputs[&sid("soundboard")],
+        f.world.lock().unwrap().identity("openwave_src_soundboard")
+    );
+    assert!(!observed.source_inputs.contains_key(&sid("mic")));
+    f.world.lock().unwrap().fail_snapshot = true;
+    let unknown = f.observation(|o| matches!(o.observation, Observation::Unknown(_)));
+    assert!(unknown.source_inputs.is_empty());
+    f.world.lock().unwrap().fail_snapshot = false;
+    f.desired.sources.remove(&sid("soundboard"));
+    f.apply();
+    let removed = f.observation(|o| o.observation.known().is_some() && o.revision == f.revision);
+    assert!(!removed.source_inputs.contains_key(&sid("soundboard")));
 }
 
 #[test]

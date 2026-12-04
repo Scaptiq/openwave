@@ -412,6 +412,7 @@ impl Controller {
         }
     }
     fn refresh_desired(&mut self) {
+        self.view.soundboard_output = None;
         self.view.revision = self.view.revision.saturating_add(1);
         self.view.desired = Arc::new(self.store.desired());
         self.view.preferences = Arc::new(self.store.preferences.value().clone());
@@ -1012,6 +1013,23 @@ impl Controller {
                 self.graph_observation = graph.observation;
                 self.graph_revision = self.graph_observation.known().map(|_| graph.revision);
                 let known = self.graph_observation.known().is_some();
+                self.view.soundboard_output =
+                    if !self.frozen && known && graph.revision == self.routing_revision {
+                        self.soundboard
+                            .as_ref()
+                            .and_then(|library| library.current().output_source.as_ref())
+                            .filter(|id| {
+                                self.store
+                                    .sources
+                                    .value()
+                                    .get(*id)
+                                    .is_some_and(|source| source.kind == SourceKind::App)
+                            })
+                            .and_then(|id| graph.source_inputs.get(id))
+                            .cloned()
+                    } else {
+                        None
+                    };
                 if known {
                     for capture in &mut graph.captures {
                         if let Some((binding, muted)) = self.capture_intents.get(&capture.node_name)

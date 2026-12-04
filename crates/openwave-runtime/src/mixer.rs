@@ -89,6 +89,9 @@ pub struct MixerObservation {
     pub meter_targets: Vec<MeterTarget>,
     pub errors: Vec<OperationIssue>,
     pub mix_identities: IndexMap<MixId, NodeIdentity>,
+    /// Proven owned application-channel inputs for injected audio, before DSP
+    /// and per-mix sends. Never authorize a write from an unknown observation.
+    pub source_inputs: IndexMap<SourceId, NodeIdentity>,
     /// Exact device captures whose muted rows have no unsilenced owned routes.
     /// Valid only for this known observation and its desired-state revision.
     pub silent_sources: HashMap<SourceId, NodeIdentity>,
@@ -105,6 +108,7 @@ impl Default for MixerObservation {
             meter_targets: Vec::new(),
             errors: Vec::new(),
             mix_identities: IndexMap::new(),
+            source_inputs: IndexMap::new(),
             silent_sources: HashMap::new(),
             revision: 0,
         }
@@ -1264,6 +1268,7 @@ impl Reconciler {
             Err(error) => {
                 let mut observation = self.last.clone();
                 observation.observation = Observation::Unknown(error.clone());
+                observation.source_inputs.clear();
                 observation.silent_sources.clear();
                 for capture in &mut observation.captures {
                     capture.muted = Observation::Unknown(error.clone());
@@ -1289,6 +1294,7 @@ impl Reconciler {
         if let Some(error) = self.discovery_error.take() {
             let mut observation = self.last.clone();
             observation.observation = Observation::Unknown(error.clone());
+            observation.source_inputs.clear();
             observation.silent_sources.clear();
             for capture in &mut observation.captures {
                 capture.muted = Observation::Unknown(error.clone());
@@ -1307,6 +1313,26 @@ impl Reconciler {
                     .map(|node| (id.clone(), node.identity.clone()))
             })
             .collect();
+        let source_inputs = if reconciled.is_some() {
+            self.desired
+                .sources
+                .iter()
+                .filter_map(|(id, source)| {
+                    if source.kind != SourceKind::App {
+                        return None;
+                    }
+                    let name = routing::source_sink_name(id);
+                    let handle = self.sinks.get(&name)?;
+                    let node = graph.owned(&name, &handle.owner)?;
+                    (handle.cookie == graph.cookie
+                        && number(node.properties.get("pulse.module.id")) == Some(handle.module)
+                        && graph.sinks.contains_key(&name))
+                    .then(|| (id.clone(), node.identity.clone()))
+                })
+                .collect()
+        } else {
+            IndexMap::new()
+        };
         let silent_sources = reconciled.map_or_else(HashMap::new, |blocked| {
             self.silent_sources(&graph, &blocked)
         });
@@ -1332,6 +1358,7 @@ impl Reconciler {
             default_sink: graph.default_sink.clone(),
             meter_targets,
             mix_identities,
+            source_inputs,
             silent_sources,
             errors,
             revision: self.revision.unwrap_or(0),
