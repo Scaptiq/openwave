@@ -831,6 +831,17 @@ impl UnitBackend for SyncedDevice {
             Ok(meters) => meters.map(openwave_core::model::Observation::Known),
             Err(error) => Some(openwave_core::model::Observation::Unknown(error)),
         };
+        if self.vendor.unit.profile == ProfileId::WaveXlrMk2
+            && openwave_core::hardware_status::supported(
+                self.vendor.unit.profile,
+                &self.vendor.read_info()?.firmware,
+            )
+        {
+            state.hardware_led = Some(match self.vendor.read_led() {
+                Ok(led) => Observation::Known(led),
+                Err(error) => Observation::Unknown(error),
+            });
+        }
         self.mirror.committed(state.clone());
         Ok((state, errors))
     }
@@ -838,6 +849,24 @@ impl UnitBackend for SyncedDevice {
         // All validation precedes any transfer; one reserved-byte-preserving RMW.
         for setting in settings {
             protocol::validate_setting(self.vendor.unit.profile, *setting)?;
+        }
+        let led_changes: Vec<_> = settings
+            .iter()
+            .filter_map(|setting| match setting {
+                DeviceSetting::HardwareLed(change) => Some(*change),
+                _ => None,
+            })
+            .collect();
+        if !led_changes.is_empty() {
+            if led_changes.len() != settings.len() {
+                return Err(OperationError::invalid(
+                    "LED and audio changes require separate operations",
+                ));
+            }
+            let mut state = self.vendor.read_config()?.state();
+            state.hardware_led = Some(Observation::Known(self.vendor.apply_led(&led_changes)?));
+            self.mirror.committed(state.clone());
+            return Ok(state);
         }
         let mut config = self.vendor.read_config()?;
         let before = self

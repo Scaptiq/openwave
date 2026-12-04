@@ -6,13 +6,13 @@ use serde::{Deserialize, Serialize};
 pub const BLOCK: u16 = 0x16;
 pub const LENGTH: usize = 61;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BrightnessTarget {
     Ring,
     Meter,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Mode {
     Gain,
     Headphones,

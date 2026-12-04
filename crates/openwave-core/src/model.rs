@@ -162,6 +162,7 @@ pub enum DeviceSetting {
     HardwareDsp(crate::hardware_dsp::DspParameter, f64),
     HardwareEqEnabled(bool),
     HardwareEqBand(u8, crate::hardware_eq::Band),
+    HardwareLed(crate::hardware_led::Change),
     Compressor(bool),
     MonitorMix(u16),
 }

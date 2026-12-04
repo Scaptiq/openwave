@@ -56,6 +56,7 @@ pub struct DeviceState {
     pub hardware_status: Option<crate::model::Observation<crate::hardware_status::Status>>,
     /// Hardware measurements are observations, never settings or scene state.
     pub hardware_meters: Option<crate::model::Observation<crate::hardware_meters::Meters>>,
+    pub hardware_led: Option<crate::model::Observation<crate::hardware_led::LedBlock>>,
     pub gain_raw: u16,
     pub muted: bool,
     pub hp_volume_db: f64,
@@ -179,6 +180,7 @@ impl ConfigBuffer {
             return DeviceState {
                 hardware_status: None,
                 hardware_meters: None,
+                hardware_led: None,
                 gain_raw: u16::from(self.bytes[0]),
                 muted: self.bytes[1] & 1 != 0,
                 hp_volume_db: -f64::from(self.headphones[0]) / 4.0,
@@ -211,6 +213,7 @@ impl ConfigBuffer {
         DeviceState {
             hardware_status: None,
             hardware_meters: None,
+            hardware_led: None,
             gain_raw: read_u16(&self.bytes, p.off_gain),
             muted: self.bytes[p.off_mute] != 0,
             hp_volume_db: f64::from(read_i16(&self.bytes, p.off_hp_vol))
@@ -236,9 +239,15 @@ impl ConfigBuffer {
     /// Refuses unsupported/nonfinite settings before changing any bytes.
     pub fn apply(&mut self, setting: DeviceSetting) -> Result<()> {
         let setting = validate_setting(self.profile, setting)?;
+        if matches!(setting, DeviceSetting::HardwareLed(_)) {
+            return Err(OperationError::invalid(
+                "LED changes require their separate vendor block",
+            ));
+        }
         let profile = self.profile.profile();
         let Some(p) = profile.legacy else {
             match setting {
+                DeviceSetting::HardwareLed(_) => unreachable!("handled before config edits"),
                 DeviceSetting::GainRaw(value) => self.bytes[0] = value as u8,
                 DeviceSetting::Mute(value) => {
                     self.bytes[1] = (self.bytes[1] & !1) | u8::from(value);
@@ -317,6 +326,7 @@ impl ConfigBuffer {
             return Ok(());
         };
         match setting {
+            DeviceSetting::HardwareLed(_) => unreachable!("handled before config edits"),
             DeviceSetting::GainRaw(value) => self.put_u16(p.off_gain, value),
             DeviceSetting::Mute(value) => self.bytes[p.off_mute] = u8::from(value),
             DeviceSetting::HeadphoneDb(db) => {
@@ -365,6 +375,13 @@ pub fn validate_setting(profile: ProfileId, setting: DeviceSetting) -> Result<De
         )
     };
     Ok(match setting {
+        DeviceSetting::HardwareLed(change) => {
+            if profile != ProfileId::WaveXlrMk2 {
+                return Err(unsupported("hardware LEDs"));
+            }
+            change.validate()?;
+            DeviceSetting::HardwareLed(change)
+        }
         DeviceSetting::GainRaw(value) => DeviceSetting::GainRaw(value.min(p.gain_max)),
         DeviceSetting::HeadphoneDb(db) => {
             if !db.is_finite() {

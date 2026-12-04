@@ -604,6 +604,7 @@ impl Controller {
                     | DeviceSetting::VoiceTuneStrength(_)
                     | DeviceSetting::HardwareDsp(_, _)
                     | DeviceSetting::HardwareEqBand(_, _)
+                    | DeviceSetting::HardwareLed(_)
             )
         {
             self.defer(

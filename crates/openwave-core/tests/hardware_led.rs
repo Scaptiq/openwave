@@ -1,6 +1,31 @@
 use openwave_core::hardware_led::*;
 
 #[test]
+fn led_settings_require_mk2_and_cannot_patch_the_audio_block() {
+    use openwave_core::{
+        model::DeviceSetting,
+        profiles::ProfileId,
+        protocol::{ConfigBuffer, validate_setting},
+    };
+    let setting = DeviceSetting::HardwareLed(Change::Brightness {
+        target: BrightnessTarget::Ring,
+        percent: 40,
+    });
+    assert!(validate_setting(ProfileId::WaveXlrMk2, setting).is_ok());
+    for profile in [ProfileId::XlrDockMk2, ProfileId::Wave3] {
+        assert!(validate_setting(profile, setting).is_err());
+    }
+    let mut config =
+        ConfigBuffer::decode_vendor(ProfileId::WaveXlrMk2, &[0xa5; 38], &[0; 2], &[0; 6])
+            .unwrap()
+            .with_firmware("1.0.15");
+    let before = config.clone();
+    assert!(config.apply(setting).is_err());
+    assert_eq!(config, before);
+    assert!(config.state().hardware_led.is_none());
+}
+
+#[test]
 fn exact_length_and_lossless_unusual_observations() {
     for length in 0..=122 {
         assert_eq!(LedBlock::decode(&vec![0; length]).is_ok(), length == LENGTH);

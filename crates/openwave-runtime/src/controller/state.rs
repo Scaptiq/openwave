@@ -30,6 +30,8 @@ enum SettingField {
     HardwareDsp(openwave_core::hardware_dsp::DspParameter),
     HardwareEqEnabled,
     HardwareEqBand(u8),
+    LedBrightness(openwave_core::hardware_led::BrightnessTarget),
+    LedColor(openwave_core::hardware_led::Mode),
     Compressor,
     Monitor,
 }
@@ -49,6 +51,13 @@ fn setting_field(setting: DeviceSetting) -> SettingField {
         DeviceSetting::HardwareDsp(parameter, _) => SettingField::HardwareDsp(parameter),
         DeviceSetting::HardwareEqEnabled(_) => SettingField::HardwareEqEnabled,
         DeviceSetting::HardwareEqBand(index, _) => SettingField::HardwareEqBand(index),
+        DeviceSetting::HardwareLed(openwave_core::hardware_led::Change::Brightness {
+            target,
+            ..
+        }) => SettingField::LedBrightness(target),
+        DeviceSetting::HardwareLed(openwave_core::hardware_led::Change::Color { mode, .. }) => {
+            SettingField::LedColor(mode)
+        }
         DeviceSetting::Compressor(_) => SettingField::Compressor,
         DeviceSetting::MonitorMix(_) => SettingField::Monitor,
     }

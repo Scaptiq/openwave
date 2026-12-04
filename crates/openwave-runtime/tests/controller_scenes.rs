@@ -283,6 +283,12 @@ impl Fixture {
                     DeviceSetting::Compressor(value) => state.compressor = Some(*value),
                     DeviceSetting::MonitorMix(value) => state.monitor_mix = Some(*value),
                     DeviceSetting::Phantom(_) => panic!("scene submitted phantom"),
+                    DeviceSetting::HardwareLed(change) => {
+                        let mut led =
+                            openwave_core::hardware_led::LedBlock::decode(&[0; 61]).unwrap();
+                        led.apply(&[*change]).unwrap();
+                        state.hardware_led = Some(Observation::Known(led));
+                    }
                 }
             }
             Ok(state)
@@ -1089,6 +1095,103 @@ fn mk2_parameter_debounce_coalesces_only_the_same_field() {
         DeviceSetting::HardwareDsp(P::CompressorMakeup, 3.0),
         DeviceSetting::HardwareDsp(P::CompressorThreshold, -12.0),
         DeviceSetting::VoiceTuneStrength(25),
+    ] {
+        assert!(observed.contains(&expected));
+    }
+}
+
+#[test]
+fn mk2_led_debounce_preserves_distinct_brightness_and_mode_targets() {
+    use openwave_core::hardware_led::{BrightnessTarget as B, Change as C, Mode, Rgb};
+    let mut f = Fixture::new(json!({"name":"Recall"}), None);
+    let a = unit(ProfileId::WaveXlrMk2, 1, "A", false);
+    f.connect(&[a.clone()], false);
+    let old = f.submit(AppCommand::SetDeviceSetting {
+        unit: a.id,
+        setting: DeviceSetting::HardwareLed(C::Brightness {
+            target: B::Ring,
+            percent: 20,
+        }),
+        timing: EditTiming::Debounced,
+    });
+    let meter = f.submit(AppCommand::SetDeviceSetting {
+        unit: a.id,
+        setting: DeviceSetting::HardwareLed(C::Brightness {
+            target: B::Meter,
+            percent: 40,
+        }),
+        timing: EditTiming::Debounced,
+    });
+    let latest = f.submit(AppCommand::SetDeviceSetting {
+        unit: a.id,
+        setting: DeviceSetting::HardwareLed(C::Brightness {
+            target: B::Ring,
+            percent: 70,
+        }),
+        timing: EditTiming::Debounced,
+    });
+    let headphones = f.submit(AppCommand::SetDeviceSetting {
+        unit: a.id,
+        setting: DeviceSetting::HardwareLed(C::Color {
+            mode: Mode::Headphones,
+            rgb: Rgb {
+                red: 1,
+                green: 2,
+                blue: 3,
+            },
+        }),
+        timing: EditTiming::Debounced,
+    });
+    let mut additional = Vec::new();
+    let mut additional_settings = Vec::new();
+    for mode in [Mode::Gain, Mode::Monitor] {
+        let setting = DeviceSetting::HardwareLed(C::Color {
+            mode,
+            rgb: Rgb {
+                red: 4,
+                green: 5,
+                blue: 6,
+            },
+        });
+        additional_settings.push(setting);
+        additional.push(f.submit(AppCommand::SetDeviceSetting {
+            unit: a.id,
+            setting,
+            timing: EditTiming::Debounced,
+        }));
+    }
+    assert!(matches!(f.outcome(old), CommandOutcome::Cancelled));
+    let mut observed = Vec::new();
+    for _ in 0..5 {
+        let job = f.job();
+        assert_eq!(job.1, a.id);
+        observed.extend(job.2.iter().copied());
+        f.finish_job(&job, false);
+    }
+    for command in [meter, latest, headphones].into_iter().chain(additional) {
+        assert!(matches!(f.outcome(command), CommandOutcome::Applied { .. }));
+    }
+    assert_eq!(observed.len(), 5);
+    for setting in additional_settings {
+        assert!(observed.contains(&setting));
+    }
+    for expected in [
+        DeviceSetting::HardwareLed(C::Brightness {
+            target: B::Meter,
+            percent: 40,
+        }),
+        DeviceSetting::HardwareLed(C::Brightness {
+            target: B::Ring,
+            percent: 70,
+        }),
+        DeviceSetting::HardwareLed(C::Color {
+            mode: Mode::Headphones,
+            rgb: Rgb {
+                red: 1,
+                green: 2,
+                blue: 3,
+            },
+        }),
     ] {
         assert!(observed.contains(&expected));
     }

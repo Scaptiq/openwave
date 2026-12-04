@@ -182,6 +182,61 @@ mod device {
     }
 
     #[test]
+    fn led_backend_keeps_audio_separate_and_recovers_observations() {
+        use openwave_core::hardware_led::*;
+        let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+        backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+        let setting = DeviceSetting::HardwareLed(Change::Brightness {
+            target: BrightnessTarget::Ring,
+            percent: 50,
+        });
+        for batch in [
+            [setting, DeviceSetting::GainRaw(31)],
+            [DeviceSetting::GainRaw(31), setting],
+        ] {
+            assert!(backend.apply(&batch).is_err());
+            assert!(fixture_lock(&memory).reads.is_empty());
+            assert!(fixture_lock(&memory).writes.is_empty());
+        }
+        let state = backend.apply(&[setting]).unwrap();
+        assert_eq!(state.gain_raw, 30);
+        assert_eq!(
+            state
+                .hardware_led
+                .unwrap()
+                .known()
+                .unwrap()
+                .brightness_raw(BrightnessTarget::Ring),
+            128
+        );
+        assert_eq!(fixture_lock(&memory).writes, [BLOCK]);
+        fixture_lock(&memory).short = Some(BLOCK);
+        let (state, errors) = backend.poll().unwrap();
+        assert!(errors.is_empty());
+        assert!(matches!(state.hardware_led, Some(Observation::Unknown(_))));
+        assert!(state.hardware_status.unwrap().known().is_some());
+        assert!(state.hardware_meters.unwrap().known().is_some());
+        assert_eq!(state.gain_raw, 30);
+        fixture_lock(&memory).short = None;
+        assert!(
+            backend
+                .poll()
+                .unwrap()
+                .0
+                .hardware_led
+                .unwrap()
+                .known()
+                .is_some()
+        );
+        backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.14".into();
+        fixture_lock(&memory).reads.clear();
+        assert!(backend.poll().unwrap().0.hardware_led.is_none());
+        assert!(!fixture_lock(&memory).reads.contains(&BLOCK));
+        assert!(backend.apply(&[setting]).is_err());
+        assert_eq!(fixture_lock(&memory).writes, [BLOCK]);
+    }
+
+    #[test]
     fn bank_selection_requires_every_block_and_never_masks_transport_failure() {
         for preferred_failure in [None, Some(4), Some(5), Some(1)] {
             let mut calls = Vec::new();

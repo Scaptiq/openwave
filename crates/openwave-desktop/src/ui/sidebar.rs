@@ -707,6 +707,7 @@ impl Sidebar {
                     DeviceSetting::Compressor(value) => compressor = Some(value),
                     DeviceSetting::MonitorMix(value) => monitor = Some(value),
                     DeviceSetting::Mute(_) => {}
+                    DeviceSetting::HardwareLed(_) => {}
                     DeviceSetting::HardwareEqEnabled(enabled) => {
                         if let Some(eq) = hardware_eq.as_mut() {
                             eq.enabled = enabled;

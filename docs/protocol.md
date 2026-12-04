@@ -247,9 +247,18 @@ The vendor transport now exposes explicit `read_led`/`apply_led` operations,
 restricted to MK.2 1.0.15-or-newer 1.x firmware. Edits validate before I/O,
 read the whole block, skip unchanged writes, require a full write acknowledgement
 and compare complete readback. Failures do not trigger blind retries or rollback.
-Linux transport regression acceptance is pending. The controller command queue
-and UI are not yet connected to these operations; normal device polling does not
-read or write LED settings. No physical LED operation has been performed.
+Transport regressions passed in Nix source run 47394237935 at `49d1eec`,
+including model/firmware refusal, short reads/writes, write failure, readback
+mismatch, unchanged-write suppression and preservation of other blocks.
+
+LED edits now use the existing incarnation-scoped controller/device queue.
+Debouncing distinguishes ring brightness, meter brightness and each color mode.
+Mixed LED/audio batches are refused before I/O, so one operation cannot partly
+change audio before an LED failure. Supported devices report LED observations
+through normal polling; LED read failure leaves audio controls and other
+telemetry usable. Audio configuration and scenes do not synthesize LED state.
+This queue integration awaits Linux regression acceptance; the UI is not yet
+connected. No physical LED operation has been performed.
 Actual color, brightness,
 mode changes and reconnection behavior still require physical acceptance.
 
