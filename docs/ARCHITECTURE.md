@@ -166,6 +166,21 @@ The session-bus name is `com.github.openwave`, object path `/com/github/openwave
 | `save-scene` | `s` | Display name for the saved scene |
 | `delete-scene` | `s` | Scene ID |
 | `toggle-fx` | `(ss)` | Source ID, effect key |
+| `play-sound` | `s` | Sound ID; follows its saved trigger mode |
+| `stop-soundboard` | none | Cancel loading and stop all soundboard output |
+| `import-sound` | `(ss)` | Absolute local file path, display name; asynchronous import |
+| `set-soundboard-output` | `s` | Existing app source ID; empty string clears selection |
+| `set-soundboard-volume` | `d` | Master soundboard gain from 0 to 1 |
+| `set-soundboard-multiple` | `b` | Allow different sounds to play together |
+
+The parameterless read action `soundboard` exposes JSON state (`s`). Activate
+it before reading. It reports availability/errors, sound IDs/names/categories,
+frame counts and playback settings, selected output availability, gain/policy,
+pending gain, importing/loading state and active voice count. It omits managed
+asset/image hashes and filesystem paths. These actions share the controller's
+validation and bounded admission. Activation acknowledges delivery, not import
+completion or audible playback; poll state and inspect reported errors. This
+is a local control API, not a finished Stream Deck plugin.
 
 Read-only actions have no activation parameter: `source-groups` exposes state type `as` (string array); `snapshot`, `scenes` and `levels` expose state type `s` containing JSON. `snapshot` and `source-groups` push changes from the running window. Activate `scenes` or `levels` to refresh their state before reading. Use `Describe`/`DescribeAll` to inspect states, or subscribe to `Changed` for pushed updates. For example:
 

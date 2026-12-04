@@ -874,6 +874,36 @@ impl Default for AppSnapshot {
 }
 
 impl AppSnapshot {
+    /// Remote playback metadata deliberately omits asset hashes and filesystem paths.
+    pub fn action_soundboard(&self) -> Result<String> {
+        let library = self.soundboard.known();
+        let sounds: Vec<_> = library
+            .into_iter()
+            .flat_map(|library| library.sounds.iter())
+            .map(|sound| {
+                serde_json::json!({
+                    "id": sound.id, "name": sound.name, "category": sound.category,
+                    "frames": sound.frames, "playback": sound.playback,
+                })
+            })
+            .collect();
+        let error = match &self.soundboard {
+            Observation::Unknown(error) => Some(error.message.as_str()),
+            Observation::Known(_) => None,
+        };
+        Ok(serde_json::to_string(&serde_json::json!({
+            "available": library.is_some(), "error": error,
+            "sounds": sounds, "categories": library.map(|library| &library.categories),
+            "output_source": library.and_then(|library| library.output_source.as_ref()),
+            "output_available": self.soundboard_output.is_some(),
+            "gain": library.map(|library| library.gain),
+            "multiple": library.map(|library| library.multiple),
+            "pending_gain": self.pending_soundboard_gain,
+            "importing": self.soundboard_import.is_some(),
+            "loading_sound": self.soundboard_loading, "active_voices": self.soundboard_voices,
+            "errors": self.errors.iter().filter(|issue| issue.target == "soundboard-playback" || issue.target == "soundboard").collect::<Vec<_>>(),
+        }))?)
+    }
     pub fn action_snapshot(&self) -> Result<String> {
         let mut cells = Map::new();
         let mut outputs = Map::new();

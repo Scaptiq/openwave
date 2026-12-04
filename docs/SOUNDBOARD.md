@@ -183,16 +183,20 @@ workers and stops the helper. Missing, changed or stale target observations end
 the output session. Transport startup is explicitly distinct from audible output.
 Two exact-source tests pass in an isolated Windows harness with a bounded fake
 output: loop samples/control ordering and stop under output backpressure, plus
-target loss and rejection of subsequent controls. Actual PipeWire validation of
-this session remains pending; the installed smoke now uses the session API.
+target loss and rejection of subsequent controls. The installed smoke uses the
+session API; run `47434260654` passed its PipeWire loop-and-stop PCM checks.
 
 Run `47430849486` exposed a missing `source_inputs` field in the GTK fixture,
 now corrected. Run `47430366385` failed before playback with a generic decoder
 error. With bounded stderr retained, run `47432635181` established that FFmpeg
 could not start: `libblas.so.3` was unavailable inside the smoke namespace.
 The system library symlink directory `/etc/alternatives` is now exposed read-only
-alongside the existing system libraries. Verification of this fixture fix is
-pending; no audio thresholds or device-isolation checks have been relaxed.
+alongside the existing system libraries. Run `47434260654` confirms the fix:
+decoded-WAV/session playback passed at stereo peak 0.125 and stopped output
+passed at zero. All 30 GTK cases passed, including the first Soundboard window;
+its captured layout was inspected and is legible. The overall run failed later
+at Smart Switch replug (tone onset 3.429 s, beyond the existing deadline), so it
+is not an all-green acceptance. No thresholds or isolation checks were relaxed.
 
 Revision `87bdcf6` passed Nix source run `47432414682`, including the short
 float-WAV regression, bounded child diagnostics and both playback-session tests.
@@ -207,7 +211,13 @@ joining before playback cache deletion, configured triggers, and controller
 rejection of playback without an owned output. This does not prove successful
 controller playback into PipeWire.
 
-Still required: controller playback acceptance and UI integration,
+Local GApplication actions now expose sound import, trigger/stop, output,
+gain/policy and a sanitized read-only soundboard state. See ARCHITECTURE.md for
+signatures. Core state projection tests pass locally; new action parsing and
+controller target-selection checks await Linux CI. These enable installed-app
+controller playback testing but do not yet prove it or Stream Deck integration.
+
+Still required: controller playback acceptance and remaining UI integration,
 channel routing and controls; abandoned-cache and unreferenced-asset cleanup;
 isolated PipeWire playback/continuity tests; images and shortcuts;
 Stream Deck integration; library/media backup; Flatpak decoder packaging; and

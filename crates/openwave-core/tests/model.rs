@@ -2,6 +2,49 @@ use openwave_core::model::*;
 use serde_json::json;
 
 #[test]
+fn remote_soundboard_state_distinguishes_unavailable_and_omits_managed_assets() {
+    use openwave_core::soundboard::{
+        Playback, PlaybackMode,
+        library::{Library, Sound},
+    };
+    let mut snapshot = AppSnapshot::default();
+    let unavailable: serde_json::Value =
+        serde_json::from_str(&snapshot.action_soundboard().unwrap()).unwrap();
+    assert_eq!(unavailable["available"], false);
+    assert!(unavailable["error"].is_string());
+    let mut library = Library::default();
+    library.sounds.push(Sound {
+        id: "sound".into(),
+        name: "Applause".into(),
+        category: None,
+        asset: "a".repeat(64),
+        image: Some("b".repeat(64)),
+        frames: 48000,
+        playback: Playback {
+            mode: PlaybackMode::Loop,
+            start: 0,
+            end: 48000,
+            fade_in: 0,
+            fade_out: 0,
+            gain: 0.5,
+        },
+        shortcut: None,
+    });
+    snapshot.soundboard = Observation::Known(std::sync::Arc::new(library));
+    snapshot.soundboard_loading = Some("sound".into());
+    snapshot.soundboard_voices = 2;
+    let text = snapshot.action_soundboard().unwrap();
+    assert!(!text.contains(&"a".repeat(64)) && !text.contains(&"b".repeat(64)));
+    let state: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(state["available"], true);
+    assert_eq!(state["loading_sound"], "sound");
+    assert_eq!(state["active_voices"], 2);
+    assert_eq!(state["sounds"][0]["id"], "sound");
+    assert_eq!(state["sounds"][0]["playback"]["gain"], 0.5);
+    assert!(state["sounds"][0].get("asset").is_none());
+}
+
+#[test]
 fn legacy_binding_is_one_identity_even_with_commas() {
     let data = json!({"music": {"match_app_name":"  Player, Classical  ", "level":"0.375", "custom":{"keep":true}}, "voice": {"match_app_names":[" One ","One","", "Two"],"match_app_name":"ignored"}});
     let records = normalize_sources(data).unwrap();

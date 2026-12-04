@@ -1610,12 +1610,12 @@ fn soundboard_destination_requires_current_graph_revision_and_disappears_on_unkn
     let add = f.submit(AppCommand::AddSource { source });
     assert!(matches!(f.outcome(add), CommandOutcome::Applied { .. }));
     let routing_revision = f.handle.snapshot().revision;
-    let expected = f.handle.snapshot().soundboard.known().unwrap().clone();
-    let mut library = (*expected).clone();
-    library.output_source = Some(SourceId::new("soundboard").unwrap());
-    let edit = f.submit(AppCommand::UpdateSoundboard {
-        expected,
-        library: Arc::new(library),
+    let missing = f.submit(AppCommand::SetSoundboardOutput {
+        source: Some(SourceId::new("missing").unwrap()),
+    });
+    assert!(matches!(f.outcome(missing), CommandOutcome::Rejected(_)));
+    let edit = f.submit(AppCommand::SetSoundboardOutput {
+        source: Some(SourceId::new("soundboard").unwrap()),
     });
     assert!(matches!(f.outcome(edit), CommandOutcome::Applied { .. }));
     let target = NodeIdentity {
@@ -1641,6 +1641,14 @@ fn soundboard_destination_requires_current_graph_revision_and_disappears_on_unkn
         .send(BackendEvent::Graph(observation(routing_revision, "fresh")))
         .unwrap();
     f.wait_snapshot(|snapshot| snapshot.soundboard_output.as_ref() == Some(&target));
+    let same = f.submit(AppCommand::SetSoundboardOutput {
+        source: Some(SourceId::new("soundboard").unwrap()),
+    });
+    assert!(matches!(f.outcome(same), CommandOutcome::Applied { .. }));
+    assert_eq!(
+        f.handle.snapshot().soundboard_output.as_ref(),
+        Some(&target)
+    );
     f.incoming
         .send(BackendEvent::Graph(MixerObservation::default()))
         .unwrap();

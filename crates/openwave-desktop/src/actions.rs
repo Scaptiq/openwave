@@ -30,6 +30,11 @@ impl ActionRegistry {
         callbacks: ActionCallbacks,
     ) -> Self {
         for (name, signature) in [
+            ("play-sound", String::static_variant_type()),
+            ("import-sound", <(String, String)>::static_variant_type()),
+            ("set-soundboard-output", String::static_variant_type()),
+            ("set-soundboard-volume", f64::static_variant_type()),
+            ("set-soundboard-multiple", bool::static_variant_type()),
             ("switch-group", String::static_variant_type()),
             ("set-source-level", <(String, f64)>::static_variant_type()),
             ("toggle-source-mute", String::static_variant_type()),
@@ -64,6 +69,15 @@ impl ActionRegistry {
             app.add_action(&action);
         }
         let snapshot = read_action(app, "snapshot", "{}".to_variant(), &handle);
+        read_action(app, "soundboard", "{}".to_variant(), &handle);
+        let stop = gio::SimpleAction::new("stop-soundboard", None);
+        let runtime = handle.clone();
+        stop.connect_activate(move |_, _| {
+            if let Err(error) = runtime.submit(AppCommand::StopSoundboard) {
+                log::warn!("Remote stop-soundboard: {error}");
+            }
+        });
+        app.add_action(&stop);
         let groups = read_action(
             app,
             "source-groups",
@@ -134,6 +148,7 @@ fn read_action(
         }
         let result = match name {
             "snapshot" => snapshot.action_snapshot(),
+            "soundboard" => snapshot.action_soundboard(),
             "scenes" => snapshot.action_scenes(),
             "levels" => snapshot.action_levels(),
             _ => return,
@@ -155,6 +170,47 @@ fn parameter<T: glib::variant::FromVariant>(value: &Variant) -> Result<T> {
 
 fn command(name: &str, value: &Variant) -> Result<AppCommand> {
     Ok(match name {
+        "play-sound" => AppCommand::PlaySound {
+            sound: parameter(value)?,
+        },
+        "import-sound" => {
+            let (path, name): (String, String) = parameter(value)?;
+            if !std::path::Path::new(&path).is_absolute() {
+                return Err(OperationError::invalid(
+                    "Sound import requires an absolute local path",
+                ));
+            }
+            AppCommand::ImportSound {
+                source: path.into(),
+                name,
+                category: None,
+            }
+        }
+        "set-soundboard-output" => {
+            let source: String = parameter(value)?;
+            AppCommand::SetSoundboardOutput {
+                source: if source.is_empty() {
+                    None
+                } else {
+                    Some(SourceId::new(source)?)
+                },
+            }
+        }
+        "set-soundboard-volume" => {
+            let gain: f64 = parameter(value)?;
+            if !gain.is_finite() || !(0.0..=1.0).contains(&gain) {
+                return Err(OperationError::invalid(
+                    "Soundboard volume must be between 0 and 1",
+                ));
+            }
+            AppCommand::SetSoundboardGain {
+                gain: gain as f32,
+                timing: openwave_runtime::controller::EditTiming::Immediate,
+            }
+        }
+        "set-soundboard-multiple" => AppCommand::SetSoundboardMultiple {
+            enabled: parameter(value)?,
+        },
         "switch-group" => AppCommand::SwitchGroup {
             group: parameter(value)?,
         },
@@ -200,4 +256,36 @@ fn command(name: &str, value: &Variant) -> Result<AppCommand> {
         },
         _ => return Err(OperationError::invalid("Unknown remote action")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn soundboard_actions_validate_types_paths_and_levels() {
+        assert!(
+            matches!(command("play-sound", &"sound".to_variant()).unwrap(), AppCommand::PlaySound { sound } if sound == "sound")
+        );
+        assert!(matches!(
+            command("set-soundboard-output", &"".to_variant()).unwrap(),
+            AppCommand::SetSoundboardOutput { source: None }
+        ));
+        assert!(matches!(
+            command("set-soundboard-multiple", &true.to_variant()).unwrap(),
+            AppCommand::SetSoundboardMultiple { enabled: true }
+        ));
+        assert!(matches!(
+            command("import-sound", &("/tmp/sound.wav", "Sound").to_variant()).unwrap(),
+            AppCommand::ImportSound { .. }
+        ));
+        assert!(command("import-sound", &("relative.wav", "Sound").to_variant()).is_err());
+        assert!(command("play-sound", &42u32.to_variant()).is_err());
+        for gain in [f64::NAN, f64::INFINITY, -0.1, 1.1] {
+            assert!(command("set-soundboard-volume", &gain.to_variant()).is_err());
+        }
+        assert!(matches!(
+            command("set-soundboard-volume", &0.5f64.to_variant()).unwrap(),
+            AppCommand::SetSoundboardGain { gain: 0.5, .. }
+        ));
+    }
 }

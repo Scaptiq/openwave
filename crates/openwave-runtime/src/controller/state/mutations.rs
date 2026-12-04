@@ -25,6 +25,33 @@ impl Controller {
     }
     fn execute(&mut self, id: CommandId, command: AppCommand) -> Result<()> {
         match command {
+            AppCommand::SetSoundboardOutput { source } => {
+                self.store.preferences.require_writable()?;
+                if source.as_ref().is_some_and(|id| {
+                    !self
+                        .store
+                        .sources
+                        .value()
+                        .get(id)
+                        .is_some_and(|source| source.kind == SourceKind::App)
+                }) {
+                    return Err(OperationError::invalid(
+                        "Select an existing app channel for soundboard playback",
+                    ));
+                }
+                let store = self.soundboard.as_mut().ok_or_else(|| {
+                    OperationError::unavailable("Soundboard library is unavailable")
+                })?;
+                if store.current().output_source != source {
+                    let mut next = store.current().clone();
+                    next.output_source = source;
+                    store.save_metadata(next)?;
+                    self.view.soundboard = Observation::Known(Arc::new(store.current().clone()));
+                    self.view.soundboard_output = None;
+                    self.view.revision = self.view.revision.saturating_add(1);
+                    self.dirty = true;
+                }
+            }
             AppCommand::EditSound { expected, sound } => {
                 self.store.preferences.require_writable()?;
                 let store = self.soundboard.as_mut().ok_or_else(|| {
