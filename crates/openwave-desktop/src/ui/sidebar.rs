@@ -317,6 +317,16 @@ impl Sidebar {
         let status_headphones = info_row(&hardware_status, "Headphones");
         let status_rate = info_row(&hardware_status, "Sample rate");
         let status_storage = info_row(&hardware_status, "Settings storage");
+        for label in [
+            &status_microphone,
+            &status_headphones,
+            &status_rate,
+            &status_storage,
+        ] {
+            // These are current device readings, not secondary explanatory text.
+            label.remove_css_class("dim-label");
+            label.set_width_chars(14);
+        }
         let firmware = info_row(&info, "Firmware");
         let api = info_row(&info, "API");
         let serial = info_row(&info, "Serial");

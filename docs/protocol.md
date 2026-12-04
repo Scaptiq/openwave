@@ -108,8 +108,8 @@ rejected status block 6. The transport now admits that block only after its
 own model/firmware check and caps reads at 17 bytes. A production-boundary
 regression covers supported MK.2, older/unknown firmware and the unrelated
 Dock profile, including refusal before transport access. Linux acceptance of
-this correction is pending; the earlier simulated probe test alone did not
-establish a usable hardware path.
+this correction passed in Nix source run 47385869205; the earlier simulated
+probe test alone did not establish a usable hardware path.
 
 The normal serialized device poll now reads supported status blocks as an
 independent observation. A failed status read leaves the configuration controls
@@ -118,8 +118,11 @@ read-only Device status section shows microphone/headphone connections, sample
 rate and whether settings are being stored. Unsupported devices/firmware hide
 the section; disconnect clears its values. Status is not a scene setting, and
 the raw detection reading remains confined to diagnostics. Runtime recovery
-and GTK rendering regressions have been added; Linux execution, screenshot
-review and physical validation of this integration are pending.
+and GTK rendering regressions passed in source run 47386266776 and the full
+installed-app run 47386266749 at `dd06d94` (18 GTK cases, 21 strict PCM reports).
+The screenshot shows all four readings. A follow-up removes dim styling and
+gives values enough width to avoid an unnecessary sample-rate line break;
+its final screenshot review is pending. Physical validation remains open.
 
 For readback on Windows, `diagnostics/read-mk2-windows.ps1` accepts the optional
 `-IncludeStatus` switch together with the explicit MK.2 vendor-interface path.

@@ -7,6 +7,14 @@ hardware behavior or acoustic equivalence.
 
 ## Latest completed integration acceptance
 
+MK.2 status polling and sidebar rendering passed the full installed workflow
+[47386266749](https://github.com/Scaptiq/openwave/actions/runs/47386266749)
+at `dd06d94`: 18 GTK cases and 21 strict PCM reports. The separate Nix source
+run 47386266776 passed the transport gate and recovery-after-status-failure
+regressions. The screenshot contains all four status rows; a small follow-up
+improves value contrast and avoids sample-rate wrapping, pending visual
+confirmation. Physical readback and acoustic validation remain outstanding.
+
 [Run 47377222283](https://github.com/Scaptiq/openwave/actions/runs/47377222283)
 at `99921fe` completed successfully on Linux. It covers the installed app,
 16 isolated GTK tests, strict stereo PCM continuity for app EQ and VST3/bypass,
