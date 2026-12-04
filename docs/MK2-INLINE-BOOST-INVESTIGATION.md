@@ -33,9 +33,24 @@ allow the observations to be reproduced independently of their retention.
 
 ## Next evidence required
 
+Native export follow-up: REA identified `EWLWAudioEngine.dll` as x86-64 PE,
+SHA-256 `2598f191546ef40e66e76b567bb8b72edd58dc189ca91b7390252b2e9bf4200d`.
+Its configured objdump operation was unavailable (`ERR_REA_WINDOWS_NATIVE`).
+Independent read-only Python PE-table/byte inspection, not REA disassembly,
+found 360 named exports and the following anchors (preferred image base
+`0x180000000`; all coordinates below are RVAs):
+
+- `CSharp_kSessionFieldMicDetectionDisabled_get` at `0xcbad` is a relative jump
+  to `0x83460`. At target +7, `48 8d 0d 3a 16 1e 00` loads the address
+  `0x264aa8`, whose NUL-terminated ASCII content is `/mic_detection_disabled`.
+  The getter then tail-jumps through a pointer. This establishes the embedded
+  session-key literal, not a hardware register number.
+- `CSharp_EWLWWaveDeviceProxy_SetBoolValueForKey` at `0x41f1` jumps to
+  `0x810d0`. Its body requires further instruction/call-target analysis.
+
 Trace the caller of the microphone-detection setter and the corresponding
-implementation in the installed `EWLWAudioEngine.dll`. The key's literal value,
-device-family dispatch, USB request/block/offset/mask and firmware applicability
+implementation in the installed `EWLWAudioEngine.dll`. Device-family dispatch,
+USB request/block/offset/mask and firmware applicability
 are not established by these managed declarations. In particular, a generic
 boolean setter does not prove which hardware field it reaches. Do not assign a
 spare flag bit or reuse another control based on these names alone.
