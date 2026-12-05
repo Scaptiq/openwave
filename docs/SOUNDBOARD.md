@@ -665,3 +665,11 @@ A new GTK case exercises wrong-request rejection, failure/retry, PNG rendering,
 offscreen release and cached restoration and retains a thumbnail screenshot.
 Formatting is checked locally; compilation, GTK execution, actual chooser input
 and visual inspection remain pending because new Linux CI runs are absent.
+
+A source/API review corrected thumbnail state inspection: placeholder icons now
+use `Gtk.Image`'s storage type instead of calling `get_paintable`, whose documented
+precondition excludes icon-name storage. The view also cancels loading and stops
+new requests when the library observation is unavailable. The GTK case covers
+that transition and verifies no repeated requests while unavailable. These fixes
+remain unexecuted under Linux; neither static review nor formatting substitutes
+for the missing build/UI run.

@@ -108,7 +108,10 @@ impl Images {
                 return glib::ControlFlow::Break;
             };
             let mut state = state.borrow_mut();
-            if snapshot.lifecycle != Lifecycle::Running || !viewport.is_mapped() {
+            if snapshot.lifecycle != Lifecycle::Running
+                || snapshot.soundboard.known().is_none()
+                || !viewport.is_mapped()
+            {
                 state.cancel();
                 return glib::ControlFlow::Continue;
             }
@@ -178,12 +181,12 @@ impl State {
                 bounds.y() + bounds.height() > 0.0 && bounds.y() < viewport.height() as f32
             });
             if !visible {
-                if image.paintable().is_some() {
+                if image.storage_type() == gtk::ImageType::Paintable {
                     image.set_icon_name(Some("image-x-generic-symbolic"));
                 }
                 continue;
             }
-            if image.paintable().is_some() {
+            if image.storage_type() == gtk::ImageType::Paintable {
                 continue;
             }
             if let Some(position) = self.cache.iter().position(|(key, _)| key == &entry.key) {
@@ -287,6 +290,12 @@ mod tests {
             .build();
         let current = Rc::new(RefCell::new(Arc::new(AppSnapshot {
             lifecycle: Lifecycle::Running,
+            soundboard: openwave_core::model::Observation::Known(Arc::new(
+                openwave_core::soundboard::library::Library {
+                    sounds: vec![sound.clone()],
+                    ..Default::default()
+                },
+            )),
             ..AppSnapshot::default()
         })));
         let latest = current.clone();
@@ -323,7 +332,7 @@ mod tests {
             Err(OperationError::unavailable("old error")),
         );
         assert!(commands.borrow().is_empty());
-        assert!(image.paintable().is_none());
+        assert_ne!(image.storage_type(), gtk::ImageType::Paintable);
         publish(
             request.clone(),
             Err(OperationError::unavailable("damaged image")),
@@ -347,18 +356,18 @@ mod tests {
         );
         let png = Arc::new(texture.save_to_png_bytes().as_ref().to_vec());
         publish(request, Ok(png.clone()));
-        assert!(image.paintable().is_none());
+        assert_ne!(image.storage_type(), gtk::ImageType::Paintable);
         publish(retry.clone(), Ok(png));
-        assert!(image.paintable().is_some());
+        assert_eq!(image.storage_type(), gtk::ImageType::Paintable);
         assert!(
             matches!(commands.borrow_mut().remove(0), AppCommand::CancelSoundArtworkPreview { request } if request == retry)
         );
         scroll.vadjustment().set_value(500.0);
         pump();
-        assert!(image.paintable().is_none());
+        assert_ne!(image.storage_type(), gtk::ImageType::Paintable);
         scroll.vadjustment().set_value(0.0);
         pump();
-        assert!(image.paintable().is_some());
+        assert_eq!(image.storage_type(), gtk::ImageType::Paintable);
         assert!(
             commands.borrow().is_empty(),
             "scrolling back uses the cached texture"
@@ -378,6 +387,25 @@ mod tests {
                     .success()
             );
         }
+        button.emit_clicked();
+        pump();
+        let pending = match commands.borrow_mut().remove(0) {
+            AppCommand::RequestSoundArtwork { request, .. } => request,
+            _ => panic!("expected a fresh image request"),
+        };
+        let mut unavailable = (**current.borrow()).clone();
+        unavailable.soundboard = openwave_core::model::Observation::Unknown(
+            OperationError::unavailable("library could not be reloaded"),
+        );
+        *current.borrow_mut() = Arc::new(unavailable);
+        pump();
+        assert!(matches!(commands.borrow_mut().remove(0),
+            AppCommand::CancelSoundArtworkPreview { request } if request == pending));
+        pump();
+        assert!(
+            commands.borrow().is_empty(),
+            "unavailable libraries must not schedule image reads"
+        );
         window.destroy();
     }
 }
