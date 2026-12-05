@@ -3,6 +3,7 @@
 use crate::model::{OperationError, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+pub mod artwork;
 pub mod library;
 mod waveform;
 pub use waveform::{Waveform, WaveformPeak};

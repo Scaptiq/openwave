@@ -22,6 +22,7 @@ serde = { version = "=1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "=1.0.151", features = ["preserve_order"] }
 indexmap = { version = "=2.14.2", features = ["serde"] }
 caseless = "=0.2.2"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 clap = { version = "=4.6.6", features = ["derive"] }
 async-channel = "=2.5.0"
 thiserror = "=2.0.20"

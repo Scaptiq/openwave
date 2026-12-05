@@ -583,3 +583,22 @@ playback, requires restored master gain and zero voices/progress, measures silen
 then redoes the gain edit and explicitly retriggers to measure the restored
 0.001 peak signal. These new PCM assertions await Linux execution; they do not
 establish physical-device behavior.
+
+Installed run `47450783119` passed all 34 GTK cases, measured silence after undo
+(both channels 0.000000), measured the explicitly restarted sound after redo
+(both channels 0.001000), and completed restart PCM at 0.000250. This verifies
+the public-action/controller/audio path in the isolated Linux fixture, not MK.2
+hardware. The separate deferred-gain cancellation regression passed Nix source
+run `47452215186`; its full installed run remains pending.
+
+Custom sound artwork preparation has begun. The core accepts PNG/JPEG/WebP/GIF
+content up to 8 MiB, rejects dimensions above 8192 or more than 16 million pixels,
+and configures codec allocation limits. It applies orientation, takes the first
+frame, preserves transparency and emits an RGBA PNG thumbnail fitting 512 x 512
+without upscaling or retaining source metadata. Cancellation checks run between
+codec operations, not inside them. Three local tests cover formats, orientation,
+transparency, scaling, malformed/oversized input and cancellation. The pinned
+image dependency uses only the four selected codecs; see
+https://docs.rs/image/0.25.10/image/struct.ImageReader.html for the decoding API.
+Managed artwork storage, controller integration, file selection and presentation
+are still missing; this is not yet a user-visible image feature.
