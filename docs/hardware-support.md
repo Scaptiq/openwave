@@ -20,7 +20,7 @@ OpenWave enables exact VID:PID profiles, not a family-wide match on the word “
 | Mute | Yes | Yes | Yes |
 | Headphone volume | Signed Q8.8 dB | Signed Q8.8 dB | −60 to 0 dB, quarter-dB steps |
 | 48 V phantom power | Yes, config byte 6 | No | Yes, settings byte 1 bit 1 |
-| Low impedance mode | Yes | No | Yes |
+| Headphone output mode | Low Impedance | No | Wave XLR MK.2 exposes High Power Mode; the Dock remains labeled Low Impedance pending model-specific validation |
 | Low cut | Host-side effect | Host-side effect | Wave XLR MK.2 settings byte 1 bit 4 |
 | Microphone/PC monitor mix | No | Yes, 0–100% | Yes, 0–200 raw (0 = mic, 200 = PC) |
 | Knob mode, firmware/API/serial, meters | Profile-defined | Profile-defined | Wave XLR MK.2 has a physical dial, but its selected mode is not exposed by OpenWave yet; firmware and serial come from its identity block, Dock serial from its descriptor, meters from PCM |

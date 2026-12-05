@@ -244,8 +244,8 @@ impl Sidebar {
         );
         headphone.add_to(&headphones);
         let low_z = adw::SwitchRow::builder()
-            .title("Low Impedance")
-            .subtitle("For low impedance headphones")
+            .title("Headphone Mode")
+            .subtitle("Headphone output mode")
             .build();
         headphones.add(&low_z);
         let monitor = DeviceSlider::new(
@@ -350,7 +350,6 @@ impl Sidebar {
             (&hardware_clipguard, DeviceSetting::HardwareClipGuard),
             (&hardware_gain_lock, DeviceSetting::HardwareGainLock),
             (&compressor, DeviceSetting::Compressor),
-            (&low_z, DeviceSetting::LowImpedance),
         ] {
             let interaction = interaction.clone();
             let submit = submit.clone();
@@ -504,6 +503,28 @@ impl Sidebar {
                 });
             });
         }
+        {
+            let interaction = interaction.clone();
+            let submit = submit.clone();
+            low_z.connect_active_notify(move |row| {
+                if !row.is_sensitive() {
+                    return;
+                }
+                if let Some(unit) = interaction.selected() {
+                    let high_power_mode =
+                        unit.id.profile == openwave_core::profiles::ProfileId::WaveXlrMk2;
+                    submit(AppCommand::SetDeviceSetting {
+                        unit,
+                        setting: DeviceSetting::LowImpedance(if high_power_mode {
+                            !row.is_active()
+                        } else {
+                            row.is_active()
+                        }),
+                        timing: EditTiming::Immediate,
+                    });
+                }
+            });
+        }
 
         let sidebar = Self {
             widget,
@@ -634,6 +655,14 @@ impl Sidebar {
         self.compressor.set_visible(has_wave_fx);
         self.low_z
             .set_visible(selected.is_some_and(|unit| unit.id.profile.profile().has_low_z()));
+        if high_power_mode {
+            self.low_z.set_title("High Power Mode");
+            self.low_z
+                .set_subtitle("For high-impedance or less sensitive headphones");
+        } else {
+            self.low_z.set_title("Low Impedance");
+            self.low_z.set_subtitle("For low impedance headphones");
+        }
         let has_monitor = selected.is_some_and(|unit| unit.id.profile.profile().has_monitor_mix());
         self.monitor.set_visible(has_monitor);
 
@@ -678,10 +707,14 @@ impl Sidebar {
     fn render_unit(&self, unit: Option<&UnitSnapshot>, snapshot: &AppSnapshot) {
         let state = unit.and_then(|unit| unit.state.known());
         let profile = unit.map(|unit| unit.id.profile.profile());
+        let high_power_mode = profile
+            .is_some_and(|profile| profile.id == openwave_core::profiles::ProfileId::WaveXlrMk2);
         let mut gain = state.map(|state| state.gain_raw);
         let mut headphone = state.map(|state| state.hp_volume_db);
         let mut phantom = state.and_then(|state| state.phantom);
-        let mut low_z = state.and_then(|state| state.low_impedance);
+        let mut low_z = state
+            .and_then(|state| state.low_impedance)
+            .map(|enabled| if high_power_mode { !enabled } else { enabled });
         let mut low_cut = state.and_then(|state| state.low_cut);
         let mut expander = state.and_then(|state| state.expander);
         let mut voice_tune = state.and_then(|state| state.voice_tune);
@@ -703,7 +736,9 @@ impl Sidebar {
                     | DeviceSetting::CalibrationGain { gain_db: value, .. } => gain = Some(value),
                     DeviceSetting::HeadphoneDb(value) => headphone = Some(value),
                     DeviceSetting::Phantom(value) => phantom = Some(value),
-                    DeviceSetting::LowImpedance(value) => low_z = Some(value),
+                    DeviceSetting::LowImpedance(value) => {
+                        low_z = Some(if high_power_mode { !value } else { value })
+                    }
                     DeviceSetting::LowCut(value) => low_cut = Some(value),
                     DeviceSetting::Expander(value) => expander = Some(value),
                     DeviceSetting::VoiceTune(value) => voice_tune = Some(value),
