@@ -828,13 +828,21 @@ impl Sidebar {
             unit.and_then(|unit| monitor.map(|raw| (unit.id, f64::from(raw)))),
             true,
         );
-        self.knob_row
-            .set_visible(profile.is_some_and(|profile| profile.legacy.is_some()));
+        self.knob_row.set_visible(profile.is_some_and(|profile| {
+            profile.legacy.is_some() || profile.id == openwave_core::profiles::ProfileId::WaveXlrMk2
+        }));
         self.knob
             .set_label(match state.map(|state| state.knob_mode) {
                 Some(KnobMode::Gain) => "Gain",
                 Some(KnobMode::Headphones) => "Headphones",
                 Some(KnobMode::MonitorMix) => "Monitor Mix",
+                Some(KnobMode::None)
+                    if profile.is_some_and(|p| {
+                        p.id == openwave_core::profiles::ProfileId::WaveXlrMk2
+                    }) =>
+                {
+                    "Mode set on device"
+                }
                 Some(KnobMode::None) | None => "—",
             });
         self.firmware
