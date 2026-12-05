@@ -820,7 +820,7 @@ adds capabilities beyond the initial baseline:
 
 | Requirement | Remaining acceptance |
 |---|---|
-| Soundboard | Import, numeric trim/fades, four playback modes, categories/order, shuffle, progress and foreground shortcuts are implemented with installed Linux coverage. Waveform/drag acceptance is pending. Images, background shortcuts, undo/redo, media backup, Stream Deck and MyInstants integration remain incomplete. Output uses an owned app channel and its mix routing; full routing parity still needs acceptance. See `SOUNDBOARD.md` for scoped evidence. |
+| Soundboard | Import, numeric trim/fades, four playback modes, categories/order, shuffle, progress, foreground shortcuts, waveform/drag and undo/redo playback have installed Linux coverage. Image selection, managed storage, controller handling and on-demand thumbnails are implemented; their Linux build/GTK/visual acceptance is pending. Background shortcuts, media backup, Stream Deck and MyInstants integration remain incomplete. Output uses an owned app channel and its mix routing; full routing parity still needs acceptance. See `SOUNDBOARD.md` for scoped evidence. |
 | Smart Switch | User-ordered output preference with automatic disconnect/reconnect selection. Explicit output lists alone do not satisfy this. |
 | Audio Flow | Interactive signal tracing and routing/mute issue explanations. Diagnostics alone do not satisfy this. |
 | Wave Cast | Bidirectional network transport of five mixes and remote configuration. A separate paid Elgato component; equivalent functionality remains an explicit gap. |

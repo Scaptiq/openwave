@@ -63,10 +63,12 @@ sound against its expected value while preserving edits to other library
 settings; media identity/length forgery remains rejected. Controller and GTK
 editor regressions passed, and `soundboard-editor.png` was inspected.
 Category shuffle, per-sound progress, foreground shortcuts and category UI have
-subsequently passed installed Linux checks (evidence below). Waveform rendering
-and edge dragging have passed installed GTK tests and visual inspection.
-Custom images, background shortcuts, undo/redo acceptance, media backup,
-Stream Deck integration and MyInstants import remain gaps.
+subsequently passed installed Linux checks (evidence below). Waveform rendering,
+edge dragging and undo/redo playback behavior have passed installed GTK/PCM
+checks. Custom image selection, managed storage, controller handling and
+on-demand thumbnails are implemented, but their new Linux build, GTK and visual
+acceptance are still pending. Background shortcuts, media backup, Stream Deck
+integration and MyInstants import remain gaps.
 
 Missing metadata is not seeded on read. Corrupt, oversized and nonregular files
 are rejected, and an external byte change detected before saving prevents
