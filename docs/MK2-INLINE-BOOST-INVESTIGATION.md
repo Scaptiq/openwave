@@ -65,6 +65,18 @@ next investigation anchors, but the XLR1/XLR2 names do not establish that
 those descriptors apply to the single-input MK.2. Device/version selection
 and serialization must be traced before deriving any hardware control.
 
+Bounded disassembly of `waveapi.dll` confirms that both 28-byte strings are
+copied into parameter records. For example, the XLR1 path is referenced at
+`0x1802a1f1a` and the XLR2 path at `0x1802a4950`; additional references occur
+throughout the image. `SessionAPI::getParam`, `read`, and `write` export stubs
+at RVAs `0x9f89`, `0xa637`, and `0x8dbe` jump to native bodies. This gives a
+more precise session-parameter boundary, but the constructors do not establish
+which USB product receives either record or how `write` serializes it. The
+native-provider selection still rejects this PE because Ghidra, IDA, and Kuna
+are not configured; REA's objdump bridge is unavailable on Windows. The
+Wave-Link behavior must not be translated to an MK.2 register or spare flag
+without tracing that dispatch and serialization.
+
 Trace the caller of the microphone-detection setter and the corresponding
 implementation in the installed `EWLWAudioEngine.dll`. Device-family dispatch,
 USB request/block/offset/mask and firmware applicability
