@@ -89,6 +89,14 @@ pub enum AppCommand {
         import: CommandId,
     },
     ReloadSoundboard,
+    RequestSoundArtwork {
+        request: String,
+        sound: String,
+        image: String,
+    },
+    CancelSoundArtworkPreview {
+        request: String,
+    },
     SetSoundArtwork {
         expected: openwave_core::soundboard::library::Sound,
         source: PathBuf,

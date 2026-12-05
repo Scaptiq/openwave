@@ -59,6 +59,21 @@ impl Controller {
     }
     fn execute(&mut self, id: CommandId, command: AppCommand) -> Result<()> {
         match command {
+            AppCommand::RequestSoundArtwork {
+                request,
+                sound,
+                image,
+            } => self.start_sound_artwork_preview(id, request, sound, image)?,
+            AppCommand::CancelSoundArtworkPreview { request } => {
+                if self
+                    .view
+                    .soundboard_artwork
+                    .as_ref()
+                    .is_some_and(|preview| preview.request == request)
+                {
+                    self.drain_sound_artwork_preview();
+                }
+            }
             AppCommand::SetSoundArtwork { expected, source } => {
                 self.start_sound_artwork(id, expected, source)?
             }
@@ -347,6 +362,7 @@ impl Controller {
                 self.cancel_sound_import(import)?;
             }
             AppCommand::ReloadSoundboard => {
+                self.drain_sound_artwork_preview();
                 self.drain_sound_artwork();
                 self.cancel_pending(|key| *key == PendingKey::SoundboardGain);
                 self.view.soundboard_output = None;
@@ -1357,6 +1373,7 @@ impl Controller {
         self.cancel_calibration();
         self.drain_sound_import();
         self.drain_sound_artwork();
+        self.drain_sound_artwork_preview();
         self.drain_sound_waveform();
         if let Err(error) = self.stop_sound_playback() {
             self.issue("soundboard-playback", error);

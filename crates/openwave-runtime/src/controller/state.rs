@@ -14,6 +14,7 @@ mod mutations;
 mod mutes;
 mod scene;
 mod sound_artwork;
+mod sound_artwork_preview;
 mod sound_playback;
 mod sound_waveform;
 mod soundboard;
@@ -105,6 +106,7 @@ struct Controller {
     soundboard: Option<crate::soundboard::LibraryStore>,
     sound_import: Option<soundboard::ImportJob>,
     sound_artwork: Option<sound_artwork::ArtworkJob>,
+    sound_artwork_preview: Option<sound_artwork_preview::ArtworkPreviewJob>,
     sound_waveform: Option<sound_waveform::WaveformJob>,
     sound_player: Option<sound_playback::SoundPlayer>,
     sound_load: Option<sound_playback::LoadJob>,
@@ -280,6 +282,7 @@ impl Controller {
             soundboard,
             sound_import: None,
             sound_artwork: None,
+            sound_artwork_preview: None,
             sound_waveform: None,
             sound_player: None,
             sound_load: None,
@@ -329,6 +332,7 @@ impl Controller {
         while !self.stopped {
             self.poll_sound_import();
             self.poll_sound_artwork();
+            self.poll_sound_artwork_preview();
             self.poll_sound_waveform();
             self.poll_sound_playback();
             for _ in 0..256 {
@@ -369,6 +373,7 @@ impl Controller {
         }
         self.drain_sound_import();
         self.drain_sound_artwork();
+        self.drain_sound_artwork_preview();
         self.drain_sound_waveform();
         if let Err(error) = self.stop_sound_playback() {
             self.issue("soundboard-playback", error);

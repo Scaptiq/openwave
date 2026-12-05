@@ -1753,6 +1753,47 @@ fn soundboard_artwork_worker_publishes_and_reports_failures_without_starting_aud
             && snapshot.soundboard_artwork_import.is_none()
     });
     let pictured = f.handle.snapshot().soundboard.known().unwrap().sounds[0].clone();
+    let token = uuid::Uuid::new_v4().to_string();
+    let request = f.submit(AppCommand::RequestSoundArtwork {
+        request: token.clone(),
+        sound: pictured.id.clone(),
+        image: pictured.image.clone().unwrap(),
+    });
+    assert!(matches!(f.outcome(request), CommandOutcome::Applied { .. }));
+    f.wait_snapshot(|snapshot| {
+        snapshot.soundboard_artwork.as_ref().is_some_and(|preview| {
+            preview.request == token && preview.result.as_ref().is_some_and(Result::is_ok)
+        })
+    });
+    let preview = f
+        .handle
+        .snapshot()
+        .soundboard_artwork
+        .as_ref()
+        .unwrap()
+        .clone();
+    assert_eq!(preview.sound, pictured.id);
+    assert_eq!(Some(&preview.image), pictured.image.as_ref());
+    assert!(
+        preview
+            .result
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .starts_with(b"\x89PNG\r\n\x1a\n")
+    );
+    let stale_cancel = f.submit(AppCommand::CancelSoundArtworkPreview {
+        request: uuid::Uuid::new_v4().to_string(),
+    });
+    assert!(matches!(
+        f.outcome(stale_cancel),
+        CommandOutcome::Applied { .. }
+    ));
+    assert!(f.handle.snapshot().soundboard_artwork.is_some());
+    let cancel = f.submit(AppCommand::CancelSoundArtworkPreview { request: token });
+    assert!(matches!(f.outcome(cancel), CommandOutcome::Applied { .. }));
+    f.wait_snapshot(|snapshot| snapshot.soundboard_artwork.is_none());
     assert!(
         f.root
             .path()

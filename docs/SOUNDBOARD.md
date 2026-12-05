@@ -644,3 +644,12 @@ image mutations are disabled until completion. The GTK regression exercises
 remove availability, exact expected-image dispatch and active-import cancellation
 without sending commands during rendering. Native chooser interaction and Linux
 GTK execution remain unverified; thumbnail display is the next integration step.
+
+Image previews now have request-scoped controller commands and snapshot results.
+Only one bounded load is retained: a new UUID request cancels/joins its predecessor,
+and stale cancellation cannot clear the current result. The request names the
+sound and expected image hash; both are checked before loading and again when
+resolving. Preview cancellation does not clear unrelated Soundboard mutation
+errors. Reload and shutdown drain the worker. The controller test verifies PNG
+bytes, request/image identity and stale versus matching cancellation. Ten local
+model tests pass; Linux execution and thumbnail rendering remain outstanding.

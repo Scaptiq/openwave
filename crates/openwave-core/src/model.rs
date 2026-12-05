@@ -811,10 +811,18 @@ pub struct SoundWaveformPreview {
     pub result: Option<Result<Arc<crate::soundboard::Waveform>>>,
 }
 #[derive(Debug, Clone)]
+pub struct SoundArtworkPreview {
+    pub request: String,
+    pub sound: String,
+    pub image: String,
+    pub result: Option<Result<Arc<Vec<u8>>>>,
+}
+#[derive(Debug, Clone)]
 pub struct AppSnapshot {
     pub soundboard: Observation<Arc<crate::soundboard::library::Library>>,
     pub soundboard_import: Option<CommandId>,
     pub soundboard_artwork_import: Option<CommandId>,
+    pub soundboard_artwork: Option<Arc<SoundArtworkPreview>>,
     pub soundboard_loading: Option<String>,
     pub soundboard_voices: usize,
     pub soundboard_progress: Arc<Vec<crate::soundboard::VoiceProgress>>,
@@ -858,6 +866,7 @@ impl Default for AppSnapshot {
             soundboard_waveform: None,
             pending_soundboard_gain: None,
             soundboard_artwork_import: None,
+            soundboard_artwork: None,
             soundboard_can_undo: false,
             soundboard_can_redo: false,
             soundboard_output: None,
