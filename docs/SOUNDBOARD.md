@@ -635,3 +635,12 @@ audio start. It awaits Linux execution. Repository Actions and both workflows
 remain enabled, but recent pushes have no Actions check suites following the
 external cancellations; this is not successful CI evidence. UI selection and
 image display/loading integration are still required.
+
+Each sound's More menu now offers Choose/Change image and Remove image. The
+native file chooser filters PNG/JPEG/WebP/GIF; local file selections submit the
+captured expected sound to the guarded background import. Dismissal submits no
+change. Active image imports show status and a Cancel image import button, and
+image mutations are disabled until completion. The GTK regression exercises
+remove availability, exact expected-image dispatch and active-import cancellation
+without sending commands during rendering. Native chooser interaction and Linux
+GTK execution remain unverified; thumbnail display is the next integration step.

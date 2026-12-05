@@ -34,6 +34,7 @@ pub(crate) struct SoundboardWindow {
             Vec<(SourceId, String)>,
             bool,
             Option<CommandId>,
+            Option<CommandId>,
         )>,
     >,
     submit: Submit,
@@ -118,6 +119,47 @@ mod tests {
         snapshot.soundboard_can_redo = false;
         view.render(Arc::new(snapshot.clone()));
         assert!(!view.undo.is_sensitive() && !view.redo.is_sensitive());
+        let image_menu = || {
+            descendants::<gtk::MenuButton>(&view.window)
+                .into_iter()
+                .find(|button| button.widget_name() == "soundboard-arrange-applause")
+                .unwrap()
+        };
+        let _ = gtk::prelude::WidgetExt::activate_action(&image_menu(), "sound.clear-image", None);
+        assert!(
+            commands.borrow().is_empty(),
+            "no image means no remove action"
+        );
+        let mut pictured = snapshot.clone();
+        let mut pictured_library = (**pictured.soundboard.known().unwrap()).clone();
+        pictured_library.sounds[0].image = Some("b".repeat(64));
+        pictured.soundboard = Observation::Known(Arc::new(pictured_library));
+        view.render(Arc::new(pictured.clone()));
+        gtk::prelude::WidgetExt::activate_action(&image_menu(), "sound.clear-image", None).unwrap();
+        assert!(
+            matches!(commands.borrow_mut().remove(0), AppCommand::ClearSoundArtwork { expected }
+            if expected.id == "applause" && expected.image == Some("b".repeat(64)))
+        );
+        pictured.soundboard_artwork_import = Some(CommandId(123));
+        view.render(Arc::new(pictured));
+        let _ = gtk::prelude::WidgetExt::activate_action(&image_menu(), "sound.clear-image", None);
+        assert!(
+            commands.borrow().is_empty(),
+            "image edits are disabled while importing"
+        );
+        assert!(view.status.text().contains("Importing sound image"));
+        descendants::<gtk::Button>(&view.window)
+            .into_iter()
+            .find(|button| button.widget_name() == "soundboard-cancel-image")
+            .unwrap()
+            .emit_clicked();
+        assert!(matches!(
+            commands.borrow_mut().remove(0),
+            AppCommand::CancelSoundArtwork {
+                import: CommandId(123)
+            }
+        ));
+        view.render(Arc::new(snapshot.clone()));
         assert!(!play().is_sensitive());
         snapshot.soundboard_output = Some(NodeIdentity {
             server_cookie: 7,
@@ -657,6 +699,49 @@ impl SoundboardWindow {
             }
         });
     }
+    fn choose_artwork(self: &Rc<Self>, expected: openwave_core::soundboard::library::Sound) {
+        if self.chooser_open.replace(true) {
+            return;
+        }
+        let chooser = gtk::FileDialog::builder()
+            .title(format!("Choose image for {}", expected.name))
+            .build();
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("Images (PNG, JPEG, WebP or GIF, up to 8 MiB)"));
+        for suffix in ["png", "jpg", "jpeg", "webp", "gif"] {
+            filter.add_suffix(suffix);
+        }
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&filter);
+        chooser.set_filters(Some(&filters));
+        chooser.set_default_filter(Some(&filter));
+        let weak = Rc::downgrade(self);
+        chooser.open(Some(&self.window), gio::Cancellable::NONE, move |result| {
+            let Some(view) = weak.upgrade() else {
+                return;
+            };
+            view.chooser_open.set(false);
+            if view.latest.borrow().lifecycle != Lifecycle::Running {
+                return;
+            }
+            match result {
+                Ok(file) => {
+                    let Some(source) = file.path() else {
+                        view.status
+                            .set_text("Choose an image stored on this computer.");
+                        return;
+                    };
+                    (view.submit)(AppCommand::SetSoundArtwork { expected, source });
+                }
+                Err(error)
+                    if error.matches(gtk::DialogError::Dismissed)
+                        || error.matches(gtk::DialogError::Cancelled) => {}
+                Err(error) => view
+                    .status
+                    .set_text(&format!("Could not choose the sound image: {error}")),
+            }
+        });
+    }
     pub fn render(self: &Rc<Self>, snapshot: Arc<AppSnapshot>) {
         *self.latest.borrow_mut() = snapshot.clone();
         self.render_progress(&snapshot);
@@ -710,6 +795,8 @@ impl SoundboardWindow {
             issue.message.clone()
         } else if snapshot.soundboard_import.is_some() {
             "Importing sound?".into()
+        } else if snapshot.soundboard_artwork_import.is_some() {
+            "Importing sound image…".into()
         } else if !available {
             "Choose an available app channel for playback. Add an app source in the mixer if needed.".into()
         } else if snapshot.soundboard_voices > 0 {
@@ -727,6 +814,7 @@ impl SoundboardWindow {
             sources.clone(),
             can_play,
             snapshot.soundboard_import,
+            snapshot.soundboard_artwork_import,
         );
         if self.key.borrow().as_ref() == Some(&key) {
             return;
@@ -899,6 +987,13 @@ impl SoundboardWindow {
             cancel.connect_clicked(move |_| submit(AppCommand::CancelSoundImport { import }));
             self.body.append(&cancel);
         }
+        if let Some(import) = snapshot.soundboard_artwork_import {
+            let cancel = gtk::Button::with_label("Cancel image import");
+            cancel.set_widget_name("soundboard-cancel-image");
+            let submit = self.submit.clone();
+            cancel.connect_clicked(move |_| submit(AppCommand::CancelSoundArtwork { import }));
+            self.body.append(&cancel);
+        }
         if library.sounds.is_empty() {
             let empty = adw::StatusPage::builder()
                 .icon_name("audio-x-generic-symbolic")
@@ -1059,6 +1154,35 @@ impl SoundboardWindow {
                 row.add_suffix(&stop);
                 let actions = gio::SimpleActionGroup::new();
                 let menu = gio::Menu::new();
+                let choose_image = gio::SimpleAction::new("choose-image", None);
+                choose_image.set_enabled(snapshot.soundboard_artwork_import.is_none());
+                let (owner, expected) = (Rc::downgrade(self), sound.clone());
+                choose_image.connect_activate(move |_, _| {
+                    if let Some(view) = owner.upgrade() {
+                        view.choose_artwork(expected.clone());
+                    }
+                });
+                actions.add_action(&choose_image);
+                menu.append(
+                    Some(if sound.image.is_some() {
+                        "Change image…"
+                    } else {
+                        "Choose image…"
+                    }),
+                    Some("sound.choose-image"),
+                );
+                let clear_image = gio::SimpleAction::new("clear-image", None);
+                clear_image.set_enabled(
+                    sound.image.is_some() && snapshot.soundboard_artwork_import.is_none(),
+                );
+                let (submit, expected) = (self.submit.clone(), sound.clone());
+                clear_image.connect_activate(move |_, _| {
+                    submit(AppCommand::ClearSoundArtwork {
+                        expected: expected.clone(),
+                    })
+                });
+                actions.add_action(&clear_image);
+                menu.append(Some("Remove image"), Some("sound.clear-image"));
                 for (name, label, enabled, before) in [
                     (
                         "up",
