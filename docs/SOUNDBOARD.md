@@ -64,8 +64,8 @@ settings; media identity/length forgery remains rejected. Controller and GTK
 editor regressions passed, and `soundboard-editor.png` was inspected.
 Category shuffle, per-sound progress, foreground shortcuts and category UI have
 subsequently passed installed Linux checks (evidence below). Waveform rendering
-has passed source compilation; installed rendering and edge-drag acceptance are
-still pending. Custom images, background shortcuts, undo/redo, media backup,
+has passed installed GTK tests and visual inspection; edge-drag acceptance is
+still pending. Custom images, background shortcuts, undo/redo acceptance, media backup,
 Stream Deck integration and MyInstants import remain gaps.
 
 Missing metadata is not seeded on read. Corrupt, oversized and nonregular files
@@ -545,7 +545,12 @@ injects a bounded sequence of real X11 pointer events into the mapped editor,
 checks the resulting Start position against the delivered pixel displacement,
 and confirms that End and submitted commands stay unchanged. Installed execution
 of this addition remains pending. Preview revision
-`2d25af6` passed Nix source build `47448776246`; its installed test is still running.
+`2d25af6` passed Nix source build `47448776246` and full Tests run `47448776193`.
+The latter passed 34 GTK cases including waveform request/retry/cancellation,
+installed Soundboard PCM and restart PCM at 0.00025. Its actual waveform editor
+capture was inspected: source envelope, selection shading and boundaries are
+visible without overlap; numeric range controls remain below in the scrolling
+editor. This predates direct dragging and does not establish pointer acceptance.
 
 The library store now retains in-session undo/redo snapshots of successfully
 committed metadata and imports. History is capped at 64 snapshots and 16 MiB of
@@ -562,8 +567,10 @@ Soundboard command issues; stopping audio does not imply a failed save succeeded
 Snapshots expose history availability and the Soundboard has Undo/Redo buttons
 with playback-stop tooltips. Controller tests cover stale requests, durable
 undo/redo and history clearing on reload; GTK tests cover availability and exact
-command dispatch without mutation during rendering. Linux execution and visual
-acceptance of these additions are pending.
+command dispatch without mutation during rendering. Nix source run `47450578168`
+passed the controller stale-request/durable-restoration test and both store
+history regressions. Installed GTK execution and visual acceptance of the new
+controls are still pending.
 
 Public `undo-soundboard` and `redo-soundboard` actions now use the current
 snapshot as their expected-library guard, and the Soundboard JSON exposes
