@@ -33,6 +33,29 @@ allow the observations to be reproduced independently of their retention.
 
 ## Next evidence required
 
+## Managed caller trace (2026-12-05)
+
+The installed `Elgato.WaveLink.AppLogic.dll` was parsed as metadata and IL
+without executing it. `WaveDeviceParameterHandler.GetParameter` and
+`SetParameter` expose separate parameters named `IsXLR1DetectionOff` and
+`IsXLR2DetectionOff`. Both branches pass the handler's `WaveDeviceType`,
+input ID, and parameter-specific boolean through `DeviceSupportService`.
+`SetMicDetectionDisabledForHandle` obtains the key with
+`DeviceSettingKeys.GetKeyForParameter` and sends it to the generic
+`IAudioEngine.SetBoolValueForKey` API. The settings-key table constructs both
+parameter names from the common `Input` session namespace and
+`kSessionFieldMicDetectionDisabled` (whose native value is
+`/mic_detection_disabled`).
+
+This establishes Wave Link's managed model: the same generic session field is
+addressed through separately named XLR1/XLR2 parameters, with device type and
+input ID supplied to the engine. It does not show which device family is
+selected for the physical Wave XLR MK.2, nor how the engine serializes that
+parameter to USB. Therefore it still does not justify assigning an MK.2
+register, byte, or bit. The per-input UI-level distinction is stronger
+evidence than the earlier native-string inspection alone, but is not a wire
+mapping.
+
 Native export follow-up: REA identified `EWLWAudioEngine.dll` as x86-64 PE,
 SHA-256 `2598f191546ef40e66e76b567bb8b72edd58dc189ca91b7390252b2e9bf4200d`.
 Its configured objdump operation was unavailable (`ERR_REA_WINDOWS_NATIVE`).
