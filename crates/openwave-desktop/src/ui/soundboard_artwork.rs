@@ -347,18 +347,35 @@ mod tests {
             AppCommand::RequestSoundArtwork { request, .. } => request,
             _ => panic!("expected retry"),
         };
+        let pixels: Vec<u8> = (0..512 * 256)
+            .flat_map(|pixel| {
+                if pixel % 512 < 256 {
+                    [30u8, 120, 200, 255]
+                } else {
+                    [200u8, 80, 40, 255]
+                }
+            })
+            .collect();
         let texture = gtk::gdk::MemoryTexture::new(
-            2,
-            1,
+            512,
+            256,
             gtk::gdk::MemoryFormat::R8g8b8a8,
-            &glib::Bytes::from(&[30u8, 120, 200, 255, 200, 80, 40, 255][..]),
-            8,
+            &glib::Bytes::from_owned(pixels),
+            512 * 4,
         );
         let png = Arc::new(texture.save_to_png_bytes().as_ref().to_vec());
         publish(request, Ok(png.clone()));
         assert_ne!(image.storage_type(), gtk::ImageType::Paintable);
         publish(retry.clone(), Ok(png));
         assert_eq!(image.storage_type(), gtk::ImageType::Paintable);
+        for orientation in [gtk::Orientation::Horizontal, gtk::Orientation::Vertical] {
+            let (minimum, natural, _, _) = image.measure(orientation, -1);
+            assert_eq!(
+                (minimum, natural),
+                (40, 40),
+                "large source textures must not enlarge the thumbnail slot"
+            );
+        }
         assert!(
             matches!(commands.borrow_mut().remove(0), AppCommand::CancelSoundArtworkPreview { request } if request == retry)
         );
@@ -392,6 +409,22 @@ mod tests {
         let pending = match commands.borrow_mut().remove(0) {
             AppCommand::RequestSoundArtwork { request, .. } => request,
             _ => panic!("expected a fresh image request"),
+        };
+        images.0.borrow_mut().pending_since = Some(Instant::now() - Duration::from_secs(31));
+        pump();
+        assert!(matches!(commands.borrow_mut().remove(0),
+            AppCommand::CancelSoundArtworkPreview { request } if request == pending));
+        assert!(button.tooltip_text().unwrap().contains("timed out"));
+        pump();
+        assert!(
+            commands.borrow().is_empty(),
+            "a timeout waits for an explicit retry"
+        );
+        button.emit_clicked();
+        pump();
+        let pending = match commands.borrow_mut().remove(0) {
+            AppCommand::RequestSoundArtwork { request, .. } => request,
+            _ => panic!("expected retry after timeout"),
         };
         let mut unavailable = (**current.borrow()).clone();
         unavailable.soundboard = openwave_core::model::Observation::Unknown(

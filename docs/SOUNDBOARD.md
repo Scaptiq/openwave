@@ -673,3 +673,9 @@ new requests when the library observation is unavailable. The GTK case covers
 that transition and verifies no repeated requests while unavailable. These fixes
 remain unexecuted under Linux; neither static review nor formatting substitutes
 for the missing build/UI run.
+
+The thumbnail GTK fixture now uses a 512 x 256 source texture and requires the
+image widget's minimum and natural sizes to remain 40 x 40. It also advances the
+pending-request clock beyond 30 seconds, checks cancellation and retry feedback,
+and verifies that a timeout does not automatically resubmit. This is additional
+test coverage awaiting execution, not visual or runtime acceptance.
