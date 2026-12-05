@@ -1273,6 +1273,7 @@ dependencies = [
  "env_logger",
  "gio",
  "glib",
+ "image",
  "indexmap",
  "log",
  "openwave-core",

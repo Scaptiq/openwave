@@ -602,3 +602,15 @@ image dependency uses only the four selected codecs; see
 https://docs.rs/image/0.25.10/image/struct.ImageReader.html for the decoding API.
 Managed artwork storage, controller integration, file selection and presentation
 are still missing; this is not yet a user-visible image feature.
+
+Artwork now has a runtime preparation/publication split. Preparation reads a
+bounded regular file without following its final symlink and normalizes it on
+the caller's worker. Publication rechecks the full expected sound and library
+root, stores the canonical PNG by SHA-256 in private `soundboard-images`, then
+commits the reference through the normal transaction/history path. Existing
+damaged entries are rejected without overwrite. Clearing a picture retains its
+managed bytes for undo/redo. Failed metadata publication can leave an unreferenced
+image, as with audio imports; garbage collection is not yet implemented.
+A Linux regression covers stale edits, original preservation, stored dimensions,
+clear/undo/redo, persistence, corrupt content, source symlinks and cancellation.
+Controller jobs, loading stored images and UI integration remain outstanding.

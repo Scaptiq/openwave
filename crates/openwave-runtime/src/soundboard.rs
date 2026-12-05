@@ -1,5 +1,6 @@
 //! Managed media staging. A staged blob is not a playable library entry until
 //! a decoder has verified its content and measured its decoded frame count.
+mod artwork;
 mod decode;
 mod library;
 mod output;
@@ -7,7 +8,8 @@ mod session;
 mod worker;
 pub use decode::{DecodeBudget, DecodedMedia, decode_media, decode_media_in};
 pub use library::{
-    ImportPlan, LibraryStore, PlaybackPlan, PreparedImport, PreparedPlayback, PreparedWaveform,
+    ArtworkPlan, ImportPlan, LibraryStore, PlaybackPlan, PreparedArtwork, PreparedImport,
+    PreparedPlayback, PreparedWaveform,
 };
 use openwave_core::model::{OperationError, Result};
 pub use output::PlaybackOutput;
@@ -95,6 +97,30 @@ pub fn stage_media(source: &Path, assets: &Path) -> Result<StagedAsset> {
         ));
     }
     let input = regular(source)?;
+    let directory = asset_directory(assets)?;
+    let mut temporary = tempfile::Builder::new()
+        .prefix(".import-")
+        .tempfile_in(assets)?;
+    let asset = copy_hash(input, temporary.as_file_mut())?;
+    temporary.as_file().sync_all()?;
+    let destination = assets.join(&asset.id);
+    match temporary.persist_noclobber(&destination) {
+        Ok(_) => {}
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let existing = copy_hash(regular(&destination)?, std::io::sink())?;
+            if existing != asset {
+                return Err(OperationError::invalid(
+                    "Existing soundboard asset does not match its content hash",
+                ));
+            }
+        }
+        Err(error) => return Err(error.error.into()),
+    }
+    directory.sync_all()?;
+    Ok(asset)
+}
+
+fn asset_directory(assets: &Path) -> Result<File> {
     match fs::DirBuilder::new().mode(0o700).create(assets) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -114,27 +140,7 @@ pub fn stage_media(source: &Path, assets: &Path) -> Result<StagedAsset> {
             "Soundboard assets require a private owned directory",
         ));
     }
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".import-")
-        .tempfile_in(assets)?;
-    let asset = copy_hash(input, temporary.as_file_mut())?;
-    temporary.as_file().sync_all()?;
-    let destination = assets.join(&asset.id);
-    match temporary.persist_noclobber(&destination) {
-        Ok(_) => {}
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
-            // Reuse only proven content; never overwrite a damaged/foreign entry.
-            let existing = copy_hash(regular(&destination)?, std::io::sink())?;
-            if existing != asset {
-                return Err(OperationError::invalid(
-                    "Existing soundboard asset does not match its content hash",
-                ));
-            }
-        }
-        Err(error) => return Err(error.error.into()),
-    }
-    directory.sync_all()?;
-    Ok(asset)
+    Ok(directory)
 }
 
 #[cfg(test)]

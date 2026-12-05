@@ -87,6 +87,59 @@ impl LibraryStore {
         &self.library
     }
 
+    pub fn plan_artwork(&self, expected: &Sound) -> Result<ArtworkPlan> {
+        self.require_sound(expected)?;
+        Ok(ArtworkPlan {
+            root: self.root.clone(),
+            expected: expected.clone(),
+        })
+    }
+
+    fn require_sound(&self, expected: &Sound) -> Result<()> {
+        if self
+            .library
+            .sounds
+            .iter()
+            .find(|sound| sound.id == expected.id)
+            != Some(expected)
+        {
+            return Err(OperationError::new(
+                ErrorCode::Busy,
+                "Sound changed; reopen its image settings",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn commit_artwork(&mut self, prepared: PreparedArtwork, cancel: &AtomicBool) -> Result<()> {
+        check_cancel(cancel)?;
+        if prepared.root != self.root {
+            return Err(OperationError::invalid(
+                "Sound image belongs to a different library",
+            ));
+        }
+        self.require_sound(&prepared.expected)?;
+        let id = super::artwork::stage(&prepared.artwork, &self.root.join("soundboard-images"))?;
+        check_cancel(cancel)?;
+        self.set_artwork(&prepared.expected, Some(id))
+    }
+
+    pub fn clear_artwork(&mut self, expected: &Sound) -> Result<()> {
+        self.set_artwork(expected, None)
+    }
+
+    fn set_artwork(&mut self, expected: &Sound, image: Option<String>) -> Result<()> {
+        self.require_sound(expected)?;
+        let mut candidate = self.library.clone();
+        candidate
+            .sounds
+            .iter_mut()
+            .find(|sound| sound.id == expected.id)
+            .unwrap()
+            .image = image;
+        self.publish(candidate)
+    }
+
     fn publish(&mut self, candidate: Library) -> Result<()> {
         let previous = self.library.encode()?;
         let changed = candidate != self.library;
@@ -353,6 +406,26 @@ pub struct ImportPlan {
     root: PathBuf,
     sound: Sound,
 }
+pub struct ArtworkPlan {
+    root: PathBuf,
+    expected: Sound,
+}
+pub struct PreparedArtwork {
+    root: PathBuf,
+    expected: Sound,
+    artwork: openwave_core::soundboard::artwork::Artwork,
+}
+impl ArtworkPlan {
+    pub fn prepare(self, source: &Path, cancel: &AtomicBool) -> Result<PreparedArtwork> {
+        check_cancel(cancel)?;
+        let artwork = super::artwork::selected(source, || check_cancel(cancel))?;
+        Ok(PreparedArtwork {
+            root: self.root,
+            expected: self.expected,
+            artwork,
+        })
+    }
+}
 pub struct PreparedImport {
     root: PathBuf,
     sound: Sound,
@@ -477,6 +550,116 @@ impl ImportPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn artwork_publication_is_guarded_reversible_and_never_overwrites_corruption() {
+        use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+        let root = tempfile::tempdir().unwrap();
+        let mut store = LibraryStore::open(root.path()).unwrap();
+        let mut library = store.current().clone();
+        library.sounds.push(Sound {
+            id: "image-test".into(),
+            name: "Reaction".into(),
+            category: None,
+            asset: "a".repeat(64),
+            image: None,
+            frames: 48000,
+            shortcut: None,
+            playback: Playback {
+                mode: PlaybackMode::PlayStop,
+                start: 0,
+                end: 48000,
+                fade_in: 0,
+                fade_out: 0,
+                gain: 1.0,
+            },
+        });
+        store.publish(library).unwrap();
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(3, 2, Rgba([10, 20, 30, 128])))
+            .write_to(&mut bytes, ImageFormat::Png)
+            .unwrap();
+        let source = root.path().join("selected.png");
+        std::fs::write(&source, bytes.get_ref()).unwrap();
+        let active = AtomicBool::new(false);
+        let expected = store.current().sounds[0].clone();
+        let prepared = store
+            .plan_artwork(&expected)
+            .unwrap()
+            .prepare(&source, &active)
+            .unwrap();
+        let mut renamed = store.current().clone();
+        renamed.sounds[0].name = "Renamed".into();
+        store.save_metadata(renamed).unwrap();
+        assert!(store.commit_artwork(prepared, &active).is_err());
+        assert!(!root.path().join("soundboard-images").exists());
+        let expected = store.current().sounds[0].clone();
+        let prepared = store
+            .plan_artwork(&expected)
+            .unwrap()
+            .prepare(&source, &active)
+            .unwrap();
+        store.commit_artwork(prepared, &active).unwrap();
+        let image = store.current().sounds[0].image.clone().unwrap();
+        let managed = root.path().join("soundboard-images").join(&image);
+        let stored = std::fs::read(&managed).unwrap();
+        assert_eq!(std::fs::read(&source).unwrap(), *bytes.get_ref());
+        assert_eq!(
+            openwave_core::soundboard::artwork::normalize(&stored, || Ok(()))
+                .unwrap()
+                .dimensions(),
+            (3, 2)
+        );
+        store.undo().unwrap();
+        assert!(store.current().sounds[0].image.is_none());
+        store.redo().unwrap();
+        assert_eq!(
+            store.current().sounds[0].image.as_deref(),
+            Some(image.as_str())
+        );
+        let expected = store.current().sounds[0].clone();
+        store.clear_artwork(&expected).unwrap();
+        assert!(store.current().sounds[0].image.is_none());
+        assert_eq!(
+            std::fs::read(&managed).unwrap(),
+            stored,
+            "history retains managed images"
+        );
+        store.undo().unwrap();
+        assert_eq!(
+            LibraryStore::open(root.path()).unwrap().current().sounds[0].image,
+            Some(image)
+        );
+        let expected = store.current().sounds[0].clone();
+        let prepared = store
+            .plan_artwork(&expected)
+            .unwrap()
+            .prepare(&source, &active)
+            .unwrap();
+        let metadata = std::fs::read(root.path().join("soundboard.json")).unwrap();
+        std::fs::write(&managed, b"damaged image").unwrap();
+        assert!(store.commit_artwork(prepared, &active).is_err());
+        assert_eq!(std::fs::read(&managed).unwrap(), b"damaged image");
+        assert_eq!(
+            std::fs::read(root.path().join("soundboard.json")).unwrap(),
+            metadata
+        );
+        let linked = root.path().join("linked.png");
+        std::os::unix::fs::symlink(&source, &linked).unwrap();
+        assert!(
+            store
+                .plan_artwork(&expected)
+                .unwrap()
+                .prepare(&linked, &active)
+                .is_err()
+        );
+        assert!(
+            store
+                .plan_artwork(&expected)
+                .unwrap()
+                .prepare(&source, &AtomicBool::new(true))
+                .is_err()
+        );
+    }
     #[test]
     fn history_restores_committed_metadata_and_branches_only_after_success() {
         let root = tempfile::tempdir().unwrap();
