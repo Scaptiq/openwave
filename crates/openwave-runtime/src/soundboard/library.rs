@@ -186,6 +186,9 @@ impl LibraryStore {
             self.undo.push_back(previous);
             self.redo.clear();
             self.trim_history();
+            // Collection is maintenance after the durable metadata commit.
+            // A cleanup error must not report the already-saved edit as failed.
+            let _ = self.collect_unused_artwork();
         }
         Ok(())
     }
@@ -265,6 +268,8 @@ impl LibraryStore {
         source.pop_back();
         destination.push_back(current);
         self.trim_history();
+        // History now contains exactly the snapshots that can still be restored.
+        let _ = self.collect_unused_artwork();
         Ok(())
     }
 
