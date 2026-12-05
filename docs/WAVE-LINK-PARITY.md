@@ -1,9 +1,13 @@
 # Wave Link parity acceptance record
 
-Updated 2026-12-04. This fork is **not yet feature-complete** relative to Wave Link.
+Updated 2026-12-05. This fork is **not yet feature-complete** relative to Wave Link.
 The target remains a usable Linux equivalent with verified Wave XLR MK.2 support,
 not just settings-byte compatibility. A passing software test does not establish
 hardware behavior or acoustic equivalence.
+
+The early Soundboard implementation notes immediately below are historical
+milestones and have been superseded by the current-release table and acceptance
+matrix farther down this document.
 
 ## Latest completed integration acceptance
 
@@ -49,7 +53,8 @@ The behavior baseline was rechecked against Elgato's
 [Soundboard guide](https://www.elgato.com/ca/en/explorer/products/wave/how-to-make-a-free-soundboard/):
 four retrigger modes, category shuffle without repeats within a cycle, foreground
 and optional background shortcuts, channel routing, seven import formats and
-a 50 MB per-file limit. Those additional requirements remain in scope.
+a 50 MB per-file limit. Their implementation and hardware/installed acceptance
+are tracked in the current-release table and acceptance matrix below.
 
 Installed run 47421178702 at `0d0ae2b` failed the restore-dialog regression at
 its generic GTK observation deadline. The retained preview screenshot verifies
@@ -820,7 +825,7 @@ adds capabilities beyond the initial baseline:
 
 | Requirement | Remaining acceptance |
 |---|---|
-| Soundboard | Import, numeric trim/fades, four playback modes, categories/order, shuffle, progress, foreground shortcuts, waveform/drag and undo/redo playback have installed Linux coverage. Image selection, managed storage, controller handling and on-demand thumbnails are implemented; their Linux build/GTK/visual acceptance is pending. Background shortcuts, media backup, Stream Deck and MyInstants integration remain incomplete. Output uses an owned app channel and its mix routing; full routing parity still needs acceptance. See `SOUNDBOARD.md` for scoped evidence. |
+| Soundboard | Import, numeric trim/fades, four playback modes, categories/order, shuffle, progress, foreground shortcuts, waveform/drag and undo/redo playback have installed Linux coverage. Image selection, managed storage, controller handling and on-demand thumbnails are implemented; their Linux build/GTK/visual acceptance is pending. Background shortcuts now use the XDG GlobalShortcuts portal with an opt-in library setting, duplicate-shortcut filtering and visible availability status; portal and Linux acceptance remain pending. Media backup, Stream Deck and MyInstants integration remain incomplete. Output uses an owned app channel and its mix routing; full routing parity still needs acceptance. See `SOUNDBOARD.md` for scoped evidence. |
 | Smart Switch | User-ordered output preference with automatic disconnect/reconnect selection. Explicit output lists alone do not satisfy this. |
 | Audio Flow | Interactive signal tracing and routing/mute issue explanations. Diagnostics alone do not satisfy this. |
 | Wave Cast | Bidirectional network transport of five mixes and remote configuration. A separate paid Elgato component; equivalent functionality remains an explicit gap. |
