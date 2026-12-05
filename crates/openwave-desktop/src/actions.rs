@@ -18,6 +18,7 @@ pub struct ActionCallbacks {
 
 pub struct ActionRegistry {
     shortcuts: crate::sound_shortcuts::SoundShortcuts,
+    background_shortcuts: Rc<crate::global_shortcuts::BackgroundShortcuts>,
     snapshot: gio::SimpleAction,
     groups: gio::SimpleAction,
     prepare: gio::SimpleAction,
@@ -139,6 +140,7 @@ impl ActionRegistry {
         app.add_action(&prepare);
         let registry = Self {
             shortcuts: crate::sound_shortcuts::SoundShortcuts::new(app),
+            background_shortcuts: crate::global_shortcuts::BackgroundShortcuts::new(app),
             snapshot,
             groups,
             prepare,
@@ -150,6 +152,7 @@ impl ActionRegistry {
 
     pub fn refresh(&self, snapshot: &AppSnapshot) {
         self.shortcuts.refresh(snapshot);
+        self.background_shortcuts.refresh(snapshot);
         if self.revision.get() == Some(snapshot.revision) {
             return;
         }

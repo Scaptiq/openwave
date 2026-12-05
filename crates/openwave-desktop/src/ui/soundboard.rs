@@ -25,7 +25,10 @@ pub(crate) struct SoundboardWindow {
     redo: gtk::Button,
     gain: SnapshotScale<()>,
     multiple: gtk::CheckButton,
+    background: gtk::CheckButton,
+    background_status: gtk::Label,
     rendered_multiple: Cell<Option<bool>>,
+    rendered_background: Cell<Option<bool>>,
     updating: Rc<Cell<bool>>,
     chooser_open: Cell<bool>,
     latest: RefCell<Arc<AppSnapshot>>,
@@ -592,6 +595,16 @@ impl SoundboardWindow {
             }
         });
         settings.append(&multiple);
+        let background =
+            gtk::CheckButton::with_label("Use shortcuts while OpenWave is in the background");
+        background.set_widget_name("soundboard-background-shortcuts");
+        let background_status = gtk::Label::builder()
+            .wrap(true)
+            .xalign(0.0)
+            .visible(false)
+            .build();
+        settings.append(&background);
+        settings.append(&background_status);
         content.append(&settings);
         let body = gtk::Box::new(gtk::Orientation::Vertical, 18);
         body.set_margin_start(20);
@@ -614,7 +627,10 @@ impl SoundboardWindow {
             redo,
             gain,
             multiple,
+            background,
+            background_status,
             rendered_multiple: Cell::new(None),
+            rendered_background: Cell::new(None),
             updating,
             chooser_open: Cell::new(false),
             latest: RefCell::new(snapshot.clone()),
@@ -622,6 +638,36 @@ impl SoundboardWindow {
             progress_rows: RefCell::new(HashMap::new()),
             active_rows: RefCell::new(HashSet::new()),
             submit,
+        });
+        let weak = Rc::downgrade(&view);
+        if let Some(action) = view
+            .window
+            .application()
+            .and_then(|app| app.lookup_action("background-shortcuts-status"))
+            .and_then(|action| action.downcast::<gio::SimpleAction>().ok())
+        {
+            action.connect_notify_local(Some("state"), move |_, _| {
+                if let Some(view) = weak.upgrade() {
+                    view.refresh_background_status();
+                }
+            });
+        }
+        view.refresh_background_status();
+        let weak = Rc::downgrade(&view);
+        view.background.connect_toggled(move |check| {
+            let Some(view) = weak.upgrade() else { return };
+            if view.updating.get() {
+                return;
+            }
+            let Some(library) = view.latest.borrow().soundboard.known().cloned() else {
+                return;
+            };
+            let mut next = (*library).clone();
+            next.background_shortcuts = check.is_active();
+            (view.submit)(AppCommand::UpdateSoundboard {
+                expected: library,
+                library: Arc::new(next),
+            });
         });
         let weak = Rc::downgrade(&view);
         view.import.connect_clicked(move |_| {
@@ -651,6 +697,19 @@ impl SoundboardWindow {
         }
         view
     }
+    fn refresh_background_status(&self) {
+        let status = self
+            .window
+            .application()
+            .and_then(|app| app.lookup_action("background-shortcuts-status"))
+            .and_then(|action| action.downcast::<gio::SimpleAction>().ok())
+            .and_then(|action| action.state())
+            .and_then(|state| state.get::<String>())
+            .unwrap_or_default();
+        self.background_status.set_text(&status);
+        self.background_status.set_visible(!status.is_empty());
+    }
+
     fn choose_sound(self: &Rc<Self>) {
         if self.chooser_open.replace(true) {
             return;
@@ -760,6 +819,7 @@ impl SoundboardWindow {
             .set_sensitive(editable && snapshot.soundboard_can_redo);
         self.gain.widget.set_sensitive(editable);
         self.multiple.set_sensitive(editable);
+        self.background.set_sensitive(editable);
         self.gain.render(snapshot.soundboard.known().map(|library| {
             (
                 (),
@@ -770,6 +830,15 @@ impl SoundboardWindow {
             if self.rendered_multiple.replace(Some(library.multiple)) != Some(library.multiple) {
                 self.updating.set(true);
                 self.multiple.set_active(library.multiple);
+                self.updating.set(false);
+            }
+            if self
+                .rendered_background
+                .replace(Some(library.background_shortcuts))
+                != Some(library.background_shortcuts)
+            {
+                self.updating.set(true);
+                self.background.set_active(library.background_shortcuts);
                 self.updating.set(false);
             }
         }

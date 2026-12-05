@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod app;
+mod global_shortcuts;
 pub mod icons;
 mod sound_shortcuts;
 pub mod tray;
