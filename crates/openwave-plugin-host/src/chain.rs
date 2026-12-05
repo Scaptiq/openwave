@@ -13,6 +13,9 @@ pub struct ChainRequest {
     pub channels: usize,
     pub block_size: usize,
     pub effects: Vec<Entry>,
+    /// Publish this live hardware-input chain as an additional capture source.
+    #[serde(default)]
+    pub publish_capture_source: bool,
     #[serde(skip)]
     pub legacy: bool,
 }
@@ -34,6 +37,7 @@ impl ChainRequest {
                 sample_rate: single.sample_rate,
                 channels: single.channels,
                 block_size: single.block_size,
+                publish_capture_source: false,
                 legacy: true,
                 effects: vec![Entry {
                     id: "effect-0".into(),
@@ -202,6 +206,7 @@ impl Chain {
             channels: self.channels,
             block_size: self.capacity,
             effects,
+            publish_capture_source: false,
             legacy: false,
         })
     }

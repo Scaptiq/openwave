@@ -458,6 +458,7 @@ impl GraphBackend for FakeBackend {
         path: &Path,
         name: &str,
         owner: &str,
+        _description: &str,
     ) -> Result<Box<dyn RoutingChild>> {
         let request: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(request["channels"], 2);

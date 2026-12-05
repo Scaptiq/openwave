@@ -195,10 +195,11 @@ static const struct pw_filter_events events = {
     .remove_buffer = remove_buffer
 };
 
-int openwave_plugin_filter(const char *name, const char *owner, unsigned channels,
-        unsigned rate, unsigned capacity, unsigned latency,
+int openwave_plugin_filter(const char *name, const char *owner, const char *description,
+        unsigned channels,
+        unsigned rate, unsigned capacity, unsigned latency, unsigned publish_capture_source,
         process_fn callback, void *userdata) {
-    if (!name || !owner || !callback || channels < 1 || channels > 2 || !capacity ||
+    if (!name || !owner || !description || !callback || channels < 1 || channels > 2 || !capacity ||
             capacity > INT32_MAX / sizeof(float)) return 1;
     struct worker worker = {.channels = channels, .rate = rate, .capacity = capacity,
         .process = callback, .userdata = userdata, .status = 1};
@@ -209,10 +210,13 @@ int openwave_plugin_filter(const char *name, const char *owner, unsigned channel
     if (!worker.loop) { pw_deinit(); return 1; }
     char node_rate[32];
     snprintf(node_rate, sizeof(node_rate), "1/%u", rate);
+    const char *media_class = publish_capture_source ? "Audio/Source" : "Filter";
+    const char *media_category = publish_capture_source ? "Capture" : "Filter";
+    const char *media_role = publish_capture_source ? "Communication" : "DSP";
     worker.filter = pw_filter_new_simple(pw_main_loop_get_loop(worker.loop), name,
-        pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Filter",
-            PW_KEY_MEDIA_ROLE, "DSP", PW_KEY_NODE_NAME, name,
-            "node.description", "OpenWave VST3", "node.autoconnect", "false",
+        pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, media_category,
+            PW_KEY_MEDIA_ROLE, media_role, "media.class", media_class, PW_KEY_NODE_NAME, name,
+            "node.description", description, "node.autoconnect", "false",
             "node.virtual", "true", "node.rate", node_rate,
             "openwave.owner", owner, NULL), &events, &worker);
     if (!worker.filter) goto done;

@@ -536,6 +536,7 @@ pub trait GraphBackend: Send {
         _config: &Path,
         _name: &str,
         _owner: &str,
+        _description: &str,
     ) -> Result<Box<dyn RoutingChild>> {
         Err(unavailable(
             "Plugin worker is unavailable in this graph backend",
@@ -734,6 +735,7 @@ impl GraphBackend for SubprocessPipeWire {
         config: &Path,
         name: &str,
         owner: &str,
+        description: &str,
     ) -> Result<Box<dyn RoutingChild>> {
         let worker = self.paths.bin_file("openwave-plugin-live")?;
         let worker = worker
@@ -752,6 +754,8 @@ impl GraphBackend for SubprocessPipeWire {
                 name.into(),
                 "--owner".into(),
                 owner.into(),
+                "--description".into(),
+                description.into(),
             ],
             Stdio::null(),
         )?))

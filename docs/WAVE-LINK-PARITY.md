@@ -832,6 +832,7 @@ adds capabilities beyond the initial baseline:
 | Backup/restore | Automatic and manual complete configuration snapshots, including upgrade recovery. Scenes alone are insufficient. |
 | OBS integration | Audio configuration backup and restoration through OBS WebSocket, including device relinking. Missing. |
 | Monitor selection and layout | Explicit current listening-mix selection and horizontal compact layout still need acceptance. |
+| Routing isolation and output defaults | The controller refuses an implicit default-output fallback when a mix has no eligible output (`no_output_still_publishes_and_missing_explicit_output_never_falls_back`). Current installed acceptance must prove a mix with no outputs stays silent, a fresh setup routes the default output only through Personal Mix, and MK.2 stereo mixes do not become one-sided or leak across mixes after driver update/reconnect. Wave Link 3.5 documents these as fixed Windows/macOS regressions. |
 | Localization | System/selected language handling across the advertised 14 languages. Missing. |
 
 [3.3](https://help.elgato.com/hc/en-us/articles/50957117157265-Elgato-Wave-Link-3-3-Windows-Release-Notes)
@@ -877,7 +878,7 @@ Soundboard import also needs undo/redo. Earlier macOS releases and Windows
 | MK.2 base controls | VID/PID and vendor interface supported. Settings-block transport and four DSP switch bits were read back/restored on firmware 1.0.15 under Windows. The sidebar identifies the physical dial as device-controlled; its selected mode is not reported. The headphone-mode switch now uses Wave Link's High Power Mode label and inverse UI mapping over the shared low-impedance wire boolean. | Linux reads/writes, gain/mute/phantom/headphones/crossfade, physical controls and reconnect verified on the actual device. Confirm headphone-mode readback/acoustics and determine whether dial-mode state can be read from a documented interface. |
 | MK.2 onboard DSP and Clipguard | Low cut, expander, Voice Tune strength, compressor parameters, four-band EQ and Clipguard controls implemented with firmware/layout guards. | Current Linux/GTK tests pass; controlled hardware readback and acoustic comparisons for each effect, bypass, band type and parameter range. |
 | Auto Gain | Host PCM calibration can propose gain and source DSP with explicit acceptance. | Verify MK.2 raw measurement tap, gain mapping and the resulting hardware DSP proposal against the intended Auto Gain workflow. Current software proposal is not full Wave FX initialization. |
-| VST Insert | **Missing:** no hardware send/return signal path. | Determine documented endpoints/routing, round-trip plugin audio into the hardware capture path, check all consumers, latency, disconnect and failure recovery without feedback. |
+| VST Insert | Hardware-input VST3 chains now publish their processed output as a PipeWire `Audio/Source` named `OpenWave MicrophoneFX` while retaining the existing mix sends. The new source is not made the system default. Wave Link 3.5.0.5259 driver metadata names its corresponding virtual capture bus `Wave Link MicrophoneFX` (`Mic Wet 1/2`, channels 20/21); the physical MK.2 profile itself exposes Mic In and Headphones. | Verify Linux node/port behavior and consumer PCM, bypass, latency, plugin/device disconnect and recovery. Hardware monitor-source selection among raw, post-DSP and post-VST remains open. |
 | Hardware meters, status and LEDs | PCM meters exist. MK.2 status diagnostics, serialized polling and sidebar indicators passed Linux/GTK acceptance at 22345d7. Hardware meter diagnostics passed the Nix source transport/probe regressions; the read-only hardware/dynamics display passed installed GTK acceptance at b8d5883. LED codec/transport/controller tests passed; the lighting UI passed installed GTK and screenshot acceptance at a8fd98b. Physical LED behavior and dial-mode feedback remain open. | Firmware-scoped decoding and controls, physical mode/color/level checks and loss-of-device behavior. |
 | Remote / Stream Deck controls | Typed session-bus actions and scenes exist. | A tested Linux Stream Deck integration covering gain, effects, monitor modes and headphone level; D-Bus alone does not establish official plugin compatibility. |
 | Scenes | Source DSP, mixes and serial-bound hardware settings including EQ are saved/recalled; phantom excluded. | Current integration tests plus real multi-device recall, including pending edits and partial device failures. |
@@ -899,16 +900,77 @@ survive this handover. Those native and PCM checks passed in
 which later failed at the output checkbox locator. This does not establish
 gapless switching or seamless parameter edits.
 
-1. Hardware EQ native/GTK acceptance passed at `bf1f7d4`. App-input effects
-   and persisted output fan-out passed the full Linux workflow at `df4647f`
-   ([run 47345914184](https://github.com/Scaptiq/openwave/actions/runs/47345914184)).
-   The subsequent checkbox UI and two-output PCM/reconnect checks still require
-   their own completed run; this earlier pass does not cover them.
-2. Verify actual MK.2 settings and DSP behavior; retain originals before any
-   authorized write and verify restoration. Keep register and acoustic results separate.
-3. Implement mix output fan-out and app-input effects, then plugin hosting and
-   hardware insert routing. Hardware telemetry and LED controls remain in scope.
-4. Reconcile current official release notes and run the complete workflow matrix.
+1. Restore GitHub Actions availability before relying on hosted Linux
+   acceptance. The workflows and push triggers are active, but manual dispatch
+   currently returns HTTP 422, “Actions has been disabled for this repository”;
+   GitHub's documented separate disabled state requires Support review. Then
+   re-run the current GTK, routing and PCM acceptance on Linux.
+2. Verify the existing MK.2 control/DSP implementation on Linux and the actual
+   `00b6` device, including High Power Mode polarity, physical-control polling,
+   reconnect and acoustic DSP comparisons. Preserve the original hardware
+   settings and verify restoration for any authorized write.
+3. Validate the new processed-microphone capture source against the identified
+   `Wave Link MicrophoneFX` return-bus behavior. Complete monitoring-source
+   selection, then verify app capture, latency, disconnect and failure recovery.
+   General VST3 processing on mix sends does not cover this.
+4. Reconcile the remaining current Wave Link release notes and complete the
+   multi-mix, device, effect and installed workflow acceptance matrix.
+
+Actions diagnosis on 2026-12-05: `main` on `Scaptiq/openwave` points to
+`08735248219e288320cf4f87c87c959fd515f2b6`, but this commit has no push run.
+The repository is public, not archived or disabled; the Actions permissions
+endpoint says enabled, and all three workflows report `active`. A direct
+`workflow_dispatch` POST for `tests.yml` still returns HTTP 422 with
+“Actions has been disabled for this repository” (request ID
+`5C00:1261E7:52CDA1:8E171B:6B13EB4A`, 2026-12-05 10:45:31 UTC). Other public
+repositories under the same account have successful runs from 10:22 UTC, so
+the evidence points to a repository-specific GitHub-controlled restriction,
+not an account-wide Actions outage or a workflow trigger/configuration error.
+GitHub documents this separate state as requiring Support review. The Nix run
+47452765671 was cancelled while its package-build step was in progress; the
+run/job API does not expose who requested cancellation, so it cannot establish
+whether that cancellation was intentional. The Tests run 47452765515 remains
+queued without a job, and there is no run for the current branch head.
+
+## Wave XLR MK.2 VST Insert transport investigation
+
+Current hardware presence check (2026-12-05): Windows PnP enumerates the
+attached `0fd9:00b6` Wave XLR MK.2, USB revision `0210`, including its `MI_00`
+audio interface, `MI_03` vendor interface and `MI_04` DFU interface, all with
+Status OK. The audio driver reports version `6.16.0.24562`. This confirms the
+physical unit is available for future acceptance, but does not validate Linux
+enumeration or controls; read-only WinUSB access to `MI_03` remains denied while
+Wave Link owns the device.
+
+Read-only inspection of the installed Wave Link 3.5.0.5259 package found that
+the MK.2 is not described as having a second physical USB audio interface for
+the VST return. Its Elgato USB audio driver profile (`ElgatoUsbAudio.inf`,
+version 6.16.0.24562) maps the physical `00b6` interface to a two-channel
+`Mic In` capture and headphone playback. PnP reports those endpoints under the
+physical device. The separate `Elgato Virtual Audio` device (`0fd9:0096` in the
+driver's virtual-device profile) contains the `Wave Link MicrophoneFX` recording
+profile on channel indices 20/21, also named `Mic Wet 1/2` in its virtual
+channel profile.
+
+Managed CIL from `Elgato.WaveLink.AppLogic.dll` shows
+`AudioPluginHostService.SetVSTInsertHardwareStateIfNeeded` setting
+`Device.IsVSTEnabled` per input when the input is not a legacy device; plugin
+bypass/configuration state participates in that decision. The key mapping
+resolves MK.2 input state through Wave Link's `/mic/vst_enabled` field. Native
+Wave Link strings also name `/xlr1/vst_enabled` and other per-input variants,
+plus a monitoring source choice that includes pre-DSP, post-DSP, and VST audio.
+This establishes the software setting and the existence/names of the virtual
+return bus. It does **not** establish the USB audio packet format, the live
+Wave Link routing between the physical mic and virtual capture bus, exact
+latency, or the MK.2 control block encoding for `IsVSTEnabled`.
+
+The first Linux implementation component is now in the existing live VST3
+worker: active hardware-input chains expose the same processed output as an
+additional PipeWire capture source, without changing the raw device capture or
+the system default. This is a host-side analogue of the named virtual return
+bus, not proof of identical hardware transport. Linux node enumeration, app
+capture PCM, monitoring behavior, latency and recovery still require acceptance.
+No writes or device/service changes were made during the Windows inspection.
 
 ## Plugin host investigation
 

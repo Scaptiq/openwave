@@ -21,6 +21,8 @@ mod linux {
         node: String,
         #[arg(long)]
         owner: String,
+        #[arg(long, default_value = "OpenWave VST3")]
+        description: String,
     }
 
     struct Processor {
@@ -33,10 +35,12 @@ mod linux {
         fn openwave_plugin_filter(
             name: *const c_char,
             owner: *const c_char,
+            description: *const c_char,
             channels: u32,
             rate: u32,
             capacity: u32,
             latency: u32,
+            publish_capture_source: u32,
             callback: extern "C" fn(*mut c_void, u32, *const *const f32, *const *mut f32) -> i32,
             userdata: *mut c_void,
         ) -> i32;
@@ -104,6 +108,7 @@ mod linux {
         }
         let name = CString::new(args.node)?;
         let owner = CString::new(args.owner)?;
+        let description = CString::new(args.description)?;
         let request = ChainRequest::read(&args.request)?;
         let chain = request.load()?;
         let latency = chain.latency_samples()?;
@@ -122,10 +127,12 @@ mod linux {
             openwave_plugin_filter(
                 name.as_ptr(),
                 owner.as_ptr(),
+                description.as_ptr(),
                 request.channels as u32,
                 request.sample_rate,
                 request.block_size as u32,
                 latency,
+                u32::from(request.publish_capture_source),
                 process,
                 (&mut processor as *mut Processor).cast(),
             )

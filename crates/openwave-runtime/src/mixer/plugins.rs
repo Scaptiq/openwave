@@ -128,11 +128,19 @@ impl Reconciler {
                         &mut request,
                         &json!({
                             "sample_rate": 48000, "channels": 2, "block_size": 4096,
+                            "publish_capture_source": source.kind == SourceKind::Device,
                             "effects": spec.entries,
                         }),
                     )?;
                     request.flush()?;
-                    let child = self.backend.spawn_plugins(request.path(), &name, &owner)?;
+                    let description = if source.kind == SourceKind::Device {
+                        format!("OpenWave MicrophoneFX ({})", source.name)
+                    } else {
+                        "OpenWave VST3".into()
+                    };
+                    let child =
+                        self.backend
+                            .spawn_plugins(request.path(), &name, &owner, &description)?;
                     Ok(RunningChain {
                         child,
                         _request: request,

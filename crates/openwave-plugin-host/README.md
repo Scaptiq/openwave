@@ -118,10 +118,16 @@ the PipeWire filter API and maps mono DSP ports to a preallocated Rust buffer.
 The plugin is loaded and configured with the same `EffectRequest` as offline
 rendering. The worker publishes explicitly linked `input_FL`/`input_FR` and
 `output_FL`/`output_FR` ports (or `MONO`), with the requested node name and owner.
+For a hardware-input chain, the runtime also marks the processed output as an
+`Audio/Source` capture node named OpenWave MicrophoneFX, including the input's
+display name. Mixes and microphone-capture clients share that one processed
+output. OpenWave does not make it the system default; applications can select it
+as their microphone independently. App-input plugin chains remain filters.
 
 ```sh
 target/debug/openwave-plugin-live --request request.json \
-  --node openwave_plugin_example --owner example-session
+  --node openwave_plugin_example --owner example-session \
+  --description "OpenWave VST3"
 ```
 
 Set `block_size` to the maximum supported PipeWire quantum, at most 4096.
