@@ -206,6 +206,22 @@ impl LibraryStore {
         }
     }
 
+    /// Delete only verified content-addressed images unreachable from current
+    /// metadata or retained undo/redo snapshots. Call after serialized changes.
+    pub fn collect_unused_artwork(&self) -> Result<usize> {
+        let mut retained: std::collections::HashSet<String> = self
+            .library
+            .sounds
+            .iter()
+            .filter_map(|sound| sound.image.clone())
+            .collect();
+        for bytes in self.undo.iter().chain(&self.redo) {
+            let snapshot = Library::decode(bytes)?;
+            retained.extend(snapshot.sounds.into_iter().filter_map(|sound| sound.image));
+        }
+        super::artwork::collect(&self.root.join("soundboard-images"), &retained)
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.uncertain && !self.undo.is_empty()
     }

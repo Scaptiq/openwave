@@ -6,7 +6,7 @@ use openwave_core::{
 use sha2::{Digest, Sha256};
 use std::{
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 pub(super) fn selected(source: &Path, check: impl FnMut() -> Result<()>) -> Result<Artwork> {
@@ -66,4 +66,47 @@ pub(super) fn load(
     // Decode under the same bounds even after restart: a valid hash alone says
     // nothing about whether metadata imported from disk names a valid image.
     Ok(normalize(&bytes, check)?.png().to_vec())
+}
+
+/// Remove only regular, hash-named PNGs proven unreferenced by the caller.
+/// Symlinks and unknown files are preserved. The private directory is opened
+/// without following its final component before enumeration/deletion.
+pub(super) fn collect(
+    directory: &Path,
+    retained: &std::collections::HashSet<String>,
+) -> Result<usize> {
+    let Ok(dir) = asset_directory(directory) else {
+        return Ok(0);
+    };
+    let mut removed = 0;
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.len() != 64
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            || retained.contains(name)
+        {
+            continue;
+        }
+        let meta = std::fs::symlink_metadata(entry.path())?;
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let bytes = match read(&entry.path()) {
+            Ok(bytes) => bytes,
+            Err(_) => continue,
+        };
+        if crate::installation::digest_hex(Sha256::digest(&bytes)) != name {
+            continue;
+        }
+        std::fs::remove_file(entry.path())?;
+        removed += 1;
+    }
+    if removed > 0 {
+        dir.sync_all()?;
+    }
+    Ok(removed)
 }

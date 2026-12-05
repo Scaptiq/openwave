@@ -610,7 +610,11 @@ root, stores the canonical PNG by SHA-256 in private `soundboard-images`, then
 commits the reference through the normal transaction/history path. Existing
 damaged entries are rejected without overwrite. Clearing a picture retains its
 managed bytes for undo/redo. Failed metadata publication can leave an unreferenced
-image, as with audio imports; garbage collection is not yet implemented.
+image, as with audio imports. `collect_unused_artwork` now retains references from
+current metadata and every undo/redo snapshot, then removes only unreferenced,
+regular files whose SHA-256 matches their 64-character filename. Symlinks,
+unknown names, and corrupt content remain untouched. This library API is not yet
+scheduled by the controller, so automatic collection remains pending.
 A Linux regression covers stale edits, original preservation, stored dimensions,
 clear/undo/redo, persistence, corrupt content, source symlinks and cancellation.
 Controller jobs, loading stored images and UI integration remain outstanding.
