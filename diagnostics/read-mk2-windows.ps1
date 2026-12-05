@@ -42,7 +42,8 @@ public sealed class OpenWaveMk2ReadOnly : IDisposable {
     private IntPtr usb;
     private bool telemetrySupported;
     public OpenWaveMk2ReadOnly(string path) {
-        file = CreateFile(path, 0xc0000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
+        // The probe issues only vendor IN control transfers; request no write access.
+        file = CreateFile(path, 0x80000000, 3, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
         if (file.IsInvalid) {
             int error = Marshal.GetLastWin32Error();
             file.Dispose();

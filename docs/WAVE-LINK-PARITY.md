@@ -1139,7 +1139,8 @@ transfer, so it supplied no new hardware-state evidence.
 `diagnostics/read-mk2-windows.ps1 -DevicePath '<vendor-interface-path>'` reads only
 documented blocks 0, 1, 4 and 5 at bank 0x0203. It requires the exact `00b6`,
 interface-3 Windows symbolic path; it does not stop applications/services or
-submit USB OUT transfers. Its JSON omits the identity block/serial, retaining only
+submit USB OUT transfers and now opens the interface with read-only access. Its
+JSON omits the identity block/serial, retaining only
 firmware and settings/headphone/monitor arrays. Handles are released on failure.
 This diagnostic is not the Linux backend.
 
@@ -1148,3 +1149,8 @@ probe's open returned Win32 error 5 (access denied). Wave Link's service was
 running. No reads or writes reached the device in that attempt; the cause of the
 access denial was not established. It is not evidence that the unit is absent or
 that the new EQ layout was verified locally.
+
+On 2026-12-05, the same interface remained present and enabled. A repeat with
+the probe restricted to read-only handle access still returned Win32 error 5
+before USB initialization; no device blocks were read. The Wave Link enabler
+service was running, but its role in the denial is unconfirmed.
