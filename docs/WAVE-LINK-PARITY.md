@@ -934,6 +934,11 @@ run/job API does not expose who requested cancellation, so it cannot establish
 whether that cancellation was intentional. The Tests run 47452765515 remains
 queued without a job, and there is no run for the current branch head.
 
+After commits `c5c0c85` and `d326880` were pushed to `main`, the branch moved
+to `d3268807c95aebe223368fc70f8aa6fc71b200b8` but no new Actions runs appeared;
+the latest run listing still ends at `cc38304`. Hosted Linux acceptance is
+therefore still unavailable for the current implementation.
+
 ## Wave XLR MK.2 VST Insert transport investigation
 
 Current hardware presence check (2026-12-05): Windows PnP enumerates the
