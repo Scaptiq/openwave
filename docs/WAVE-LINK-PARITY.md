@@ -1150,7 +1150,8 @@ running. No reads or writes reached the device in that attempt; the cause of the
 access denial was not established. It is not evidence that the unit is absent or
 that the new EQ layout was verified locally.
 
-On 2026-12-05, the same interface remained present and enabled. A repeat with
-the probe restricted to read-only handle access still returned Win32 error 5
-before USB initialization; no device blocks were read. The Wave Link enabler
-service was running, but its role in the denial is unconfirmed.
+On 2026-12-05, the same interface remained present and enabled. Both enumerated
+interface paths returned Win32 error 5 with the probe restricted to read-only
+handle access, before USB initialization; no device blocks were read. The Wave
+Link UI process and enabler service were running, but their role in the denial
+is unconfirmed.
