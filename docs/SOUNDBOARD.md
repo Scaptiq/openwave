@@ -624,3 +624,14 @@ cancelled preparation/resolution, clearing during a load and corrupted files.
 Controller jobs and UI integration are still outstanding. The artwork CI runs
 were cancelled externally before acceptance; subsequent compilation and Linux
 execution must still be established.
+
+Controller commands now import, cancel and clear sound artwork. A single owned
+worker performs preparation; only the serialized controller commits its result.
+Snapshots expose the active artwork command ID, failures use Soundboard command
+issues, and undo, reload and shutdown cancel/join the worker before proceeding.
+The controller regression covers successful preparation/publication, original
+preservation, stale clear rejection, clear/undo, invalid-content failure and no
+audio start. It awaits Linux execution. Repository Actions and both workflows
+remain enabled, but recent pushes have no Actions check suites following the
+external cancellations; this is not successful CI evidence. UI selection and
+image display/loading integration are still required.

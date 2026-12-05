@@ -89,6 +89,16 @@ pub enum AppCommand {
         import: CommandId,
     },
     ReloadSoundboard,
+    SetSoundArtwork {
+        expected: openwave_core::soundboard::library::Sound,
+        source: PathBuf,
+    },
+    ClearSoundArtwork {
+        expected: openwave_core::soundboard::library::Sound,
+    },
+    CancelSoundArtwork {
+        import: CommandId,
+    },
     RestoreSoundboardHistory {
         expected: Arc<openwave_core::soundboard::library::Library>,
         redo: bool,

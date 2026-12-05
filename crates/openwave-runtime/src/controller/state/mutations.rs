@@ -33,6 +33,9 @@ impl Controller {
                 | AppCommand::ImportSound { .. }
                 | AppCommand::CancelSoundImport { .. }
                 | AppCommand::ReloadSoundboard
+                | AppCommand::SetSoundArtwork { .. }
+                | AppCommand::ClearSoundArtwork { .. }
+                | AppCommand::CancelSoundArtwork { .. }
                 | AppCommand::RestoreSoundboardHistory { .. }
                 | AppCommand::UpdateSoundboard { .. }
         );
@@ -56,6 +59,20 @@ impl Controller {
     }
     fn execute(&mut self, id: CommandId, command: AppCommand) -> Result<()> {
         match command {
+            AppCommand::SetSoundArtwork { expected, source } => {
+                self.start_sound_artwork(id, expected, source)?
+            }
+            AppCommand::CancelSoundArtwork { import } => self.cancel_sound_artwork(import)?,
+            AppCommand::ClearSoundArtwork { expected } => {
+                self.store.preferences.require_writable()?;
+                let store = self.soundboard.as_mut().ok_or_else(|| {
+                    OperationError::unavailable("Soundboard library is unavailable")
+                })?;
+                store.clear_artwork(&expected)?;
+                self.view.soundboard = Observation::Known(Arc::new(store.current().clone()));
+                self.view.revision = self.view.revision.saturating_add(1);
+                self.dirty = true;
+            }
             AppCommand::RestoreSoundboardHistory { expected, redo } => {
                 self.store.preferences.require_writable()?;
                 let store = self.soundboard.as_ref().ok_or_else(|| {
@@ -91,6 +108,7 @@ impl Controller {
                 }
                 self.cancel_pending(|key| *key == PendingKey::SoundboardGain);
                 self.drain_sound_import();
+                self.drain_sound_artwork();
                 self.stop_sound_playback()?;
                 let store = self.soundboard.as_mut().expect("validated store");
                 if redo {
@@ -329,6 +347,7 @@ impl Controller {
                 self.cancel_sound_import(import)?;
             }
             AppCommand::ReloadSoundboard => {
+                self.drain_sound_artwork();
                 self.cancel_pending(|key| *key == PendingKey::SoundboardGain);
                 self.view.soundboard_output = None;
                 let root = self.store.matrix.path().parent().ok_or_else(|| {
@@ -1337,6 +1356,7 @@ impl Controller {
         self.cancel_pending(|_| true);
         self.cancel_calibration();
         self.drain_sound_import();
+        self.drain_sound_artwork();
         self.drain_sound_waveform();
         if let Err(error) = self.stop_sound_playback() {
             self.issue("soundboard-playback", error);

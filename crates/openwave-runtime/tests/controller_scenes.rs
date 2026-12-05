@@ -1703,6 +1703,96 @@ fn soundboard_history_rejects_stale_requests_and_restores_persisted_state() {
 }
 
 #[test]
+fn soundboard_artwork_worker_publishes_and_reports_failures_without_starting_audio() {
+    use image::{DynamicImage, ImageFormat, RgbaImage};
+    use openwave_core::soundboard::{
+        Playback, PlaybackMode,
+        library::{Library, Sound},
+    };
+    let sound = Sound {
+        id: "picture".into(),
+        name: "Reaction".into(),
+        category: None,
+        asset: "a".repeat(64),
+        image: None,
+        frames: 48000,
+        shortcut: None,
+        playback: Playback {
+            mode: PlaybackMode::PlayStop,
+            start: 0,
+            end: 48000,
+            fade_in: 0,
+            fade_out: 0,
+            gain: 1.0,
+        },
+    };
+    let library = Library {
+        sounds: vec![sound.clone()],
+        ..Library::default()
+    };
+    let encoded = String::from_utf8(library.encode().unwrap()).unwrap();
+    let mut f = Fixture::new(
+        json!({"name":"Recall"}),
+        Some(("soundboard.json", &encoded)),
+    );
+    let source = f.root.path().join("selected.png");
+    let mut png = std::io::Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(RgbaImage::new(4, 3))
+        .write_to(&mut png, ImageFormat::Png)
+        .unwrap();
+    std::fs::write(&source, png.get_ref()).unwrap();
+    let import = f.submit(AppCommand::SetSoundArtwork {
+        expected: sound.clone(),
+        source: source.clone(),
+    });
+    assert!(matches!(f.outcome(import), CommandOutcome::Applied { .. }));
+    f.wait_snapshot(|snapshot| {
+        snapshot.soundboard.known().unwrap().sounds[0]
+            .image
+            .is_some()
+            && snapshot.soundboard_artwork_import.is_none()
+    });
+    let pictured = f.handle.snapshot().soundboard.known().unwrap().sounds[0].clone();
+    assert!(
+        f.root
+            .path()
+            .join("soundboard-images")
+            .join(pictured.image.as_ref().unwrap())
+            .is_file()
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), *png.get_ref());
+    assert_eq!(f.handle.snapshot().soundboard_voices, 0);
+    let stale = f.submit(AppCommand::ClearSoundArtwork { expected: sound });
+    assert!(matches!(f.outcome(stale), CommandOutcome::Rejected(_)));
+    let clear = f.submit(AppCommand::ClearSoundArtwork {
+        expected: pictured.clone(),
+    });
+    assert!(matches!(f.outcome(clear), CommandOutcome::Applied { .. }));
+    let current = f.handle.snapshot().soundboard.known().unwrap().clone();
+    assert!(current.sounds[0].image.is_none());
+    let undo = f.submit(AppCommand::RestoreSoundboardHistory {
+        expected: current,
+        redo: false,
+    });
+    assert!(matches!(f.outcome(undo), CommandOutcome::Applied { .. }));
+    std::fs::write(&source, b"invalid image").unwrap();
+    let failed = f.submit(AppCommand::SetSoundArtwork {
+        expected: pictured.clone(),
+        source,
+    });
+    assert!(matches!(f.outcome(failed), CommandOutcome::Rejected(_)));
+    f.wait_snapshot(|snapshot| {
+        snapshot.soundboard_artwork_import.is_none()
+            && snapshot.soundboard_issues().next().is_some()
+    });
+    assert_eq!(
+        f.handle.snapshot().soundboard.known().unwrap().sounds[0],
+        pictured
+    );
+    assert_eq!(f.handle.snapshot().soundboard_voices, 0);
+}
+
+#[test]
 fn soundboard_volume_coalesces_without_overwriting_other_settings() {
     use openwave_runtime::controller::EditTiming;
     let mut f = Fixture::new(json!({"name":"Recall"}), None);

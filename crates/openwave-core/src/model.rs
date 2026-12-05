@@ -814,6 +814,7 @@ pub struct SoundWaveformPreview {
 pub struct AppSnapshot {
     pub soundboard: Observation<Arc<crate::soundboard::library::Library>>,
     pub soundboard_import: Option<CommandId>,
+    pub soundboard_artwork_import: Option<CommandId>,
     pub soundboard_loading: Option<String>,
     pub soundboard_voices: usize,
     pub soundboard_progress: Arc<Vec<crate::soundboard::VoiceProgress>>,
@@ -856,6 +857,7 @@ impl Default for AppSnapshot {
             soundboard_progress: Arc::default(),
             soundboard_waveform: None,
             pending_soundboard_gain: None,
+            soundboard_artwork_import: None,
             soundboard_can_undo: false,
             soundboard_can_redo: false,
             soundboard_output: None,
