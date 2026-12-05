@@ -614,3 +614,13 @@ image, as with audio imports; garbage collection is not yet implemented.
 A Linux regression covers stale edits, original preservation, stored dimensions,
 clear/undo/redo, persistence, corrupt content, source symlinks and cancellation.
 Controller jobs, loading stored images and UI integration remain outstanding.
+
+Stored artwork loading now also has a worker plan and guarded resolution. It
+checks the managed file's SHA-256 before bounded decoding, then rejects results
+if the image reference changed or the sound disappeared while loading. Display
+bytes are normalized again rather than trusting a valid hash as proof of valid
+image content. Runtime tests extend the publication case with background loading,
+cancelled preparation/resolution, clearing during a load and corrupted files.
+Controller jobs and UI integration are still outstanding. The artwork CI runs
+were cancelled externally before acceptance; subsequent compilation and Linux
+execution must still be established.

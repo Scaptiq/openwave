@@ -95,6 +95,44 @@ impl LibraryStore {
         })
     }
 
+    /// Capture image identity without file IO; preparation runs on a worker.
+    pub fn plan_artwork_load(&self, sound: &str) -> Result<ArtworkLoadPlan> {
+        let sound = self
+            .library
+            .sounds
+            .iter()
+            .find(|entry| entry.id == sound)
+            .ok_or_else(|| OperationError::unavailable("Sound no longer exists"))?;
+        let image = sound
+            .image
+            .clone()
+            .ok_or_else(|| OperationError::unavailable("Sound has no image"))?;
+        Ok(ArtworkLoadPlan {
+            root: self.root.clone(),
+            sound: sound.id.clone(),
+            image,
+        })
+    }
+
+    pub fn resolve_artwork(
+        &self,
+        prepared: LoadedArtwork,
+        cancel: &AtomicBool,
+    ) -> Result<Arc<Vec<u8>>> {
+        check_cancel(cancel)?;
+        if prepared.root != self.root
+            || !self.library.sounds.iter().any(|sound| {
+                sound.id == prepared.sound
+                    && sound.image.as_deref() == Some(prepared.image.as_str())
+            })
+        {
+            return Err(OperationError::unavailable(
+                "Sound image changed while loading",
+            ));
+        }
+        Ok(prepared.png)
+    }
+
     fn require_sound(&self, expected: &Sound) -> Result<()> {
         if self
             .library
@@ -410,6 +448,30 @@ pub struct ArtworkPlan {
     root: PathBuf,
     expected: Sound,
 }
+pub struct ArtworkLoadPlan {
+    root: PathBuf,
+    sound: String,
+    image: String,
+}
+pub struct LoadedArtwork {
+    root: PathBuf,
+    sound: String,
+    image: String,
+    png: Arc<Vec<u8>>,
+}
+impl ArtworkLoadPlan {
+    pub fn prepare(self, cancel: &AtomicBool) -> Result<LoadedArtwork> {
+        let png = super::artwork::load(&self.root.join("soundboard-images"), &self.image, || {
+            check_cancel(cancel)
+        })?;
+        Ok(LoadedArtwork {
+            root: self.root,
+            sound: self.sound,
+            image: self.image,
+            png: Arc::new(png),
+        })
+    }
+}
 pub struct PreparedArtwork {
     root: PathBuf,
     expected: Sound,
@@ -602,6 +664,32 @@ mod tests {
         let image = store.current().sounds[0].image.clone().unwrap();
         let managed = root.path().join("soundboard-images").join(&image);
         let stored = std::fs::read(&managed).unwrap();
+        let plan = store.plan_artwork_load(&expected.id).unwrap();
+        let loaded = std::thread::spawn(move || plan.prepare(&AtomicBool::new(false)))
+            .join()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store.resolve_artwork(loaded, &active).unwrap().as_ref(),
+            &stored
+        );
+        let loaded = store
+            .plan_artwork_load(&expected.id)
+            .unwrap()
+            .prepare(&active)
+            .unwrap();
+        assert!(
+            store
+                .resolve_artwork(loaded, &AtomicBool::new(true))
+                .is_err()
+        );
+        assert!(
+            store
+                .plan_artwork_load(&expected.id)
+                .unwrap()
+                .prepare(&AtomicBool::new(true))
+                .is_err()
+        );
         assert_eq!(std::fs::read(&source).unwrap(), *bytes.get_ref());
         assert_eq!(
             openwave_core::soundboard::artwork::normalize(&stored, || Ok(()))
@@ -617,7 +705,14 @@ mod tests {
             Some(image.as_str())
         );
         let expected = store.current().sounds[0].clone();
+        let loaded = store
+            .plan_artwork_load(&expected.id)
+            .unwrap()
+            .prepare(&active)
+            .unwrap();
         store.clear_artwork(&expected).unwrap();
+        assert!(store.resolve_artwork(loaded, &active).is_err());
+        assert!(store.plan_artwork_load(&expected.id).is_err());
         assert!(store.current().sounds[0].image.is_none());
         assert_eq!(
             std::fs::read(&managed).unwrap(),
@@ -637,6 +732,13 @@ mod tests {
             .unwrap();
         let metadata = std::fs::read(root.path().join("soundboard.json")).unwrap();
         std::fs::write(&managed, b"damaged image").unwrap();
+        assert!(
+            store
+                .plan_artwork_load(&expected.id)
+                .unwrap()
+                .prepare(&active)
+                .is_err()
+        );
         assert!(store.commit_artwork(prepared, &active).is_err());
         assert_eq!(std::fs::read(&managed).unwrap(), b"damaged image");
         assert_eq!(

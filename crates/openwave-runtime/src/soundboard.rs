@@ -8,8 +8,8 @@ mod session;
 mod worker;
 pub use decode::{DecodeBudget, DecodedMedia, decode_media, decode_media_in};
 pub use library::{
-    ArtworkPlan, ImportPlan, LibraryStore, PlaybackPlan, PreparedArtwork, PreparedImport,
-    PreparedPlayback, PreparedWaveform,
+    ArtworkLoadPlan, ArtworkPlan, ImportPlan, LibraryStore, LoadedArtwork, PlaybackPlan,
+    PreparedArtwork, PreparedImport, PreparedPlayback, PreparedWaveform,
 };
 use openwave_core::model::{OperationError, Result};
 pub use output::PlaybackOutput;

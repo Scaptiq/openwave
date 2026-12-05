@@ -49,3 +49,21 @@ pub(super) fn stage(artwork: &Artwork, directory: &Path) -> Result<String> {
     owned.sync_all()?;
     Ok(id)
 }
+
+pub(super) fn load(
+    directory: &Path,
+    id: &str,
+    mut check: impl FnMut() -> Result<()>,
+) -> Result<Vec<u8>> {
+    check()?;
+    let bytes = read(&directory.join(id))?;
+    if crate::installation::digest_hex(Sha256::digest(&bytes)) != id {
+        return Err(OperationError::invalid(
+            "Stored sound image does not match its content hash",
+        ));
+    }
+    check()?;
+    // Decode under the same bounds even after restart: a valid hash alone says
+    // nothing about whether metadata imported from disk names a valid image.
+    Ok(normalize(&bytes, check)?.png().to_vec())
+}
