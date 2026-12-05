@@ -100,6 +100,16 @@ impl Interaction {
     }
 }
 
+/// Wave XLR MK.2 exposes its High Power Mode with inverse polarity to the
+/// shared low-impedance state used by the hardware protocol model.
+fn map_headphone_mode(profile: openwave_core::profiles::ProfileId, value: bool) -> bool {
+    if profile == openwave_core::profiles::ProfileId::WaveXlrMk2 {
+        !value
+    } else {
+        value
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Slider {
     VoiceTuneStrength,
@@ -511,15 +521,13 @@ impl Sidebar {
                     return;
                 }
                 if let Some(unit) = interaction.selected() {
-                    let high_power_mode =
-                        unit.id.profile == openwave_core::profiles::ProfileId::WaveXlrMk2;
+                    let profile = unit.id.profile;
                     submit(AppCommand::SetDeviceSetting {
                         unit,
-                        setting: DeviceSetting::LowImpedance(if high_power_mode {
-                            !row.is_active()
-                        } else {
-                            row.is_active()
-                        }),
+                        setting: DeviceSetting::LowImpedance(map_headphone_mode(
+                            profile,
+                            row.is_active(),
+                        )),
                         timing: EditTiming::Immediate,
                     });
                 }
@@ -707,6 +715,7 @@ impl Sidebar {
     fn render_unit(&self, unit: Option<&UnitSnapshot>, snapshot: &AppSnapshot) {
         let state = unit.and_then(|unit| unit.state.known());
         let profile = unit.map(|unit| unit.id.profile.profile());
+        let profile_id = unit.map(|unit| unit.id.profile);
         let high_power_mode = profile
             .is_some_and(|profile| profile.id == openwave_core::profiles::ProfileId::WaveXlrMk2);
         let mut gain = state.map(|state| state.gain_raw);
@@ -714,7 +723,8 @@ impl Sidebar {
         let mut phantom = state.and_then(|state| state.phantom);
         let mut low_z = state
             .and_then(|state| state.low_impedance)
-            .map(|enabled| if high_power_mode { !enabled } else { enabled });
+            .zip(profile_id)
+            .map(|(enabled, profile)| map_headphone_mode(profile, enabled));
         let mut low_cut = state.and_then(|state| state.low_cut);
         let mut expander = state.and_then(|state| state.expander);
         let mut voice_tune = state.and_then(|state| state.voice_tune);
@@ -737,7 +747,7 @@ impl Sidebar {
                     DeviceSetting::HeadphoneDb(value) => headphone = Some(value),
                     DeviceSetting::Phantom(value) => phantom = Some(value),
                     DeviceSetting::LowImpedance(value) => {
-                        low_z = Some(if high_power_mode { !value } else { value })
+                        low_z = profile_id.map(|profile| map_headphone_mode(profile, value))
                     }
                     DeviceSetting::LowCut(value) => low_cut = Some(value),
                     DeviceSetting::Expander(value) => expander = Some(value),
