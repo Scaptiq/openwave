@@ -1669,13 +1669,20 @@ fn soundboard_history_rejects_stale_requests_and_restores_persisted_state() {
     });
     assert!(matches!(f.outcome(stale), CommandOutcome::Rejected(_)));
     assert_eq!(f.handle.snapshot().soundboard.known(), Some(&edited));
+    let pending_gain = f.submit(AppCommand::SetSoundboardGain {
+        gain: 0.25,
+        timing: openwave_runtime::controller::EditTiming::Debounced,
+    });
     let undo = f.submit(AppCommand::RestoreSoundboardHistory {
         expected: edited.clone(),
         redo: false,
     });
     assert!(matches!(f.outcome(undo), CommandOutcome::Applied { .. }));
+    assert!(matches!(f.outcome(pending_gain), CommandOutcome::Cancelled));
     f.wait_snapshot(|snapshot| {
-        snapshot.soundboard_can_redo && snapshot.soundboard.known() == Some(&original)
+        snapshot.soundboard_can_redo
+            && snapshot.pending_soundboard_gain.is_none()
+            && snapshot.soundboard.known() == Some(&original)
     });
     let persisted = openwave_core::soundboard::library::Library::decode(
         &std::fs::read(f.root.path().join("soundboard.json")).unwrap(),
