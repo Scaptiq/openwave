@@ -5,6 +5,7 @@ mod plugins;
 pub mod sidebar;
 mod smart_switch;
 pub(crate) mod soundboard;
+mod soundboard_artwork;
 mod soundboard_editor;
 mod soundboard_waveform;
 pub mod uninstall;

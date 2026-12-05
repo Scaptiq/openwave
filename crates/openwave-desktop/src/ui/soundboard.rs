@@ -20,6 +20,7 @@ pub(crate) struct SoundboardWindow {
     progress_rows: RefCell<HashMap<String, (adw::ActionRow, String)>>,
     active_rows: RefCell<HashSet<String>>,
     import: gtk::Button,
+    artwork: super::soundboard_artwork::Images,
     undo: gtk::Button,
     redo: gtk::Button,
     gain: SnapshotScale<()>,
@@ -604,6 +605,7 @@ impl SoundboardWindow {
         content.append(&scroll);
         window.set_content(Some(&content));
         let view = Rc::new(Self {
+            artwork: super::soundboard_artwork::Images::new(submit.clone()),
             window,
             body,
             status,
@@ -628,6 +630,11 @@ impl SoundboardWindow {
             }
         });
         view.render(snapshot);
+        let owner = Rc::downgrade(&view);
+        view.artwork.start(
+            &scroll,
+            Rc::new(move || owner.upgrade().map(|view| view.latest.borrow().clone())),
+        );
         for (button, redo) in [(&view.undo, false), (&view.redo, true)] {
             let weak = Rc::downgrade(&view);
             button.connect_clicked(move |_| {
@@ -821,6 +828,7 @@ impl SoundboardWindow {
         }
         *self.key.borrow_mut() = Some(key);
         self.progress_rows.borrow_mut().clear();
+        self.artwork.clear_rows();
         self.active_rows.borrow_mut().clear();
         while let Some(child) = self.body.first_child() {
             self.body.remove(&child);
@@ -1059,6 +1067,7 @@ impl SoundboardWindow {
                     ))
                     .build();
                 row.set_widget_name(&format!("soundboard-row-{}", sound.id));
+                self.artwork.add(&row, sound);
                 self.progress_rows.borrow_mut().insert(
                     sound.id.clone(),
                     (row.clone(), row.subtitle().unwrap().to_string()),

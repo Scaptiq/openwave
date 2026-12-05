@@ -653,3 +653,15 @@ resolving. Preview cancellation does not clear unrelated Soundboard mutation
 errors. Reload and shutdown drain the worker. The controller test verifies PNG
 bytes, request/image identity and stale versus matching cancellation. Ten local
 model tests pass; Linux execution and thumbnail rendering remain outstanding.
+
+Sound rows with custom images now contain a thumbnail/retry control. The view
+requests only rows intersecting the scroll viewport, scans at most 128 rows per
+100 ms tick and issues one preview at a time. Its cache retains at most 64 results
+and at most 64 row textures; offscreen rows release displayed textures. Completed
+responses must match request, sound and image identities. Errors show a retryable
+placeholder; loading times out after 30 seconds instead of waiting indefinitely
+after a superseded request. Hiding or rebuilding the view cancels its request.
+A new GTK case exercises wrong-request rejection, failure/retry, PNG rendering,
+offscreen release and cached restoration and retains a thumbnail screenshot.
+Formatting is checked locally; compilation, GTK execution, actual chooser input
+and visual inspection remain pending because new Linux CI runs are absent.
