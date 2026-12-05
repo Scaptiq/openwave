@@ -64,8 +64,8 @@ settings; media identity/length forgery remains rejected. Controller and GTK
 editor regressions passed, and `soundboard-editor.png` was inspected.
 Category shuffle, per-sound progress, foreground shortcuts and category UI have
 subsequently passed installed Linux checks (evidence below). Waveform rendering
-has passed installed GTK tests and visual inspection; edge-drag acceptance is
-still pending. Custom images, background shortcuts, undo/redo acceptance, media backup,
+and edge dragging have passed installed GTK tests and visual inspection.
+Custom images, background shortcuts, undo/redo acceptance, media backup,
 Stream Deck integration and MyInstants import remain gaps.
 
 Missing metadata is not seeded on read. Corrupt, oversized and nonregular files
@@ -543,8 +543,12 @@ The GTK regression additionally exercises gesture signals, interior-hit rejectio
 crossing both boundaries, and precision after SpinButton update. It now also
 injects a bounded sequence of real X11 pointer events into the mapped editor,
 checks the resulting Start position against the delivered pixel displacement,
-and confirms that End and submitted commands stay unchanged. Installed execution
-of this addition remains pending. Preview revision
+and confirms that End and submitted commands stay unchanged. Installed runs
+`47449637366` (gesture callbacks) and `47449890112` (real X11 pointer delivery)
+passed all 34 GTK cases, Soundboard PCM and restart PCM. The latter waveform
+capture was inspected: both edge handles and the wrapped drag instructions are
+visible. The capture precedes input; the test assertions establish the subsequent
+drag result and one-frame precision. Preview revision
 `2d25af6` passed Nix source build `47448776246` and full Tests run `47448776193`.
 The latter passed 34 GTK cases including waveform request/retry/cancellation,
 installed Soundboard PCM and restart PCM at 0.00025. Its actual waveform editor
