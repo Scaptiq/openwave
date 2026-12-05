@@ -120,9 +120,11 @@ rendering. The worker publishes explicitly linked `input_FL`/`input_FR` and
 `output_FL`/`output_FR` ports (or `MONO`), with the requested node name and owner.
 For a hardware-input chain, the runtime also marks the processed output as an
 `Audio/Source` capture node named OpenWave MicrophoneFX, including the input's
-display name. Mixes and microphone-capture clients share that one processed
-output. OpenWave does not make it the system default; applications can select it
-as their microphone independently. App-input plugin chains remain filters.
+display name. Mixes and microphone-capture clients can share that processed
+output. OpenWave does not make it the system default, so apps must select the
+additional source explicitly. This host-side route does not insert processed
+audio back into the physical microphone endpoint or implement Wave Link's
+low-latency hardware monitor path. App-input plugin chains remain filters.
 
 ```sh
 target/debug/openwave-plugin-live --request request.json \

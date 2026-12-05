@@ -34,12 +34,22 @@ impl Reconciler {
         let desired = self.desired.clone();
         let mut wanted = HashSet::new();
         for (id, source) in &desired.sources {
-            if !source.plugins.iter().any(|entry| !entry.bypassed) {
+            let active = source.plugins.iter().any(|entry| !entry.bypassed);
+            // Keep the app-facing microphone capture source available for a
+            // configured hardware chain while every VST instance is bypassed.
+            // The empty worker chain is a dry pass-through; internal mix sends
+            // continue to use their existing upstream node below.
+            let publish_dry_capture =
+                !active && source.kind == SourceKind::Device && !source.plugins.is_empty();
+            if !active && !publish_dry_capture {
                 continue;
             }
-            // Presence with None is the fail-closed barrier used by all mix sends.
+            // Active plugin chains fail closed for every mix send until the
+            // processed node and its input link are both available.
             let upstream = effective.get(id).cloned();
-            effective.insert(id.clone(), None);
+            if active {
+                effective.insert(id.clone(), None);
+            }
             let raw = match upstream {
                 Some(raw) => raw,
                 None if source.kind == SourceKind::App => {
@@ -172,7 +182,9 @@ impl Reconciler {
             };
             match health {
                 Ok(Some(node)) => {
-                    effective.insert(id.clone(), Some(node));
+                    if active {
+                        effective.insert(id.clone(), Some(node));
+                    }
                 }
                 other => {
                     errors.push(issue(
