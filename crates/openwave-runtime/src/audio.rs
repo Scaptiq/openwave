@@ -7,6 +7,7 @@ use openwave_core::{
     model::{NodeIdentity, OperationError, Result},
 };
 use serde_json::Value;
+
 use std::{
     collections::HashMap,
     io::Read,
@@ -19,6 +20,16 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+
+/// Select raw PCM explicitly on pw-cat versions that otherwise auto-detect files.
+/// Older versions provide raw stdin/stdout implicitly and lack this option.
+pub fn pw_cat_raw_supported() -> Result<bool> {
+    let help =
+        CommandRunner::default().run("pw-cat", &["--help".into()], Duration::from_secs(2))?;
+    Ok(String::from_utf8_lossy(&help.stdout)
+        .split_whitespace()
+        .any(|word| word == "--raw"))
+}
 
 const STARTUP: Duration = Duration::from_secs(1);
 const WEDGE: Duration = Duration::from_secs(3);
@@ -336,6 +347,10 @@ fn drain_pin(
         properties.to_string(),
         "-".into(),
     ];
+    let mut args = args;
+    if pw_cat_raw_supported()? {
+        args.insert(0, "--raw".into());
+    }
     let mut child = OwnedChild::spawn("pw-cat", &args, Stdio::piped())?;
     tap.started(Instant::now(), Some(previous_flow))?;
     log::info!("Started capture keepalive for {name} (PID {})", child.id());

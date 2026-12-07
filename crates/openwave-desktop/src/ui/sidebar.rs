@@ -4,10 +4,14 @@ use std::{
     sync::Arc,
 };
 
+use crate::i18n::{tr, tr_args};
 use adw::prelude::*;
 use openwave_core::{
     hardware_dsp::DspParameter,
-    model::{AppSnapshot, DeviceSetting, Lifecycle, PreferencesEdit, UnitId, UnitSnapshot},
+    model::{
+        AppSnapshot, DeviceSetting, LanguagePreference, Lifecycle, PreferencesEdit, UnitId,
+        UnitSnapshot,
+    },
     protocol::KnobMode,
 };
 use openwave_runtime::controller::{AppCommand, EditTiming};
@@ -54,6 +58,7 @@ pub struct Sidebar {
     autostart: adw::SwitchRow,
     hidden_autostart: adw::SwitchRow,
     tray_color: adw::ComboRow,
+    language: adw::ComboRow,
     info: adw::ExpanderRow,
     hardware_status: adw::ExpanderRow,
     hardware_meters: HardwareMeters,
@@ -62,6 +67,7 @@ pub struct Sidebar {
     status_headphones: gtk::Label,
     status_rate: gtk::Label,
     status_storage: gtk::Label,
+    status_capture_tap: gtk::Label,
     firmware: gtk::Label,
     api: gtk::Label,
     serial: gtk::Label,
@@ -142,60 +148,64 @@ impl Sidebar {
 
         let selector_group = adw::PreferencesGroup::new();
         selector_group.set_visible(false);
-        let selector = adw::ComboRow::builder().title("Device").build();
+        let selector = adw::ComboRow::builder()
+            .title(tr("device-selector"))
+            .build();
         selector_group.add(&selector);
         content.append(&selector_group);
 
-        let microphone = adw::PreferencesGroup::builder().title("Microphone").build();
+        let microphone = adw::PreferencesGroup::builder()
+            .title(tr("device-microphone"))
+            .build();
         content.append(&microphone);
         let mute = adw::SwitchRow::builder()
-            .title("Mute")
-            .subtitle("Toggle microphone mute")
+            .title(tr("device-mute"))
+            .subtitle(tr("device-mute-description"))
             .build();
         microphone.add(&mute);
         let gain = DeviceSlider::new(
-            "Gain",
+            &tr("device-gain"),
             8,
-            "Microphone gain",
+            &tr("device-gain-accessible"),
             &gtk::Adjustment::new(0.0, 0.0, 0x5000 as f64, 0x40 as f64, 0x200 as f64, 0.0),
             |unit, value| format_gain(value as u16, unit.profile.profile().gain_scale),
         );
         let gain_lock = gtk::ToggleButton::builder()
             .valign(gtk::Align::Center)
-            .tooltip_text("Lock gain in OpenWave")
+            .tooltip_text(tr("device-gain-lock"))
             .build();
         gain_lock.set_child(Some(&icons.image("changes-allow-symbolic", 16)));
         gain_lock.add_css_class("flat");
         gain.value_row.add_suffix(&gain_lock);
         gain.add_to(&microphone);
         let phantom = adw::SwitchRow::builder()
-            .title("48V Phantom Power")
-            .subtitle("For condenser microphones. Leave off for dynamic mics.")
+            .title(tr("device-phantom"))
+            .subtitle(tr("device-phantom-description"))
             .build();
         microphone.add(&phantom);
         let low_cut = adw::SwitchRow::builder()
-            .title("Low Cut")
-            .subtitle("Hardware high-pass filter")
+            .title(tr("device-low-cut"))
+            .subtitle(tr("device-low-cut-description"))
             .build();
         microphone.add(&low_cut);
         let expander = adw::SwitchRow::builder()
-            .title("Expander")
-            .subtitle("Hardware background-noise reduction")
+            .title(tr("device-expander"))
+            .subtitle(tr("device-expander-description"))
             .build();
         microphone.add(&expander);
         let voice_tune = adw::SwitchRow::builder()
-            .title("Voice Tune")
-            .subtitle("Hardware voice enhancement")
+            .title(tr("device-voice-tune"))
+            .subtitle(tr("device-voice-tune-description"))
             .build();
         microphone.add(&voice_tune);
         let hardware_clipguard = adw::SwitchRow::builder()
-            .title("Hardware Clipguard")
-            .subtitle("On-device protection; requires MK.2 firmware 1.0.15 or newer")
+            .title(tr("device-clipguard"))
+            .subtitle(tr("device-clipguard-description"))
             .build();
         microphone.add(&hardware_clipguard);
         let hardware_gain_lock = adw::SwitchRow::builder()
-            .title("Device gain lock")
-            .subtitle("Block gain changes from USB volume controls on the MK.2")
+            .title(tr("device-hardware-lock"))
+            .subtitle(tr("device-hardware-lock-description"))
             .build();
         microphone.add(&hardware_gain_lock);
         let hardware_dynamics: Vec<_> = DspParameter::ALL
@@ -215,7 +225,7 @@ impl Sidebar {
             })
             .collect();
         let voice_tune_strength = DeviceSlider::new(
-            "Voice Tune Strength",
+            &tr("device-voice-strength"),
             8,
             "Voice Tune strength",
             &gtk::Adjustment::new(0.0, 0.0, 100.0, 1.0, 10.0, 0.0),
@@ -223,26 +233,28 @@ impl Sidebar {
         );
         voice_tune_strength.add_to(&microphone);
         let compressor = adw::SwitchRow::builder()
-            .title("Compressor")
-            .subtitle("Hardware dynamic-range compression")
+            .title(tr("device-compressor"))
+            .subtitle(tr("device-compressor-description"))
             .build();
         microphone.add(&compressor);
-        let (knob_row, knob) = value_row("Knob Controls", 0);
-        knob_row.set_subtitle("What the physical knob adjusts");
+        let (knob_row, knob) = value_row(&tr("device-knob"), 0);
+        knob_row.set_subtitle(&tr("device-knob-description"));
         knob.remove_css_class("monospace");
         knob.add_css_class("dim-label");
         microphone.add(&knob_row);
 
-        let headphones = adw::PreferencesGroup::builder().title("Headphones").build();
+        let headphones = adw::PreferencesGroup::builder()
+            .title(tr("device-headphones"))
+            .build();
         let hardware_eq = HardwareEq::new(interaction.clone(), submit.clone());
         content.append(&hardware_eq.group);
         content.append(&headphones);
         let hardware_led = HardwareLed::new(interaction.clone(), submit.clone());
         content.append(&hardware_led.group);
         let headphone = DeviceSlider::new(
-            "Volume",
+            &tr("device-volume"),
             10,
-            "Headphone volume",
+            &tr("device-headphone-volume"),
             &gtk::Adjustment::new(-60.0, -60.0, 0.0, 0.5, 2.0, 0.0),
             |unit, value| {
                 if unit.profile.profile().legacy.is_none() {
@@ -254,14 +266,14 @@ impl Sidebar {
         );
         headphone.add_to(&headphones);
         let low_z = adw::SwitchRow::builder()
-            .title("Headphone Mode")
-            .subtitle("Headphone output mode")
+            .title(tr("device-headphone-mode"))
+            .subtitle(tr("device-headphone-mode-description"))
             .build();
         headphones.add(&low_z);
         let monitor = DeviceSlider::new(
-            "Monitor Mix",
+            &tr("device-monitor"),
             8,
-            "Microphone / PC monitor mix",
+            &tr("device-monitor-accessible"),
             &gtk::Adjustment::new(0.0, 0.0, 0x6400 as f64, 0x100 as f64, 0x800 as f64, 0.0),
             |unit, value| {
                 format!(
@@ -272,7 +284,7 @@ impl Sidebar {
         );
         monitor
             .value_row
-            .set_subtitle("Mic / PC monitoring balance");
+            .set_subtitle(&tr("device-monitor-description"));
         monitor.add_to(&headphones);
         {
             let interaction = interaction.clone();
@@ -304,39 +316,75 @@ impl Sidebar {
         }
 
         let settings = adw::PreferencesGroup::builder()
-            .title("Application settings")
+            .title(tr("settings-group"))
             .build();
         content.append(&settings);
         let autostart = adw::SwitchRow::builder()
-            .title("Start at login")
-            .subtitle("Keeps mixes routed before you open anything")
+            .title(tr("settings-autostart"))
+            .subtitle(tr("settings-autostart-description"))
             .build();
         settings.add(&autostart);
         let hidden_autostart = adw::SwitchRow::builder()
-            .title("Start in the tray")
-            .subtitle("No window on login; open it from the tray icon")
+            .title(tr("settings-hidden"))
+            .subtitle(tr("settings-hidden-description"))
             .build();
         settings.add(&hidden_autostart);
-        let colors = gtk::StringList::new(&["White", "Black"]);
+        let colors = gtk::StringList::new(&[&tr("settings-white"), &tr("settings-black")]);
         let tray_color = adw::ComboRow::builder()
-            .title("Tray icon color")
-            .subtitle("White for dark panels, black for light panels. Red when muted.")
+            .title(tr("settings-tray-color"))
+            .subtitle(tr("settings-tray-color-description"))
             .model(&colors)
             .build();
         settings.add(&tray_color);
+        let language_names =
+            gtk::StringList::new(&[&tr("settings-language-system"), "English", "Deutsch"]);
+        let language = adw::ComboRow::builder()
+            .title(tr("settings-language"))
+            .subtitle(tr("settings-language-description"))
+            .model(&language_names)
+            .build();
+        language.set_widget_name("application-language");
+        settings.add(&language);
+        {
+            let interaction = interaction.clone();
+            let submit = submit.clone();
+            language.connect_selected_notify(move |row| {
+                if !interaction.accepting() {
+                    return;
+                }
+                let choice = match row.selected() {
+                    0 => LanguagePreference::System,
+                    1 => LanguagePreference::English,
+                    2 => LanguagePreference::German,
+                    _ => return,
+                };
+                if choice == interaction.snapshot.borrow().preferences.language {
+                    return;
+                }
+                submit(AppCommand::SetPreferences {
+                    changes: PreferencesEdit {
+                        language: Some(choice),
+                        ..Default::default()
+                    },
+                });
+            });
+        }
 
         let info_group = adw::PreferencesGroup::new();
         content.append(&info_group);
-        let info = adw::ExpanderRow::builder().title("Device Info").build();
+        let info = adw::ExpanderRow::builder().title(tr("device-info")).build();
         info_group.add(&info);
-        let hardware_status = adw::ExpanderRow::builder().title("Device status").build();
+        let hardware_status = adw::ExpanderRow::builder()
+            .title(tr("device-status"))
+            .build();
         info_group.add(&hardware_status);
         let hardware_meters = HardwareMeters::new();
         info_group.add(&hardware_meters.row);
-        let status_microphone = info_row(&hardware_status, "Microphone");
-        let status_headphones = info_row(&hardware_status, "Headphones");
-        let status_rate = info_row(&hardware_status, "Sample rate");
-        let status_storage = info_row(&hardware_status, "Settings storage");
+        let status_microphone = info_row(&hardware_status, &tr("device-microphone"));
+        let status_headphones = info_row(&hardware_status, &tr("device-headphones"));
+        let status_rate = info_row(&hardware_status, &tr("device-sample-rate"));
+        let status_storage = info_row(&hardware_status, &tr("device-settings-storage"));
+        let status_capture_tap = info_row(&hardware_status, &tr("device-capture-signal"));
         for label in [
             &status_microphone,
             &status_headphones,
@@ -347,9 +395,9 @@ impl Sidebar {
             label.remove_css_class("dim-label");
             label.set_width_chars(14);
         }
-        let firmware = info_row(&info, "Firmware");
+        let firmware = info_row(&info, &tr("device-firmware"));
         let api = info_row(&info, "API");
-        let serial = info_row(&info, "Serial");
+        let serial = info_row(&info, &tr("device-serial"));
 
         for (row, setting) in [
             (&mute, DeviceSetting::Mute as fn(bool) -> DeviceSetting),
@@ -496,6 +544,7 @@ impl Sidebar {
         }
         {
             let interaction = interaction.clone();
+            let submit = submit.clone();
             tray_color.connect_selected_notify(move |row| {
                 if !interaction.accepting() {
                     return;
@@ -521,7 +570,7 @@ impl Sidebar {
                     return;
                 }
                 if let Some(unit) = interaction.selected() {
-                    let profile = unit.id.profile;
+                    let profile = unit.profile;
                     submit(AppCommand::SetDeviceSetting {
                         unit,
                         setting: DeviceSetting::LowImpedance(map_headphone_mode(
@@ -564,6 +613,7 @@ impl Sidebar {
             autostart,
             hidden_autostart,
             tray_color,
+            language,
             info,
             hardware_status,
             hardware_meters,
@@ -572,6 +622,7 @@ impl Sidebar {
             status_headphones,
             status_rate,
             status_storage,
+            status_capture_tap,
             firmware,
             api,
             serial,
@@ -663,13 +714,16 @@ impl Sidebar {
         self.compressor.set_visible(has_wave_fx);
         self.low_z
             .set_visible(selected.is_some_and(|unit| unit.id.profile.profile().has_low_z()));
-        if high_power_mode {
-            self.low_z.set_title("High Power Mode");
+        if selected
+            .is_some_and(|unit| unit.id.profile == openwave_core::profiles::ProfileId::WaveXlrMk2)
+        {
+            self.low_z.set_title(&tr("device-high-power"));
             self.low_z
-                .set_subtitle("For high-impedance or less sensitive headphones");
+                .set_subtitle(&tr("device-high-power-description"));
         } else {
-            self.low_z.set_title("Low Impedance");
-            self.low_z.set_subtitle("For low impedance headphones");
+            self.low_z.set_title(&tr("device-low-impedance"));
+            self.low_z
+                .set_subtitle(&tr("device-low-impedance-description"));
         }
         let has_monitor = selected.is_some_and(|unit| unit.id.profile.profile().has_monitor_mix());
         self.monitor.set_visible(has_monitor);
@@ -686,11 +740,11 @@ impl Sidebar {
             self.gain_lock.set_child(Some(&self.icons.image(name, 16)));
         }
         self.gain_lock
-            .set_tooltip_text(Some(if snapshot.preferences.gain_locked {
-                "Gain locked — click to unlock"
+            .set_tooltip_text(Some(&tr(if snapshot.preferences.gain_locked {
+                "device-gain-unlock"
             } else {
-                "Lock gain"
-            }));
+                "device-gain-lock-short"
+            })));
         self.gain_lock
             .set_sensitive(accepting && selected.is_some());
         self.render_unit(selected, &snapshot);
@@ -701,6 +755,13 @@ impl Sidebar {
         self.hidden_autostart
             .set_sensitive(accepting && snapshot.autostart);
         self.tray_color.set_sensitive(accepting);
+        self.language.set_sensitive(accepting);
+        self.language
+            .set_selected(match snapshot.preferences.language {
+                LanguagePreference::System => 0,
+                LanguagePreference::English => 1,
+                LanguagePreference::German => 2,
+            });
         // Artwork availability must never select or persist a different preference.
         self.tray_color
             .set_selected(match snapshot.preferences.tray_icon_color.as_str() {
@@ -716,8 +777,6 @@ impl Sidebar {
         let state = unit.and_then(|unit| unit.state.known());
         let profile = unit.map(|unit| unit.id.profile.profile());
         let profile_id = unit.map(|unit| unit.id.profile);
-        let high_power_mode = profile
-            .is_some_and(|profile| profile.id == openwave_core::profiles::ProfileId::WaveXlrMk2);
         let mut gain = state.map(|state| state.gain_raw);
         let mut headphone = state.map(|state| state.hp_volume_db);
         let mut phantom = state.and_then(|state| state.phantom);
@@ -877,54 +936,82 @@ impl Sidebar {
             profile.legacy.is_some() || profile.id == openwave_core::profiles::ProfileId::WaveXlrMk2
         }));
         self.knob
-            .set_label(match state.map(|state| state.knob_mode) {
-                Some(KnobMode::Gain) => "Gain",
-                Some(KnobMode::Headphones) => "Headphones",
-                Some(KnobMode::MonitorMix) => "Monitor Mix",
+            .set_label(&match state.map(|state| state.knob_mode) {
+                Some(KnobMode::Gain) => tr("device-gain"),
+                Some(KnobMode::Headphones) => tr("device-headphones"),
+                Some(KnobMode::MonitorMix) => tr("device-monitor"),
                 Some(KnobMode::None)
                     if profile.is_some_and(|p| {
                         p.id == openwave_core::profiles::ProfileId::WaveXlrMk2
                     }) =>
                 {
-                    "Mode set on device"
+                    tr("device-knob-controlled")
                 }
-                Some(KnobMode::None) | None => "—",
+                Some(KnobMode::None) | None => "—".into(),
             });
         self.firmware
             .set_label(unit.map_or("—", |unit| nonempty(&unit.info.firmware)));
-        self.hardware_status.set_visible(unit.is_some_and(|unit| {
+        let hardware_observations_supported = unit.is_some_and(|unit| {
             openwave_core::hardware_status::supported(unit.id.profile, &unit.info.firmware)
-        }));
+        });
+        self.hardware_status
+            .set_visible(hardware_observations_supported);
         self.hardware_meters
-            .render(self.hardware_status.is_visible(), state);
+            .render(hardware_observations_supported, state);
         let observation = state.and_then(|state| state.hardware_status.as_ref());
-        let missing = if state.is_some() && observation.is_none() {
-            "Reading…"
+        self.status_capture_tap.set_label(
+            &state
+                .filter(|_| hardware_observations_supported)
+                .and_then(|state| state.usb_capture_tap)
+                .map_or_else(
+                    || tr("device-unavailable"),
+                    |tap| match tap {
+                        openwave_core::capture_tap::CaptureTap::BeforeDsp => {
+                            tr("device-tap-before")
+                        }
+                        openwave_core::capture_tap::CaptureTap::AfterDsp { selector } => {
+                            tr_args("device-tap-after", &[("name", &selector.to_string())])
+                        }
+                        openwave_core::capture_tap::CaptureTap::Unknown => tr("device-tap-unknown"),
+                    },
+                ),
+        );
+        let missing = tr(if state.is_some() && observation.is_none() {
+            "device-reading"
         } else {
-            "Unavailable"
-        };
+            "device-unavailable"
+        });
         let reading = observation.and_then(|value| value.known());
-        let connected = |value| if value { "Connected" } else { "Not connected" };
-        self.status_microphone
-            .set_label(reading.map_or(missing, |s| connected(s.microphone_connected)));
-        self.status_headphones
-            .set_label(reading.map_or(missing, |s| connected(s.headphones_connected)));
+        let connected = |value| {
+            tr(if value {
+                "device-connected"
+            } else {
+                "device-not-connected"
+            })
+        };
+        self.status_microphone.set_label(
+            &reading.map_or_else(|| missing.clone(), |s| connected(s.microphone_connected)),
+        );
+        self.status_headphones.set_label(
+            &reading.map_or_else(|| missing.clone(), |s| connected(s.headphones_connected)),
+        );
         self.status_rate.set_label(&reading.map_or_else(
             || missing.to_owned(),
             |s| format!("{} Hz", s.sample_rate_hz),
         ));
-        self.status_storage.set_label(reading.map_or(missing, |s| {
-            if s.storing_settings {
-                "Saving…"
-            } else {
-                "Idle"
-            }
-        }));
-        self.hardware_status.set_subtitle(match observation {
-            Some(openwave_core::model::Observation::Unknown(_)) => {
-                "Status unavailable; controls remain available"
-            }
-            _ => "",
+        self.status_storage.set_label(&reading.map_or_else(
+            || missing.clone(),
+            |s| {
+                if s.storing_settings {
+                    tr("device-saving")
+                } else {
+                    tr("device-idle")
+                }
+            },
+        ));
+        self.hardware_status.set_subtitle(&match observation {
+            Some(openwave_core::model::Observation::Unknown(_)) => tr("device-status-unavailable"),
+            _ => String::new(),
         });
         self.hardware_status.set_tooltip_text(match observation {
             Some(openwave_core::model::Observation::Unknown(error)) => Some(error.message.as_str()),
@@ -942,6 +1029,33 @@ impl Sidebar {
         glib::idle_add_local_once(move || {
             if let Some(row) = row.upgrade() {
                 row.grab_focus();
+            }
+        });
+    }
+
+    pub(crate) fn language_has_focus(&self) -> bool {
+        self.language
+            .root()
+            .and_then(|root| root.focus())
+            .is_some_and(|focus| focus == self.language || focus.is_ancestor(&self.language))
+    }
+
+    pub(crate) fn restore_position(&self, vertical: f64, language_focused: bool) {
+        let row = self.language.downgrade();
+        let frames = Cell::new(0);
+        // New translated rows need allocation before their adjustment has a range.
+        self.widget.add_tick_callback(move |widget, _| {
+            widget.vadjustment().set_value(vertical);
+            if language_focused {
+                if let Some(row) = row.upgrade() {
+                    row.grab_focus();
+                }
+            }
+            frames.set(frames.get() + 1);
+            if frames.get() >= 2 {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
             }
         });
     }
@@ -1077,20 +1191,32 @@ mod tests {
                 ..Default::default()
             }))
         };
+        // Rendering while the sidebar is hidden must retain supported rows for
+        // the next reveal, even if no new device snapshot arrives in between.
+        sidebar.widget.set_visible(false);
         render(mk2.clone());
-        assert!(sidebar.hardware_status.is_visible());
-        assert!(sidebar.hardware_meters.row.is_visible());
+        assert!(sidebar.hardware_status.get_visible());
+        assert!(sidebar.hardware_meters.row.get_visible());
+        assert!(!sidebar.hardware_status.is_visible());
+        assert!(!sidebar.hardware_meters.row.is_visible());
         assert_eq!(sidebar.status_microphone.label(), "Connected");
         assert_eq!(sidebar.status_headphones.label(), "Not connected");
         assert_eq!(sidebar.status_rate.label(), "48000 Hz");
         assert_eq!(sidebar.status_storage.label(), "Saving…");
+        assert_eq!(
+            sidebar.status_capture_tap.label(),
+            "Before hardware DSP (selector 0)"
+        );
         let window = adw::Window::builder()
             .default_width(460)
             .default_height(900)
             .content(&sidebar.widget)
             .build();
         sidebar.hardware_status.set_expanded(true);
+        sidebar.widget.set_visible(true);
         window.present();
+        assert!(sidebar.hardware_status.is_visible());
+        assert!(sidebar.hardware_meters.row.is_visible());
         if std::env::var("OPENWAVE_SMOKE_SANDBOX").as_deref() == Ok("1") {
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
             while std::time::Instant::now() < deadline {
@@ -1118,19 +1244,45 @@ mod tests {
         state.hardware_status = Some(Observation::Unknown(OperationError::unavailable(
             "status read failed",
         )));
-        mk2.state = Observation::Known(state);
+        mk2.state = Observation::Known(state.clone());
         render(mk2.clone());
         assert_eq!(sidebar.status_microphone.label(), "Unavailable");
         assert_eq!(sidebar.status_rate.label(), "Unavailable");
+        assert_eq!(
+            sidebar.status_capture_tap.label(),
+            "Before hardware DSP (selector 0)",
+            "a failed independent status read must not discard a known capture selector"
+        );
         assert!(sidebar.mute.is_sensitive());
+        for (tap, label) in [
+            (
+                openwave_core::capture_tap::CaptureTap::AfterDsp { selector: 1 },
+                "After hardware DSP (selector 1)",
+            ),
+            (
+                openwave_core::capture_tap::CaptureTap::AfterDsp { selector: 2 },
+                "After hardware DSP (selector 2)",
+            ),
+            (
+                openwave_core::capture_tap::CaptureTap::Unknown,
+                "Unknown (selector 3)",
+            ),
+        ] {
+            state.usb_capture_tap = Some(tap);
+            mk2.state = Observation::Known(state.clone());
+            render(mk2.clone());
+            assert_eq!(sidebar.status_capture_tap.label(), label);
+        }
         mk2.info.firmware = "1.0.14".into();
         render(mk2);
         assert!(!sidebar.hardware_status.is_visible());
         assert!(!sidebar.hardware_meters.row.is_visible());
+        assert_eq!(sidebar.status_capture_tap.label(), "Unavailable");
         sidebar.render(Arc::new(AppSnapshot::default()));
         assert!(!sidebar.hardware_status.is_visible());
         assert!(!sidebar.hardware_meters.row.is_visible());
         assert_eq!(sidebar.status_microphone.label(), "Unavailable");
+        assert_eq!(sidebar.status_capture_tap.label(), "Unavailable");
         assert!(commands.borrow().is_empty());
         window.close();
     }

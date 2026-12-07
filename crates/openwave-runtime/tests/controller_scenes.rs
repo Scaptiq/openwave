@@ -1401,6 +1401,104 @@ fn smart_switch_hotplug_uses_current_graph_and_manual_scene_recall_stops_it() {
 }
 
 #[test]
+fn listening_mix_and_output_selection_tracks_smart_switch_and_persists() {
+    use openwave_core::smart_switch::SmartSwitch;
+    let mut f = Fixture::new(json!({"name":"Recall","outputs":{"personal":"none"}}), None);
+    let personal = MixId::new("personal").unwrap();
+    let record = MixId::new("record").unwrap();
+    let missing = MixId::new("missing").unwrap();
+
+    // Reject unknown mixes and invalid outputs atomically before touching state.
+    let bad_mix = f.submit(AppCommand::SetListeningMix { mix: missing });
+    assert!(matches!(f.outcome(bad_mix), CommandOutcome::Rejected(_)));
+    let bad_out = f.submit(AppCommand::SetListeningOutput {
+        choice: "openwave_personal_mix".into(),
+    });
+    assert!(matches!(f.outcome(bad_out), CommandOutcome::Rejected(_)));
+
+    // Enable Smart Switch on Personal Mix with an observed headset output.
+    let policy = SmartSwitch {
+        enabled: true,
+        listening_mix: personal.clone(),
+        priority: vec!["headset".into(), "speakers".into()],
+    };
+    let set = f.submit(AppCommand::SetSmartSwitch { policy });
+    assert!(matches!(f.outcome(set), CommandOutcome::Applied { .. }));
+    let route_rev = f
+        .outgoing
+        .try_iter()
+        .filter_map(|command| match command {
+            BackendCommand::Routing { revision, .. } => Some(revision),
+            _ => None,
+        })
+        .last()
+        .expect("routing revision");
+    let mut observation = MixerObservation {
+        observation: Observation::Known(()),
+        revision: route_rev,
+        outputs: ["headset", "speakers"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| OutputSnapshot {
+                identity: NodeIdentity {
+                    server_cookie: 1,
+                    object_serial: index.to_string(),
+                },
+                node_id: index as u32 + 1,
+                node_name: name.into(),
+                name: name.into(),
+                priority: 1,
+                is_wave: false,
+                properties: Default::default(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    f.incoming
+        .send(BackendEvent::Graph(observation.clone()))
+        .unwrap();
+    f.wait_snapshot(|snapshot| snapshot.desired.matrix.output(&personal) == "headset");
+    // Applying Smart Switch's selected device schedules a new graph. Acknowledge
+    // that graph before issuing another command that relies on output discovery.
+    observation.revision = f
+        .outgoing
+        .try_iter()
+        .filter_map(|command| match command {
+            BackendCommand::Routing { revision, .. } => Some(revision),
+            _ => None,
+        })
+        .last()
+        .expect("selected output routing revision");
+    observation.default_sink = Some("headset".into());
+    f.incoming.send(BackendEvent::Graph(observation)).unwrap();
+    f.wait_snapshot(|snapshot| snapshot.default_output.as_deref() == Some("headset"));
+
+    // Switching the listening mix moves Smart Switch's active target to Record Mix.
+    let switch = f.submit(AppCommand::SetListeningMix {
+        mix: record.clone(),
+    });
+    assert!(matches!(f.outcome(switch), CommandOutcome::Applied { .. }));
+    assert_eq!(
+        f.read("mixes.json")["smart_switch"]["listening_mix"],
+        "record"
+    );
+    assert_eq!(f.read("mixes.json")["outputs"]["record"], "headset");
+    assert_eq!(f.read("mixes.json")["outputs"]["personal"], "none");
+
+    // Setting the listening output manually updates the listening mix and turns Smart Switch off.
+    let manual = f.submit(AppCommand::SetListeningOutput {
+        choice: "speakers".into(),
+    });
+    assert!(matches!(f.outcome(manual), CommandOutcome::Applied { .. }));
+    assert_eq!(f.read("mixes.json")["smart_switch"]["enabled"], false);
+    assert_eq!(
+        f.read("mixes.json")["smart_switch"]["listening_mix"],
+        "record"
+    );
+    assert_eq!(f.read("mixes.json")["outputs"]["record"], "speakers");
+}
+
+#[test]
 fn backup_export_uses_persisted_stores_and_never_overwrites_existing_files() {
     use openwave_core::backup::ConfigurationBackup;
     let mut f = Fixture::new(json!({"name":"Recall","outputs":{"personal":"none"}}), None);
@@ -2265,6 +2363,7 @@ fn controller_recovers_restore_before_loading_stores_and_excludes_second_owner()
     use openwave_core::backup::{CONFIG_FILES, ConfigurationBackup};
     let mut target = ConfigurationBackup {
         schema: 1,
+        soundboard: None,
         application_version: "test".into(),
         created_unix_seconds: 42,
         files: CONFIG_FILES
@@ -2298,6 +2397,34 @@ fn controller_recovers_restore_before_loading_stores_and_excludes_second_owner()
         panic!("second backend must not start")
     });
     assert!(second.is_err());
+}
+
+#[test]
+fn soundboard_edits_since_restore_preview_are_rejected_before_freezing() {
+    let mut f = Fixture::new(json!({"name":"Recall"}), None);
+    let inspection = restore_candidate(&f);
+    let expected = f.handle.snapshot().soundboard.known().unwrap().clone();
+    let mut changed = (*expected).clone();
+    changed.gain = 0.4;
+    let edit = f.submit(AppCommand::UpdateSoundboard {
+        expected,
+        library: Arc::new(changed),
+    });
+    assert!(matches!(f.outcome(edit), CommandOutcome::Applied { .. }));
+    let before = openwave_runtime::backup::capture_configuration(f.root.path(), 0).unwrap();
+    let restore = f.submit(AppCommand::RestoreBackup { inspection });
+    assert!(matches!(f.outcome(restore), CommandOutcome::Rejected(_)));
+    assert_eq!(f.handle.snapshot().lifecycle, Lifecycle::Running);
+    assert_eq!(
+        openwave_runtime::backup::capture_configuration(f.root.path(), 0).unwrap(),
+        before
+    );
+    assert!(
+        !f.root
+            .path()
+            .join(".openwave-restore-pending.json")
+            .exists()
+    );
 }
 
 #[test]

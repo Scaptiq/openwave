@@ -55,6 +55,10 @@ pub fn capture_raw(
     let args = vec!["--record".into(), "--target".into(), node_name.into(), "--rate".into(), RATE.to_string(),
         "--channels".into(), channels.to_string(), "--format".into(), "s16".into(), "--properties".into(),
         r#"{ "media.name": "openwave_calibration", "node.name": "openwave_calibration", "application.name": "OpenWave", "node.dont-reconnect": true, "node.dont-fallback": true, "node.dont-move": true }"#.into(), "-".into()];
+    let mut args = args;
+    if crate::audio::pw_cat_raw_supported()? {
+        args.insert(0, "--raw".into());
+    }
     capture_with(
         seconds,
         channels,

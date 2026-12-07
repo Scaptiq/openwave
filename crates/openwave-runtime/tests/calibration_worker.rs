@@ -1,6 +1,6 @@
 // Compile the owned module with its private fixture seams; production process
 // ownership stays real, and no test replaces USB/audio state or global PATH.
-use openwave_runtime::{device, process};
+use openwave_runtime::{audio, device, process};
 #[path = "../src/calibration.rs"]
 mod calibration;
 #[path = "../src/recovery.rs"]

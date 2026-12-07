@@ -169,7 +169,7 @@ fn version_witness(path: &Path) -> bool {
     if file.take(128).read_to_string(&mut version).is_err() {
         return false;
     }
-    version == VERSION || version == format!("{VERSION}\n")
+    version == VERSION || version == format!("{VERSION}\n") || version == format!("{VERSION}\r\n")
 }
 fn relative(path: &str) -> Result<&Path> {
     let path = Path::new(path);
@@ -233,6 +233,16 @@ impl RuntimePaths {
             parent
                 .parent()
                 .ok_or_else(|| identity_error("Invalid Cargo binary directory"))?
+        } else if parent.file_name() == Some(OsStr::new("out"))
+            && parent.ancestors().nth(3).and_then(Path::file_name) == Some(OsStr::new("build"))
+        {
+            // Cargo's newer artifact layout is <profile>/build/<crate>/<hash>/out.
+            // Keep the helper anchored to that profile, never to an arbitrary
+            // ancestor containing a similarly named executable.
+            parent
+                .ancestors()
+                .nth(4)
+                .ok_or_else(|| identity_error("Invalid Cargo artifact directory"))?
         } else {
             parent
         };

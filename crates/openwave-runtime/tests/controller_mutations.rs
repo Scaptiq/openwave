@@ -976,6 +976,97 @@ fn offered_capture_marker_survives_removal_of_the_last_source() {
 }
 
 #[test]
+fn language_preference_persists_without_routing_or_renaming_user_data() {
+    let custom_mix = json!({"personal":{
+        "name":"Personal Mix / 私の音", "sink":"openwave_personal_mix",
+        "description":"My existing output", "custom":{"keep":true}
+    }})
+    .to_string();
+    let mut f = Rig::new(
+        json!({"mic":{"kind":"device","node_name":"external_mic","name":"My microphone"}}),
+        json!({}),
+        Some(("mixdefs.json", &custom_mix)),
+    );
+    f.graph(
+        vec![capture("external_mic", None, Some(false))],
+        IndexMap::new(),
+    );
+    f.barrier("language-ready");
+    let before = f.handle.snapshot();
+    let source_bytes = std::fs::read(f.root.path().join("sources.json")).unwrap();
+    let mix_bytes = std::fs::read(f.root.path().join("mixdefs.json")).unwrap();
+    f.drain();
+
+    for language in [LanguagePreference::German, LanguagePreference::English] {
+        f.apply(AppCommand::SetPreferences {
+            changes: PreferencesEdit {
+                language: Some(language),
+                ..PreferencesEdit::default()
+            },
+        });
+        f.barrier("language-applied");
+        let after = f.handle.snapshot();
+        assert_eq!(after.preferences.language, language);
+        assert!(std::sync::Arc::ptr_eq(&before.desired, &after.desired));
+        assert_eq!(after.captures, before.captures);
+        assert_eq!(after.lifecycle, Lifecycle::Running);
+        assert!(
+            f.drain().is_empty(),
+            "language edits must not dispatch backend commands"
+        );
+        assert_eq!(
+            std::fs::read(f.root.path().join("sources.json")).unwrap(),
+            source_bytes
+        );
+        assert_eq!(
+            std::fs::read(f.root.path().join("mixdefs.json")).unwrap(),
+            mix_bytes
+        );
+    }
+    let raw = std::fs::read_to_string(f.root.path().join("ui-state.json")).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&raw).unwrap()["language"],
+        "en"
+    );
+    let reloaded = Rig::new(json!({}), json!({}), Some(("ui-state.json", &raw)));
+    assert_eq!(
+        reloaded.handle.snapshot().preferences.language,
+        LanguagePreference::English
+    );
+}
+
+#[test]
+fn mixer_layout_preference_persists_across_reload() {
+    let mut f = Rig::new(json!({}), json!({}), None);
+    assert_eq!(
+        f.handle.snapshot().preferences.layout,
+        openwave_core::model::MixerLayout::Matrix
+    );
+    f.apply(AppCommand::SetPreferences {
+        changes: PreferencesEdit {
+            layout: Some(openwave_core::model::MixerLayout::CompactHorizontal),
+            ..PreferencesEdit::default()
+        },
+    });
+    assert_eq!(
+        f.handle.snapshot().preferences.layout,
+        openwave_core::model::MixerLayout::CompactHorizontal
+    );
+    let persisted_raw = std::fs::read_to_string(f.root.path().join("ui-state.json")).unwrap();
+    let persisted: Value = serde_json::from_str(&persisted_raw).unwrap();
+    assert_eq!(persisted["layout"], "compact_horizontal");
+    let reloaded = Rig::new(
+        json!({}),
+        json!({}),
+        Some(("ui-state.json", &persisted_raw)),
+    );
+    assert_eq!(
+        reloaded.handle.snapshot().preferences.layout,
+        openwave_core::model::MixerLayout::CompactHorizontal
+    );
+}
+
+#[test]
 fn capture_removal_does_not_publish_topology_when_preferences_are_corrupt() {
     let mut f = Rig::new(json!({}), json!({}), Some(("ui-state.json", "{corrupt")));
     let node = "alsa_input.usb-Elgato_Systems_Elgato_Wave_XLR_corrupt.analog-stereo";

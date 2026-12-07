@@ -65,7 +65,11 @@ pub fn snapshot_before_version(root: &Path, version: &str, now: u64) -> Result<O
         return Ok(None);
     }
     let current = capture_configuration(root, now)?;
-    let backup = if current.files.values().any(Option::is_some) {
+    let has_soundboard = current
+        .soundboard
+        .as_ref()
+        .is_some_and(|soundboard| soundboard.library.is_some());
+    let backup = if current.files.values().any(Option::is_some) || has_soundboard {
         let destination = root.join(format!(
             "openwave-before-version-{}.json",
             uuid::Uuid::new_v4().simple()
@@ -150,5 +154,23 @@ mod tests {
         fs::write(root.path().join(MARKER), b"{broken").unwrap();
         assert!(snapshot_before_version(root.path(), "1.0.0", 1).is_err());
         assert_eq!(fs::read(root.path().join(MARKER)).unwrap(), b"{broken");
+    }
+
+    #[test]
+    fn soundboard_only_configuration_is_snapshotted_with_referenced_media() {
+        let root = tempfile::tempdir().unwrap();
+        let expected = super::super::soundboard::test_fixture(root.path(), "versioned");
+        let saved = snapshot_before_version(root.path(), "2.0.0", 10)
+            .unwrap()
+            .unwrap();
+        let archive = super::super::read_archive(&saved).unwrap();
+        assert!(archive.files.values().all(Option::is_none));
+        assert_eq!(archive.soundboard, Some(expected));
+        assert!(
+            snapshot_before_version(root.path(), "2.0.0", 11)
+                .unwrap()
+                .is_none()
+        );
+        assert!(saved.exists());
     }
 }

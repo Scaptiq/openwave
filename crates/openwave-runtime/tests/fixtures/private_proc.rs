@@ -106,7 +106,15 @@ pub fn fixture_command(root: &Path) -> Command {
         if Path::new("/proc/asound").exists() {
             command.args(["--tmpfs", "/proc/asound"]);
         }
-        let binaries = executable.parent().unwrap().parent().unwrap();
+        // Mount the Cargo profile, including helper binaries. Newer Cargo puts
+        // test executables deeper under build/<crate>/<hash>/out.
+        let binaries = executable
+            .ancestors()
+            .find(|path| {
+                path.file_name()
+                    .is_some_and(|name| name == "debug" || name == "release")
+            })
+            .expect("Cargo profile directory");
         command
             .arg("--ro-bind")
             .arg(binaries)

@@ -1,9 +1,10 @@
+use crate::i18n::{self, tr, tr_args};
 use crate::icons::Icons;
 use glib::{
     Variant,
     variant::{ObjectPath, StaticVariantType, ToVariant},
 };
-use openwave_core::model::{AppSnapshot, Lifecycle, OperationError, Result, UnitId};
+use openwave_core::model::{AppSnapshot, Lifecycle, OperationError, Result, UiLanguage, UnitId};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -100,6 +101,7 @@ struct Presentation {
 
 /// Keep meter-only snapshots allocation-free on the tray path.
 struct PresentationInputs {
+    language: UiLanguage,
     units: Vec<(UnitId, Option<bool>, String)>,
     selected: Option<UnitId>,
     black: bool,
@@ -108,7 +110,8 @@ struct PresentationInputs {
 
 impl PresentationInputs {
     fn matches(&self, snapshot: &AppSnapshot) -> bool {
-        self.selected == snapshot.selected_unit
+        self.language == i18n::current()
+            && self.selected == snapshot.selected_unit
             && self.black == (snapshot.preferences.tray_icon_color == "black")
             && self.writable
                 == matches!(snapshot.lifecycle, Lifecycle::Starting | Lifecycle::Running)
@@ -124,6 +127,7 @@ impl PresentationInputs {
 
     fn capture(snapshot: &AppSnapshot) -> Self {
         Self {
+            language: i18n::current(),
             units: snapshot
                 .units
                 .iter()
@@ -165,30 +169,30 @@ impl Presentation {
             };
             let muted = unit.effective_mute();
             let detail = match muted {
-                Some(true) => "Muted",
-                Some(false) => "Live",
-                None => "Status unavailable",
+                Some(true) => tr("tray-muted"),
+                Some(false) => tr("tray-live"),
+                None => tr("tray-unavailable"),
             };
             (
-                format!("Selected {name}: {detail}"),
-                format!(
-                    "{} {name}",
+                tr_args("tray-selected", &[("name", &name), ("detail", &detail)]),
+                tr_args(
                     if muted == Some(true) {
-                        "Unmute"
+                        "tray-unmute"
                     } else {
-                        "Mute"
-                    }
+                        "tray-mute"
+                    },
+                    &[("name", &name)],
                 ),
                 muted.is_some(),
             )
         } else {
             (
                 if snapshot.units.is_empty() {
-                    "No device connected".into()
+                    tr("tray-no-device")
                 } else {
-                    "No device selected".into()
+                    tr("tray-no-selection")
                 },
-                "Mute Mic (no device selected)".into(),
+                tr("tray-mute-unavailable"),
                 false,
             )
         };
@@ -196,13 +200,14 @@ impl Presentation {
             selected.is_some_and(|unit| unit.effective_mute() == Some(true)),
         ));
         if others > 0 {
-            tooltip.push_str(&format!(
-                "\n{others} other connected {} muted",
+            tooltip.push('\n');
+            tooltip.push_str(&tr_args(
                 if others == 1 {
-                    "device is"
+                    "tray-other-one"
                 } else {
-                    "devices are"
-                }
+                    "tray-other-many"
+                },
+                &[("count", &others.to_string())],
             ));
         }
         Self {
@@ -292,17 +297,25 @@ impl Tray {
         {
             return;
         }
+        let language_changed = self
+            .inner
+            .inputs
+            .borrow()
+            .as_ref()
+            .is_some_and(|inputs| inputs.language != i18n::current());
         *self.inner.inputs.borrow_mut() = Some(PresentationInputs::capture(snapshot));
         let next = Presentation::from_snapshot(snapshot);
         let (icon, tooltip, menu) = {
             let previous = self.inner.state.borrow();
-            if *previous == next {
+            if *previous == next && !language_changed {
                 return;
             }
             (
                 previous.icon != next.icon,
                 previous.tooltip != next.tooltip,
-                previous.label != next.label || previous.enabled != next.enabled,
+                previous.label != next.label
+                    || previous.enabled != next.enabled
+                    || language_changed,
             )
         };
         *self.inner.state.borrow_mut() = next;
@@ -319,18 +332,21 @@ impl Tray {
             self.inner.emit(ITEM_PATH, ITEM, "NewToolTip", None);
         }
         if menu {
-            let properties = self
-                .inner
-                .menu
-                .borrow()
-                .get(&2)
-                .cloned()
-                .unwrap_or_default();
+            // Hosts cache every label; a language change updates Open and Quit too.
+            let changed = self.inner.menu.borrow();
+            let properties: Vec<_> = (if language_changed {
+                vec![1, 2, 4]
+            } else {
+                vec![2]
+            })
+            .into_iter()
+            .filter_map(|id| changed.get(&id).cloned().map(|properties| (id, properties)))
+            .collect();
             self.inner.emit(
                 MENU_PATH,
                 MENU,
                 "ItemsPropertiesUpdated",
-                Some(&(vec![(2_i32, properties)], Vec::<(i32, Vec<String>)>::new()).to_variant()),
+                Some(&(properties, Vec::<(i32, Vec<String>)>::new()).to_variant()),
             );
         }
     }
@@ -656,7 +672,7 @@ impl Inner {
                 0,
                 [("children-display".into(), "submenu".to_variant())].into(),
             ),
-            (1, item("Open OpenWave", true, "openwave")),
+            (1, item(&tr("tray-open"), true, "openwave")),
             (
                 2,
                 item(
@@ -673,7 +689,7 @@ impl Inner {
                 ]
                 .into(),
             ),
-            (4, item("Quit", true, "application-exit-symbolic")),
+            (4, item(&tr("tray-quit"), true, "application-exit-symbolic")),
         ]
         .into();
     }
@@ -807,5 +823,75 @@ impl Inner {
                 "Invalid menu arguments",
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn changing_language_notifies_all_cached_menu_labels() {
+        adw::init().expect("private GTK display");
+        i18n::set_language(UiLanguage::English);
+        let connection = gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>)
+            .expect("private session bus");
+        let tray = Tray::new(
+            connection.clone(),
+            crate::ui::test_support::icons(),
+            TrayCallbacks {
+                open: Rc::new(|| {}),
+                toggle_mute: Rc::new(|_| {}),
+                quit: Rc::new(|| {}),
+                host_changed: Rc::new(|_| {}),
+            },
+        )
+        .unwrap();
+        let snapshot = AppSnapshot::default();
+        tray.update(&snapshot);
+        let updates = Rc::new(RefCell::new(Vec::new()));
+        let observed = updates.clone();
+        let subscription = connection.signal_subscribe(
+            None,
+            Some(MENU),
+            Some("ItemsPropertiesUpdated"),
+            Some(MENU_PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |_, _, _, _, _, parameters| {
+                observed.borrow_mut().push(parameters.clone());
+            },
+        );
+        // A registered host receives the same update path without requiring a panel.
+        tray.inner.active.set(true);
+        i18n::set_language(UiLanguage::German);
+        tray.update(&snapshot);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while updates.borrow().is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "localized dbusmenu update deadline"
+            );
+            while glib::MainContext::default().pending() {
+                glib::MainContext::default().iteration(false);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let (properties, removed) = updates.borrow()[0]
+            .get::<(Vec<(i32, Properties)>, Vec<(i32, Vec<String>)>)>()
+            .expect("dbusmenu properties signature");
+        assert!(removed.is_empty());
+        let labels: BTreeMap<_, _> = properties
+            .into_iter()
+            .map(|(id, properties)| (id, properties["label"].get::<String>().unwrap()))
+            .collect();
+        assert_eq!(labels[&1], "OpenWave öffnen");
+        assert_eq!(labels[&2], "Mikrofon stummschalten (kein Gerät ausgewählt)");
+        assert_eq!(labels[&4], "Beenden");
+        connection.signal_unsubscribe(subscription);
+        tray.shutdown();
+        i18n::set_language(UiLanguage::English);
     }
 }

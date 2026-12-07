@@ -179,6 +179,14 @@ From a built checkout, use `./target/debug/openwave --hide`. A hidden launch req
 
 Open **Application menu → Settings → Tray icon color** to choose **White** (the default) or **Black** for your panel. The choice is saved across launches. When a connected microphone is muted, the tray icon turns **red**; after unmuting, it returns to your selected color. A disconnected device keeps the selected color, with its disconnected status shown in the tooltip.
 
+OpenWave uses a dark appearance for the mixer and Adwaita dialogs. Under
+**Application menu → Settings → Language**, choose **System language**,
+**English** or **Deutsch**. The choice is saved and updates the main interface,
+device panel, menu and tray without restarting audio. System language follows
+the desktop's preferred languages, with English as the fallback. Some dialogs
+and technical views are currently available only in English. Saved source,
+mix, scene and device names retain their original text.
+
 ### Reload the interface
 
 If the window shows stale or glitched controls, choose **Application menu → Reload interface**. It rebuilds the mixer matrix and device panel from the current state inside the running app; audio routing, mixes and device connections are not interrupted and no settings are re-applied.

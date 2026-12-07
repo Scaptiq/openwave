@@ -2,6 +2,44 @@
 
 This is work toward Wave Link parity, not a finished user-facing feature.
 
+## Current backup and shortcut behavior
+
+Export, inspection and restore preparation run on an owned background worker.
+Slow media reads, hashing and archive encoding therefore leave the controller
+available for playback observations and controls. Configuration edits during
+preparation invalidate that snapshot; export publication begins only after the
+controller accepts a consistent snapshot. Once accepted, later edits are newer
+than that archive. Shutdown cancels unaccepted work and waits for the worker to
+exit before releasing ownership; an already accepted export reports its actual
+publication result. The three-second playback-target freshness limit is unchanged.
+
+Configuration backups now use schema 2 to include Soundboard library metadata
+and exactly the referenced original audio and artwork. Content hashes are
+verified on capture and restore. New media is published before library metadata;
+existing matching blobs are reused, conflicting blobs are refused, and unrelated
+or previously used media is never deleted. An interrupted restore rolls forward
+from its durable journal. Older schema-1 backups leave Soundboard state alone,
+including during recovery.
+
+Limits are 256 MiB per archive, 96 MiB of decoded media in total, 50,000,000 bytes
+per original audio file and 8 MiB per artwork file. Exceeding a limit fails the
+backup explicitly; it never produces a partial archive. These are OpenWave
+resource limits, not claims about Wave Link's backup format. Soundboard-only
+configurations are included in automatic pre-version snapshots too.
+
+Background shortcuts are opt-in and use the desktop's GlobalShortcuts portal.
+The client uses the same request token for options and response subscription,
+decodes the portal's historical string session handle, verifies each activation's
+session and sound ID, and still accepts activations when an existing OpenWave
+window is not focused. A timeout closes the outstanding request; failed binding
+closes the session. A private-bus GTK regression covers these paths. Actual
+shortcut availability and assignment remain desktop/backend-dependent.
+
+The full Linux workspace tests pass with these changes. Installed Soundboard
+import, live gain, Stop, cached shuffle and undo/redo playback passed the normal-
+scheduling baseline smoke. The newly added self-contained media restore still
+needs installed import/restore/playback acceptance.
+
 The core implements trim, linear fades, gain, Play/Stop, Restart, Overlap and
 Loop, cross-sound playback policy, category shuffle and validated library
 metadata. Media staging accepts the seven documented extensions and a 50 MB

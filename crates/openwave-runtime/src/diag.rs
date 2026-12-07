@@ -495,6 +495,9 @@ pub fn collect_device(full: bool) -> Result<String> {
                 if full {
                     match device.read_config() {
                         Ok(config) => {
+                            if let Some(tap) = config.state().usb_capture_tap {
+                                let _ = writeln!(out, "USB capture signal: {tap}");
+                            }
                             for (selector, bytes) in config.blocks() {
                                 let _ = writeln!(
                                     out,

@@ -106,6 +106,21 @@ fn source_layout_requires_version_and_sibling_helper() {
     let paths = RuntimePaths::for_executable(&binary).unwrap();
     assert_eq!(paths.source.as_deref(), Some(directory.path()));
     assert_eq!(paths.identity, directory.path());
+    let artifact = directory
+        .path()
+        .join("target/debug/build/openwave-runtime/0123456789abcdef/out/runtime-tests");
+    executable(&artifact);
+    let artifact_paths = RuntimePaths::for_executable(&artifact).unwrap();
+    assert_eq!(artifact_paths.maintenance, paths.maintenance);
+    assert_eq!(artifact_paths.identity, paths.identity);
+    fs::write(directory.path().join("VERSION"), format!("{VERSION}\r\n")).unwrap();
+    assert!(RuntimePaths::for_executable(&artifact).is_ok());
+    fs::write(
+        directory.path().join("VERSION"),
+        format!("{VERSION}\r\nextra"),
+    )
+    .unwrap();
+    assert!(RuntimePaths::for_executable(&artifact).is_err());
 }
 
 #[test]
@@ -258,13 +273,14 @@ fn environment_fixture() {
                     .trim(),
                 VERSION
             );
-            let binary_dir = std::env::current_exe()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .to_owned();
+            let executable = std::env::current_exe().unwrap();
+            let binary_dir = executable
+                .ancestors()
+                .find(|path| {
+                    path.file_name()
+                        .is_some_and(|name| name == "debug" || name == "release")
+                })
+                .expect("Cargo profile directory");
             assert_eq!(found.maintenance, binary_dir.join("openwave-maintenance"));
             assert!(paths::maintenance_executable().unwrap().is_file());
         }

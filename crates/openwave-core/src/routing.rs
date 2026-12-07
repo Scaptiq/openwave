@@ -427,3 +427,102 @@ pub fn switch_group(sources: &mut Sources, group: &str) -> Result<Option<GroupSw
     let changes = set_source_muted(sources, &source, false)?;
     Ok(Some(GroupSwitch { source, changes }))
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AppCategory {
+    VoiceChat,
+    Browser,
+    MusicMedia,
+    Game,
+    Other,
+}
+
+impl AppCategory {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::VoiceChat => "Voice & Chat",
+            Self::Browser => "Browsers",
+            Self::MusicMedia => "Music & Media",
+            Self::Game => "Games",
+            Self::Other => "Other Applications",
+        }
+    }
+
+    pub fn icon_name(self) -> &'static str {
+        match self {
+            Self::VoiceChat => "system-users-symbolic",
+            Self::Browser => "web-browser-symbolic",
+            Self::MusicMedia => "audio-x-generic-symbolic",
+            Self::Game => "applications-games-symbolic",
+            Self::Other => "applications-multimedia-symbolic",
+        }
+    }
+}
+
+/// Categorize a running application stream using normalized application and
+/// executable names for Wave Link's categorized app picker.
+pub fn categorize_app(app_name: &str, binary: &str) -> AppCategory {
+    let base = binary.rsplit('/').next().unwrap_or(binary);
+    let keys = [normalize_identity(app_name), normalize_identity(base)];
+    let matches_any = |candidates: &[&str]| {
+        keys.iter().any(|key| {
+            candidates
+                .iter()
+                .any(|candidate| key == candidate || key.contains(candidate))
+        })
+    };
+    if matches_any(&[
+        "discord",
+        "vesktop",
+        "teamspeak",
+        "mumble",
+        "zoom",
+        "slack",
+        "teams",
+        "skype",
+        "element",
+        "telegram",
+        "signal",
+    ]) {
+        AppCategory::VoiceChat
+    } else if matches_any(&[
+        "firefox",
+        "chromium",
+        "chrome",
+        "brave",
+        "vivaldi",
+        "opera",
+        "edge",
+        "epiphany",
+        "zen",
+        "librewolf",
+    ]) {
+        AppCategory::Browser
+    } else if matches_any(&[
+        "spotify",
+        "vlc",
+        "mpv",
+        "rhythmbox",
+        "clementine",
+        "strawberry",
+        "elisa",
+        "amberol",
+        "audacious",
+        "obs",
+        "kodi",
+    ]) {
+        AppCategory::MusicMedia
+    } else if matches_any(&[
+        "steam",
+        "lutris",
+        "heroic",
+        "wine",
+        "proton",
+        "minecraft",
+        "retroarch",
+    ]) {
+        AppCategory::Game
+    } else {
+        AppCategory::Other
+    }
+}

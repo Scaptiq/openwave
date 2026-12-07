@@ -254,3 +254,25 @@ fn route_names_disambiguate_source_mix_boundary() {
     let second = cell_route_name(&SourceId::new("a").unwrap(), &MixId::new("b_c").unwrap());
     assert_ne!(first, second);
 }
+
+#[test]
+fn app_categorization_groups_common_apps_and_falls_back_to_other() {
+    use openwave_core::routing::{AppCategory, categorize_app};
+    assert_eq!(
+        categorize_app("Discord", "/usr/bin/Discord"),
+        AppCategory::VoiceChat
+    );
+    assert_eq!(
+        categorize_app("Mozilla Firefox", "firefox"),
+        AppCategory::Browser
+    );
+    assert_eq!(
+        categorize_app("Spotify", "/usr/bin/spotify"),
+        AppCategory::MusicMedia
+    );
+    assert_eq!(categorize_app("Steam", "/usr/bin/steam"), AppCategory::Game);
+    assert_eq!(
+        categorize_app("Custom Synth", "custom-synth"),
+        AppCategory::Other
+    );
+}

@@ -1,4 +1,5 @@
 //! GTK owns presentation only. Runtime commands and completions delimit every mutation.
+use crate::i18n::{self, tr, tr_args};
 use crate::{
     Submit,
     actions::{ActionCallbacks, ActionRegistry},
@@ -50,6 +51,11 @@ pub fn run(args: Vec<String>) -> i32 {
     let state_start = state.clone();
     let failed_start = failed.clone();
     application.connect_startup(move |application| {
+        // Keep the mixer and all Adwaita dialogs in the same dark appearance,
+        // including on desktops that do not expose a color-scheme preference.
+        application
+            .style_manager()
+            .set_color_scheme(adw::ColorScheme::ForceDark);
         let owner = application
             .dbus_connection()
             .and_then(|connection| connection.unique_name())
@@ -137,9 +143,14 @@ struct AppUi {
     warning: gtk::MenuButton,
     warning_text: gtk::Label,
     scene_button: gtk::MenuButton,
+    audio_flow_button: gtk::Button,
+    menu_button: gtk::MenuButton,
+    reconnect: gtk::Button,
+    panel_toggle: gtk::ToggleButton,
     status: gtk::Label,
     submit: Submit,
     soundboard: RefCell<Option<Rc<crate::ui::soundboard::SoundboardWindow>>>,
+    audio_flow: RefCell<Option<Rc<crate::ui::audio_flow::AudioFlowWindow>>>,
     registry: RefCell<Option<ActionRegistry>>,
     tray: RefCell<Option<Tray>>,
     tray_hold: RefCell<Option<gio::ApplicationHoldGuard>>,
@@ -185,6 +196,7 @@ impl AppUi {
         }
         let icons = Rc::new(Icons::new(paths.clone()));
         let snapshot = handle.snapshot();
+        i18n::select(snapshot.preferences.language);
         let ui = Rc::new_cyclic(|weak: &std::rc::Weak<Self>| {
             let target = weak.clone();
             let submit: Submit = Rc::new(move |command| {
@@ -204,12 +216,12 @@ impl AppUi {
             }
             let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
             let header = adw::HeaderBar::new();
-            let title = adw::WindowTitle::new("OpenWave", "Disconnected");
+            let title = adw::WindowTitle::new("OpenWave", &tr("app-disconnected"));
             header.set_title_widget(Some(&title));
             let warning = gtk::MenuButton::builder()
                 .icon_name("dialog-warning-symbolic")
                 .visible(false)
-                .tooltip_text("Connection, service and routing status")
+                .tooltip_text(tr("app-status-tooltip"))
                 .build();
             let warning_text = gtk::Label::builder()
                 .xalign(0.0)
@@ -225,24 +237,30 @@ impl AppUi {
             popover.set_child(Some(&warning_text));
             warning.set_popover(Some(&popover));
             header.pack_start(&warning);
-            let scene_button = gtk::MenuButton::builder().label("Scenes").build();
+            let scene_button = gtk::MenuButton::builder().label(tr("app-scenes")).build();
             header.pack_start(&scene_button);
+            let audio_flow_button = gtk::Button::builder()
+                .label(tr("app-audio-flow"))
+                .action_name("win.audio-flow")
+                .tooltip_text(tr("app-audio-flow-tooltip"))
+                .build();
+            header.pack_start(&audio_flow_button);
             let menu_button = gtk::MenuButton::builder()
                 .icon_name("open-menu-symbolic")
                 .menu_model(&application_menu())
-                .tooltip_text("Application menu")
+                .tooltip_text(tr("app-menu"))
                 .build();
             header.pack_end(&menu_button);
             let reconnect = gtk::Button::builder()
                 .icon_name("view-refresh-symbolic")
-                .tooltip_text("Reconnect")
+                .tooltip_text(tr("app-reconnect"))
                 .build();
             let send = submit.clone();
             reconnect.connect_clicked(move |_| send(AppCommand::Reconnect));
             header.pack_end(&reconnect);
             let toggle = gtk::ToggleButton::builder()
                 .icon_name("sidebar-show-symbolic")
-                .tooltip_text("Toggle device panel")
+                .tooltip_text(tr("app-toggle-panel"))
                 .build();
             header.pack_end(&toggle);
             content.append(&header);
@@ -292,9 +310,14 @@ impl AppUi {
                 warning,
                 warning_text,
                 scene_button,
+                audio_flow_button,
+                menu_button,
+                reconnect,
+                panel_toggle: toggle.clone(),
                 status,
                 submit,
                 soundboard: RefCell::new(None),
+                audio_flow: RefCell::new(None),
                 registry: RefCell::new(None),
                 tray: RefCell::new(None),
                 tray_hold: RefCell::new(None),
@@ -385,6 +408,23 @@ impl AppUi {
             }
         });
         ui.window.add_action(&soundboard);
+        let audio_flow = gio::SimpleAction::new("audio-flow", None);
+        let weak = Rc::downgrade(&ui);
+        audio_flow.connect_activate(move |_, _| {
+            let Some(ui) = weak.upgrade().filter(|ui| !ui.shutdown_requested.get()) else {
+                return;
+            };
+            if ui.audio_flow.borrow().is_none() {
+                let view =
+                    crate::ui::audio_flow::AudioFlowWindow::new(&ui.window, ui.handle.snapshot());
+                *ui.audio_flow.borrow_mut() = Some(view);
+            }
+            if let Some(view) = ui.audio_flow.borrow().as_ref() {
+                view.render(ui.handle.snapshot());
+                view.window.present();
+            }
+        });
+        ui.window.add_action(&audio_flow);
         let export = gio::SimpleAction::new("export-backup", None);
         let weak = Rc::downgrade(&ui);
         export.connect_activate(move |_, _| {
@@ -964,6 +1004,7 @@ impl AppUi {
         }
     }
     fn refresh(self: &Rc<Self>, snapshot: Arc<AppSnapshot>) {
+        let language_changed = i18n::select(snapshot.preferences.language);
         if let Some(registry) = self.registry.borrow().as_ref() {
             registry.refresh(&snapshot);
         }
@@ -971,6 +1012,21 @@ impl AppUi {
             tray.update(&snapshot);
         }
         *self.latest.borrow_mut() = snapshot.clone();
+        if language_changed {
+            self.scene_button.set_label(&tr("app-scenes"));
+            self.audio_flow_button.set_label(&tr("app-audio-flow"));
+            self.audio_flow_button
+                .set_tooltip_text(Some(&tr("app-audio-flow-tooltip")));
+            self.menu_button.set_menu_model(Some(&application_menu()));
+            self.menu_button.set_tooltip_text(Some(&tr("app-menu")));
+            self.reconnect.set_tooltip_text(Some(&tr("app-reconnect")));
+            self.panel_toggle
+                .set_tooltip_text(Some(&tr("app-toggle-panel")));
+            self.warning
+                .set_tooltip_text(Some(&tr("app-status-tooltip")));
+            self.reload_interface();
+            return;
+        }
         if snapshot.revision > 0 && !self.geometry_restored.replace(true) {
             self.window.set_default_size(
                 snapshot.preferences.width.max(820),
@@ -1006,6 +1062,9 @@ impl AppUi {
         if self.stopped.get() {
             return;
         }
+        let sidebar_position = self.sidebar.borrow().widget.vadjustment().value();
+        let language_focused = self.sidebar.borrow().language_has_focus();
+        let matrix_positions = self.matrix.borrow().scroll_positions();
         // Fresh views render under their own guards, so the first render submits nothing.
         // Replacing the old views drops their widgets together with every signal closure.
         let matrix = MatrixView::new(self.icons.clone(), self.submit.clone());
@@ -1020,6 +1079,10 @@ impl AppUi {
         *self.calibration.borrow_mut() = None;
         self.refresh(self.handle.snapshot());
         self.render_widgets();
+        self.sidebar
+            .borrow()
+            .restore_position(sidebar_position, language_focused);
+        self.matrix.borrow().restore_positions(matrix_positions);
     }
     fn render_widgets(&self) {
         let snapshot = self.latest.borrow().clone();
@@ -1027,6 +1090,9 @@ impl AppUi {
         matrix.render(snapshot.clone());
         sidebar.render(snapshot.clone());
         if let Some(view) = self.soundboard.borrow().as_ref() {
+            view.render(snapshot.clone());
+        }
+        if let Some(view) = self.audio_flow.borrow().as_ref() {
             view.render(snapshot.clone());
         }
         let active = matches!(snapshot.lifecycle, Lifecycle::Starting | Lifecycle::Running)
@@ -1039,12 +1105,15 @@ impl AppUi {
             .map(|unit| {
                 let name = unit.id.profile.profile().display_name;
                 if snapshot.units.len() > 1 {
-                    format!("{name} · {} connected devices", snapshot.units.len())
+                    tr_args(
+                        "app-connected-devices",
+                        &[("name", name), ("count", &snapshot.units.len().to_string())],
+                    )
                 } else {
-                    format!("{name} · Connected")
+                    tr_args("app-connected-device", &[("name", name)])
                 }
             })
-            .unwrap_or_else(|| "Disconnected".to_string());
+            .unwrap_or_else(|| tr("app-disconnected"));
         if self.title.subtitle() != subtitle {
             self.title.set_subtitle(&subtitle);
         }
@@ -1058,6 +1127,13 @@ impl AppUi {
                 warnings.push_str("\n\n");
             }
             warnings.push_str(&format!("{}: {}", issue.target, issue.message));
+        }
+        let flow = openwave_core::audio_flow::AudioFlowGraph::analyze(&snapshot);
+        for warning in &flow.double_monitoring_warnings {
+            if !warnings.is_empty() {
+                warnings.push_str("\n\n");
+            }
+            warnings.push_str(warning);
         }
         if self.warning_text.text() != warnings {
             self.warning_text.set_label(&warnings);
@@ -1082,9 +1158,9 @@ impl AppUi {
                 menu.append_section(None, &recall);
             }
             let manage = gio::Menu::new();
-            manage.append(Some("Save current as…"), Some("win.save-scene-as"));
+            manage.append(Some(&tr("menu-save-scene")), Some("win.save-scene-as"));
             if delete.n_items() > 0 {
-                manage.append_submenu(Some("Delete scene"), &delete);
+                manage.append_submenu(Some(&tr("menu-delete-scene")), &delete);
             }
             menu.append_section(None, &manage);
             self.scene_button.set_menu_model(Some(&menu));
@@ -1205,7 +1281,9 @@ impl AppUi {
     }
 
     fn render_calibration(self: &Rc<Self>, calibration: Option<&CalibrationSnapshot>) {
-        if self.calibration.borrow().as_ref() == calibration {
+        if self.calibration.borrow().as_ref() == calibration
+            && (calibration.is_some() || self.calibration_dialog.borrow().is_none())
+        {
             return;
         }
         *self.calibration.borrow_mut() = calibration.cloned();
@@ -1455,6 +1533,7 @@ fn backup_preview_text(preview: &openwave_core::backup::RestorePreview) -> Strin
             "mixes.json" => "Routing and levels",
             "ui-state.json" => "Preferences",
             "scenes.json" => "Scenes",
+            "soundboard.json" => "Soundboard and media",
             _ => file.name,
         };
         let action = match file.action {
@@ -1471,18 +1550,13 @@ fn backup_preview_text(preview: &openwave_core::backup::RestorePreview) -> Strin
 
 fn application_menu() -> gio::Menu {
     let menu = gio::Menu::new();
-    menu.append(Some("Soundboard"), Some("win.soundboard"));
-    menu.append(Some("Settings"), Some("win.settings"));
-    menu.append(
-        Some("Export configuration backup..."),
-        Some("win.export-backup"),
-    );
-    menu.append(
-        Some("Preview configuration backup..."),
-        Some("win.preview-backup"),
-    );
-    menu.append(Some("Reload interface"), Some("win.reload-interface"));
-    menu.append(Some("Uninstall OpenWave…"), Some("app.uninstall"));
+    menu.append(Some(&tr("app-audio-flow")), Some("win.audio-flow"));
+    menu.append(Some(&tr("menu-soundboard")), Some("win.soundboard"));
+    menu.append(Some(&tr("menu-settings")), Some("win.settings"));
+    menu.append(Some(&tr("menu-export-backup")), Some("win.export-backup"));
+    menu.append(Some(&tr("menu-preview-backup")), Some("win.preview-backup"));
+    menu.append(Some(&tr("menu-reload")), Some("win.reload-interface"));
+    menu.append(Some(&tr("menu-uninstall")), Some("app.uninstall"));
     menu
 }
 
@@ -1768,6 +1842,7 @@ mod tests {
         assert_eq!(
             actions,
             [
+                "win.audio-flow",
                 "win.soundboard",
                 "win.settings",
                 "win.export-backup",
@@ -1785,6 +1860,7 @@ mod tests {
         let (_rig, ui) = fixture();
         let current = ConfigurationBackup {
             schema: 1,
+            soundboard: None,
             application_version: "test".into(),
             created_unix_seconds: 0,
             files: CONFIG_FILES
@@ -1974,12 +2050,176 @@ mod tests {
 
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]
+    fn language_selector_rebuilds_english_german_english_without_restarting_runtime() {
+        let (rig, ui) = fixture();
+        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+        // Inspect settled layout rather than an intermediate split reveal frame.
+        gtk::Settings::default()
+            .unwrap()
+            .set_gtk_enable_animations(false);
+        ui.activate();
+        until(&rig, &ui, || {
+            ui.main_presented.get() && !ui.render_pending.get()
+        });
+        // Establish an explicit preference, independent of the test host's locale.
+        ui.submit_command(AppCommand::SetPreferences {
+            changes: PreferencesEdit {
+                language: Some(LanguagePreference::English),
+                ..PreferencesEdit::default()
+            },
+        });
+        until(&rig, &ui, || {
+            ui.latest.borrow().preferences.language == LanguagePreference::English
+                && !ui.render_pending.get()
+        });
+        WidgetExt::activate_action(&ui.window, "win.settings", None).unwrap();
+        until(&rig, &ui, || ui.sidebar.borrow().widget.is_mapped());
+        let before = rig.snapshot();
+        let desired = before.desired.clone();
+        let language_row = || {
+            descendants::<adw::ComboRow>(&ui.sidebar.borrow().widget)
+                .into_iter()
+                .find(|row| row.widget_name() == "application-language")
+                .expect("language preference row")
+        };
+        assert_eq!(language_row().title(), "Language");
+        for (index, preference, title, scenes, layout) in [
+            (
+                2,
+                LanguagePreference::German,
+                "Sprache",
+                "Szenen",
+                "+ Quelle hinzufügen",
+            ),
+            (
+                1,
+                LanguagePreference::English,
+                "Language",
+                "Scenes",
+                "+ Add Source",
+            ),
+        ] {
+            let old = ui.matrix.borrow().widget.downgrade();
+            let row = language_row();
+            assert!(row.grab_focus());
+            until(&rig, &ui, || {
+                ui.sidebar.borrow().language_has_focus()
+                    && ui.sidebar.borrow().widget.vadjustment().value() > 0.0
+            });
+            row.set_selected(index);
+            drop(row);
+            until(&rig, &ui, || {
+                ui.latest.borrow().preferences.language == preference
+                    && language_row().title() == title
+                    && !ui.render_pending.get()
+                    && ui.sidebar.borrow().language_has_focus()
+                    && ui.sidebar.borrow().widget.vadjustment().value() > 0.0
+            });
+            assert!(
+                old.upgrade().is_none(),
+                "old view callbacks must be released"
+            );
+            assert_eq!(language_row().selected(), index);
+            assert_eq!(ui.scene_button.label().as_deref(), Some(scenes));
+            let (add_mix, automatic, no_sources) = if preference == LanguagePreference::German {
+                (
+                    "+ Mischung hinzufügen",
+                    "Automatisch",
+                    "Keine Quellen zugewiesen",
+                )
+            } else {
+                ("+ Add Mix", "Automatic", "No sources routed")
+            };
+            for (class, expected) in [
+                ("openwave-add-source", layout),
+                ("openwave-add-mix", add_mix),
+            ] {
+                let button = descendants::<gtk::Button>(&ui.matrix.borrow().widget)
+                    .into_iter()
+                    .find(|button| button.is_mapped() && button.has_css_class(class))
+                    .expect("visible matrix add control");
+                assert_eq!(button.label().as_deref(), Some(expected));
+            }
+            let output = descendants::<gtk::DropDown>(&ui.matrix.borrow().widget)
+                .into_iter()
+                .find(|dropdown| dropdown.widget_name() == "listening-output")
+                .unwrap();
+            assert_eq!(
+                output
+                    .selected_item()
+                    .unwrap()
+                    .downcast::<gtk::StringObject>()
+                    .unwrap()
+                    .string(),
+                automatic
+            );
+            assert!(
+                descendants::<gtk::Label>(&ui.matrix.borrow().widget)
+                    .iter()
+                    .any(|label| label.is_mapped() && label.text() == no_sources)
+            );
+            for row in descendants::<adw::ActionRow>(&ui.sidebar.borrow().widget)
+                .into_iter()
+                .filter(|row| row.is_mapped())
+            {
+                let bounds = row
+                    .compute_bounds(&ui.window)
+                    .expect("mapped sidebar row bounds");
+                assert!(
+                    bounds.x() >= 0.0
+                        && bounds.x() + bounds.width() <= ui.window.width() as f32 + 1.0,
+                    "sidebar row {} exceeds window: x={}, width={}, window={}, sidebar={}",
+                    row.title(),
+                    bounds.x(),
+                    bounds.width(),
+                    ui.window.width(),
+                    ui.sidebar.borrow().widget.width()
+                );
+            }
+            let after = rig.snapshot();
+            assert!(Arc::ptr_eq(&desired, &after.desired));
+            assert_eq!(after.captures, before.captures);
+            assert_eq!(after.lifecycle, Lifecycle::Running);
+            assert_eq!(after.revision, before.revision);
+            assert_eq!(rig.shutdown_attempts(), 0);
+            assert!(ui.window.visible_dialog().is_none());
+            if let Some(directory) = std::env::var_os("OPENWAVE_TEST_SCREENSHOT_DIR") {
+                let directory = std::path::PathBuf::from(directory);
+                std::fs::create_dir_all(&directory).unwrap();
+                let paintable = gtk::WidgetPaintable::new(Some(&ui.window));
+                let snapshot = gtk::Snapshot::new();
+                paintable.snapshot(
+                    &snapshot,
+                    ui.window.width().into(),
+                    ui.window.height().into(),
+                );
+                let node = snapshot.to_node().expect("mapped window render node");
+                ui.window
+                    .renderer()
+                    .expect("native window renderer")
+                    .render_texture(&node, None)
+                    .save_to_png(directory.join(format!("language-{}.png", i18n::current().tag())))
+                    .expect("language UI screenshot");
+            }
+        }
+        ui.window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
     fn reload_interface_replaces_views_without_commands() {
         let (rig, ui) = fixture();
         ui.activate();
         until(&rig, &ui, || ui.main_presented.get());
         until(&rig, &ui, || !ui.render_pending.get());
         let before = rig.snapshot();
+        // A coalesced calibration-end snapshot must retire the old dialog even
+        // when reload has already reset its cached calibration to None.
+        let calibration_dialog = adw::AlertDialog::new(Some("Calibration fixture"), None);
+        calibration_dialog.present(Some(&ui.window));
+        *ui.calibration_dialog.borrow_mut() = Some(calibration_dialog);
+        until(&rig, &ui, || ui.window.dialogs().n_items() == 1);
+        let calibration_generation = ui.calibration_generation.get();
         let old: Vec<_> = [
             ui.matrix.borrow().widget.clone().upcast::<gtk::Widget>(),
             ui.sidebar.borrow().widget.clone().upcast(),
@@ -2004,6 +2244,8 @@ mod tests {
         // Rebuilding renders the snapshot under the new views' guards and submits nothing.
         assert_eq!(rig.snapshot().revision, before.revision);
         assert!(ui.window.visible_dialog().is_none());
+        assert!(ui.calibration_dialog.borrow().is_none());
+        assert!(ui.calibration_generation.get() > calibration_generation);
         ui.window.destroy();
     }
 

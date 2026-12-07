@@ -57,6 +57,8 @@ impl ActionRegistry {
             ("set-soundboard-volume", f64::static_variant_type()),
             ("set-soundboard-multiple", bool::static_variant_type()),
             ("switch-group", String::static_variant_type()),
+            ("set-listening-mix", String::static_variant_type()),
+            ("set-listening-output", String::static_variant_type()),
             ("set-source-level", <(String, f64)>::static_variant_type()),
             ("toggle-source-mute", String::static_variant_type()),
             (
@@ -295,6 +297,12 @@ fn command(name: &str, value: &Variant) -> Result<AppCommand> {
         "switch-group" => AppCommand::SwitchGroup {
             group: parameter(value)?,
         },
+        "set-listening-mix" => AppCommand::SetListeningMix {
+            mix: MixId::new(parameter::<String>(value)?)?,
+        },
+        "set-listening-output" => AppCommand::SetListeningOutput {
+            choice: parameter(value)?,
+        },
         "toggle-source-mute" => AppCommand::ToggleSourceMute {
             source: SourceId::new(parameter::<String>(value)?)?,
         },
@@ -391,6 +399,15 @@ mod tests {
         assert!(matches!(
             command("set-soundboard-volume", &0.5f64.to_variant()).unwrap(),
             AppCommand::SetSoundboardGain { gain: 0.5, .. }
+        ));
+        assert!(matches!(
+            command("set-listening-mix", &"stream".to_variant()).unwrap(),
+            AppCommand::SetListeningMix { mix } if mix.as_str() == "stream"
+        ));
+        assert!(command("set-listening-mix", &"".to_variant()).is_err());
+        assert!(matches!(
+            command("set-listening-output", &"headphones".to_variant()).unwrap(),
+            AppCommand::SetListeningOutput { choice } if choice == "headphones"
         ));
     }
 }

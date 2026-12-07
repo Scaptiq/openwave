@@ -112,3 +112,50 @@ fn invalid_or_ambiguous_fanout_is_rejected_before_persistence() {
     );
     assert!(state.to_value().is_err());
 }
+
+#[test]
+fn listening_output_replaces_primary_while_keeping_additional_outputs_and_disabling_smart_switch() {
+    let mut state = MatrixState::from_value(json!({
+        "outputs": {
+            "personal": ["headphones", "speakers"],
+            "chat": "display"
+        },
+        "smart_switch": {
+            "enabled": true,
+            "listening_mix": "personal",
+            "priority": ["headphones", "speakers"]
+        }
+    }))
+    .unwrap();
+    let personal = MixId::new("personal").unwrap();
+    let chat = MixId::new("chat").unwrap();
+
+    // Changing primary transfers any claimed output and keeps extra fan-out outputs.
+    state.set_listening_output("display".into()).unwrap();
+    assert!(!state.smart_switch().unwrap().enabled);
+    assert_eq!(state.outputs[&personal].choices(), &["display", "speakers"]);
+    assert_eq!(state.output(&chat), "none");
+
+    // Promoting an existing secondary output removes the duplicate cleanly.
+    state.set_listening_output("speakers".into()).unwrap();
+    assert_eq!(state.outputs[&personal].choices(), &["speakers"]);
+
+    // Switching to auto or none clears fan-out outputs because they cannot combine.
+    state
+        .assign_manual_outputs(
+            personal.clone(),
+            OutputSelection::Multiple(vec!["headphones".into(), "speakers".into()]),
+        )
+        .unwrap();
+    state.set_listening_output("auto".into()).unwrap();
+    assert_eq!(state.outputs[&personal].choices(), &["auto"]);
+
+    let before = state.clone();
+    assert!(
+        state
+            .set_listening_output("openwave_personal_mix".into())
+            .is_err()
+    );
+    assert!(state.set_listening_output(String::new()).is_err());
+    assert_eq!(state, before);
+}

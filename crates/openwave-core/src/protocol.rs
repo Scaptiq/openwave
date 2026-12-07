@@ -57,6 +57,8 @@ pub struct DeviceState {
     /// Hardware measurements are observations, never settings or scene state.
     pub hardware_meters: Option<crate::model::Observation<crate::hardware_meters::Meters>>,
     pub hardware_led: Option<crate::model::Observation<crate::hardware_led::LedBlock>>,
+    /// Firmware-scoped observation of the existing USB capture selector; never a setting.
+    pub usb_capture_tap: Option<crate::capture_tap::CaptureTap>,
     pub gain_raw: u16,
     pub muted: bool,
     pub hp_volume_db: f64,
@@ -181,6 +183,10 @@ impl ConfigBuffer {
                 hardware_status: None,
                 hardware_meters: None,
                 hardware_led: None,
+                usb_capture_tap: self
+                    .mk2_limiter_layout
+                    .then(|| crate::capture_tap::decode(&self.monitor).ok())
+                    .flatten(),
                 gain_raw: u16::from(self.bytes[0]),
                 muted: self.bytes[1] & 1 != 0,
                 hp_volume_db: -f64::from(self.headphones[0]) / 4.0,
@@ -214,6 +220,7 @@ impl ConfigBuffer {
             hardware_status: None,
             hardware_meters: None,
             hardware_led: None,
+            usb_capture_tap: None,
             gain_raw: read_u16(&self.bytes, p.off_gain),
             muted: self.bytes[p.off_mute] != 0,
             hp_volume_db: f64::from(read_i16(&self.bytes, p.off_hp_vol))

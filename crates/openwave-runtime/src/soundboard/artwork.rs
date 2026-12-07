@@ -6,7 +6,7 @@ use openwave_core::{
 use sha2::{Digest, Sha256};
 use std::{
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 pub(super) fn selected(source: &Path, check: impl FnMut() -> Result<()>) -> Result<Artwork> {
@@ -75,6 +75,13 @@ pub(super) fn collect(
     directory: &Path,
     retained: &std::collections::HashSet<String>,
 ) -> Result<usize> {
+    // Collection is read-only when no artwork has ever been published.
+    // Do not create the managed directory merely to discover it is empty.
+    match std::fs::symlink_metadata(directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
+    }
     let Ok(dir) = asset_directory(directory) else {
         return Ok(0);
     };

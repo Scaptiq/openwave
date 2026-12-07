@@ -420,53 +420,23 @@ impl Controller {
                 self.dirty = true;
             }
             AppCommand::RestoreBackup { inspection } => {
-                if !self.pending.is_empty() {
-                    return Err(OperationError::unavailable(
-                        "Finish pending control edits before restoring a backup",
-                    ));
-                }
-                inspection.target.encode()?;
-                inspection.current.validate()?;
-                let root = self.store.matrix.path().parent().ok_or_else(|| {
-                    OperationError::invalid("Configuration directory is unavailable")
-                })?;
-                if crate::backup::capture_configuration(root, 0)?.files != inspection.current.files
-                {
-                    return Err(OperationError::unavailable(
-                        "Configuration changed after preview; preview the backup again",
-                    ));
-                }
-                self.shutdown(id, None, Some(inspection));
+                self.start_backup(id, backup::Operation::Restore { inspection })?;
             }
             AppCommand::InspectBackup { archive } => {
-                if !self.pending.is_empty() {
-                    return Err(OperationError::unavailable(
-                        "Finish pending control edits before inspecting a backup",
-                    ));
-                }
-                let root = self.store.matrix.path().parent().ok_or_else(|| {
-                    OperationError::invalid("Configuration directory is unavailable")
-                })?;
-                let inspection = Arc::new(crate::backup::inspect_restore(root, &archive)?);
-                let _ = self
-                    .events
-                    .completions
-                    .try_send(RuntimeEvent::BackupInspected { id, inspection });
+                self.start_backup(id, backup::Operation::Inspect { archive })?;
             }
             AppCommand::ExportBackup { destination } => {
-                if !self.pending.is_empty() {
-                    return Err(OperationError::unavailable(
-                        "Finish pending control edits before exporting a backup",
-                    ));
-                }
-                let root = self.store.matrix.path().parent().ok_or_else(|| {
-                    OperationError::invalid("Configuration directory is unavailable")
-                })?;
                 let created = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_err(|_| OperationError::invalid("System clock is before the Unix epoch"))?
                     .as_secs();
-                crate::backup::export_configuration(root, &destination, created)?;
+                self.start_backup(
+                    id,
+                    backup::Operation::Export {
+                        destination,
+                        created,
+                    },
+                )?;
             }
             AppCommand::AddSource { source } => {
                 self.store.sources.require_writable()?;
@@ -710,6 +680,27 @@ impl Controller {
                 )?;
                 self.commit_matrix(matrix)?;
             }
+            AppCommand::SetListeningMix { mix } => {
+                self.require_mix(&mix)?;
+                let mut matrix = self.store.matrix.value().clone();
+                let mut policy = matrix.smart_switch()?;
+                if policy.listening_mix != mix {
+                    policy.listening_mix = mix;
+                    matrix.set_smart_switch(&policy)?;
+                    if policy.enabled && self.graph_revision == Some(self.routing_revision) {
+                        policy.reconcile_observation(&mut matrix, Some(&self.view.outputs))?;
+                    }
+                    self.commit_matrix(matrix)?;
+                }
+            }
+            AppCommand::SetListeningOutput { choice } => {
+                routing::validate_output_choice(&choice)?;
+                let mut matrix = self.store.matrix.value().clone();
+                let listening_mix = matrix.smart_switch()?.listening_mix;
+                self.require_mix(&listening_mix)?;
+                matrix.set_listening_output(choice)?;
+                self.commit_matrix(matrix)?;
+            }
             AppCommand::SetSmartSwitch { policy } => {
                 self.require_mix(&policy.listening_mix)?;
                 let mut matrix = self.store.matrix.value().clone();
@@ -897,6 +888,12 @@ impl Controller {
                 }
                 if let Some(color) = changes.tray_icon_color {
                     preferences.tray_icon_color = color;
+                }
+                if let Some(layout) = changes.layout {
+                    preferences.layout = layout;
+                }
+                if let Some(language) = changes.language {
+                    preferences.language = language;
                 }
                 self.store.preferences.replace(preferences)?;
                 self.view.preferences = Arc::new(self.store.preferences.value().clone());
@@ -1352,7 +1349,7 @@ impl Controller {
             self.dirty = true;
         }
     }
-    fn freeze(&mut self, save_preferences: bool) {
+    pub(super) fn freeze(&mut self, save_preferences: bool) {
         if self.frozen {
             return;
         }
@@ -1365,6 +1362,7 @@ impl Controller {
             admission.accepting = false;
         }
         self.frozen = true;
+        self.cancel_backup();
         self.view.lifecycle = Lifecycle::Frozen;
         self.view.soundboard_output = None;
         self.held_captures.clear();
@@ -1390,7 +1388,7 @@ impl Controller {
         self.dirty = true;
         self.publish();
     }
-    fn shutdown(
+    pub(super) fn shutdown(
         &mut self,
         id: CommandId,
         removal: Option<(Arc<UninstallPlan>, bool)>,
@@ -1402,6 +1400,28 @@ impl Controller {
         self.view.lifecycle = Lifecycle::Draining;
         self.dirty = true;
         self.publish();
+        if self.backup_job.is_some() {
+            if self.pending_backup_shutdown.is_some() {
+                self.finish(
+                    id,
+                    CommandOutcome::Rejected(OperationError::new(
+                        ErrorCode::Busy,
+                        "Shutdown is waiting for its owned backup worker to stop",
+                    )),
+                );
+            } else {
+                self.requests
+                    .get_mut(&id)
+                    .expect("accepted shutdown")
+                    .waiting = true;
+                self.pending_backup_shutdown = Some(backup::PendingShutdown {
+                    id,
+                    removal,
+                    restore,
+                });
+            }
+            return;
+        }
         let stopped = self.backend.shutdown();
         while let Some(event) = self.backend.next_event() {
             self.observe(event);

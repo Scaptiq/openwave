@@ -26,6 +26,46 @@ fn production_blocks_require_exact_model_lengths() {
 }
 
 #[test]
+fn mk2_usb_capture_observation_is_firmware_scoped_and_not_changed_by_monitor_edits() {
+    use openwave_core::capture_tap::{self, CaptureTap};
+    for profile in [ProfileId::WaveXlrMk2, ProfileId::XlrDockMk2] {
+        for firmware in ["", "1.0.14", "1.0.15", "1.1.0", "2.0.0"] {
+            for selector in 0..=u8::MAX {
+                let mut monitor = [0xa5; 6];
+                monitor[0] = 100;
+                monitor[4] = selector;
+                let mut config = ConfigBuffer::decode_vendor(profile, &[0; 38], &[0; 2], &monitor)
+                    .unwrap()
+                    .with_firmware(firmware);
+                let expected =
+                    if profile == ProfileId::WaveXlrMk2 && matches!(firmware, "1.0.15" | "1.1.0") {
+                        Some(capture_tap::decode(&monitor).unwrap())
+                    } else {
+                        None
+                    };
+                assert_eq!(config.state().usb_capture_tap, expected);
+                config.apply(DeviceSetting::MonitorMix(42)).unwrap();
+                assert_eq!(config.state().usb_capture_tap, expected);
+                monitor[0] = 42;
+                assert_eq!(
+                    config.blocks().find(|(block, _)| *block == 1).unwrap().1,
+                    monitor
+                );
+            }
+        }
+    }
+    assert_eq!(CaptureTap::Unknown.to_string(), "Unknown (selector 3)");
+    assert_eq!(
+        ConfigBuffer::decode(ProfileId::WaveXlr, &[0; 34])
+            .unwrap()
+            .with_firmware("1.0.15")
+            .state()
+            .usb_capture_tap,
+        None
+    );
+}
+
+#[test]
 fn xlr_patches_preserve_every_reserved_byte_and_decode_signed_headphones() {
     for profile in [ProfileId::WaveXlr] {
         let original = [0xa5; 34];

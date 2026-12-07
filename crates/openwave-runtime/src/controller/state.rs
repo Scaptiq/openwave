@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod backup;
 mod calibration;
 mod mutations;
 mod mutes;
@@ -111,6 +112,10 @@ struct Controller {
     sound_player: Option<sound_playback::SoundPlayer>,
     sound_load: Option<sound_playback::LoadJob>,
     sound_shuffle: sound_playback::SoundShuffle,
+    backup_job: Option<backup::BackupJob>,
+    #[cfg(test)]
+    backup_hook: Option<backup::Hook>,
+    pending_backup_shutdown: Option<backup::PendingShutdown>,
     backend: Box<dyn Backend>,
     shared: Arc<HandleState>,
     events: EventPublisher,
@@ -287,6 +292,10 @@ impl Controller {
             sound_player: None,
             sound_load: None,
             sound_shuffle: sound_playback::SoundShuffle::default(),
+            backup_job: None,
+            #[cfg(test)]
+            backup_hook: None,
+            pending_backup_shutdown: None,
             backend,
             shared,
             events,
@@ -329,12 +338,18 @@ impl Controller {
         state
     }
     fn run(mut self, receiver: mpsc::Receiver<CommandEnvelope>) {
+        let mut disconnected = false;
         while !self.stopped {
             self.poll_sound_import();
             self.poll_sound_artwork();
             self.poll_sound_artwork_preview();
             self.poll_sound_waveform();
             self.poll_sound_playback();
+            self.poll_backup();
+            self.advance_backup_shutdown();
+            if self.stopped {
+                break;
+            }
             for _ in 0..256 {
                 let Some(event) = self.backend.next_event() else {
                     break;
@@ -358,6 +373,13 @@ impl Controller {
                 }
             }
             self.publish();
+            if disconnected {
+                if self.backup_job.is_none() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
             let wait = self
                 .pending
                 .values()
@@ -368,7 +390,13 @@ impl Controller {
             match receiver.recv_timeout(wait) {
                 Ok(request) => self.accept(request),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    // Retain the configuration lease and actor ownership until
+                    // the cancelled backup has actually exited and joined.
+                    self.freeze(false);
+                    self.cancel_backup();
+                    disconnected = true;
+                }
             }
         }
         self.drain_sound_import();
@@ -377,6 +405,13 @@ impl Controller {
         self.drain_sound_waveform();
         if let Err(error) = self.stop_sound_playback() {
             self.issue("soundboard-playback", error);
+        }
+        self.cancel_backup();
+        while self.backup_job.is_some() {
+            self.poll_backup();
+            if self.backup_job.is_some() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
         }
         let mut admission = self
             .shared

@@ -41,6 +41,14 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
             *) echo "Unknown smoke argument: $1" >&2; usage >&2; exit 2;;
         esac
     done
+    # SSH/job launchers can propagate SCHED_IDLE into every audio child. A
+    # continuity failure under that policy is not a valid native-session test.
+    while read -r field separator value rest; do
+        if [[ $field == policy && $separator == : && $value == 5 ]]; then
+            echo 'Smoke requires normal or realtime scheduling; this launcher inherited SCHED_IDLE. Start it with normal scheduling before entering the private sandbox.' >&2
+            exit 1
+        fi
+    done < /proc/self/sched
     [[ -n $stage ]] || { usage >&2; exit 2; }
     [[ $(id -u) != 0 ]] || { echo 'Run smoke as an ordinary user in an isolated builder, not root.' >&2; exit 1; }
     stage=$(realpath "$stage")
@@ -394,6 +402,7 @@ start_watcher() {
 start_audio
 # Exercise the actual soundboard player/worker/output against the private sink.
 # No application routes or physical devices are involved in this transport test.
+start soundboard_stats_pid soundboard-stats.log stdbuf -oL pw-top --batch-mode --iterations=30
 start soundboard_pid soundboard-output.log /smoke-control soundboard-output
 wait_command test -s /work/soundboard-ready
 /smoke-control record fixture_output /work/evidence/soundboard-loop.f32 0.125
@@ -401,6 +410,7 @@ wait_command test -s /work/soundboard-ready
 wait_command test -s /work/soundboard-stopped
 finish soundboard_pid
 /smoke-control record fixture_output /work/evidence/soundboard-stopped.f32 0
+stop soundboard_stats_pid
 printf '%s\n' OPENWAVE_SMOKE_SOUNDBOARD_OUTPUT_PASSED
 export OPENWAVE_PLUGIN_DIAGNOSTICS=1
 if [[ -x /plugin-worker ]]; then
@@ -436,7 +446,9 @@ CHAIN
     stop tone_pid
     printf '%s\n' OPENWAVE_SMOKE_LIVE_VST3_PASSED
 fi
-start xvfb_pid xvfb.log Xvfb :99 -screen 0 1440x1000x24 -nolisten tcp -noreset
+# GTK uses Cairo here. Do not initialize host GLX/EGL drivers in this device-free
+# X server (proprietary drivers may crash when their devices are absent).
+start xvfb_pid xvfb.log Xvfb :99 -screen 0 1440x1000x24 -nolisten tcp -noreset -extension GLX
 export DISPLAY=:99
 wait_command xdotool getdisplaygeometry
 if [[ -x /gtk-tests ]]; then
@@ -471,7 +483,9 @@ printf '%s\n' OPENWAVE_SMOKE_GUI_READY
 assert_state '.sources[] | select(.id == "music") | .level == 0.5'
 # No external tone is running: every recorded sample must come from the
 # installed app's import, cold load, controller, worker and ordinary mix path.
+start soundboard_app_stats_pid soundboard-app-stats.log stdbuf -oL pw-top --batch-mode --iterations=120
 /smoke-control soundboard-app
+stop soundboard_app_stats_pid
 start_tone
 /smoke-control assert-routes
 # Simultaneous taps distinguish source starvation, mix-send loss and the final

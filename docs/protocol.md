@@ -51,6 +51,14 @@ The probe makes no writes, omits serials and produces no state on incomplete
 reads. Other profiles are rejected before USB access. It does not interpret
 the other bits or change the monitor mix.
 
+The normal configuration poll also publishes this firmware-gated observation
+as `DeviceState.usb_capture_tap`. The read-only Device status panel shows the
+same before-DSP, after-DSP selector, or unknown label; the full opt-in device
+diagnostic includes it beside the existing configuration dump. These displays
+reuse the monitor block already read for the configuration and add no USB
+write option or monitor-source control. Selectors 1 and 2 are not presented as
+separate DSP/VST monitor points: that meaning has not been established.
+
 This diagnostic does not establish a raw Auto Gain session: selecting a
 PipeWire hardware node alone does not bypass the onboard DSP. Temporary tap
 selection still needs serialized ownership, verified restoration on success
@@ -134,8 +142,10 @@ older firmware used it for Clipguard and is refused. This follows the pinned
 OpenXLR wire observations linked below, which describe blocking USB volume gain
 changes. The separate OpenWave gain-lock preference still guards application
 edits. The device bit is polled and explicitly controlled, not automatically
-asserted at connection or saved/recalled by scenes. Local physical behavior
-and interaction with direct vendor gain writes remain unverified.
+asserted at connection. Scenes save an observed lock value and recall it only
+when the connected unit reports support; legacy scenes leave it unchanged.
+Local physical behavior and interaction with direct vendor gain writes remain
+unverified.
 
 The Wave XLR MK.2 uses vendor request `0x01`, `wIndex=0x0203`, and the same documented settings, headphone and monitor blocks as the Dock. The Dock detects between its `0x0103` and `0x0203` banks; the Wave XLR MK.2 uses the fixed bank. OpenWave independently implements these wire facts; no upstream implementation code is included.
 

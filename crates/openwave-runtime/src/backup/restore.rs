@@ -3,7 +3,7 @@
 //! An error after journal publication requires recovery before normal edits resume.
 use super::{RestoreInspection, capture_configuration, read_archive};
 use openwave_core::{
-    backup::{CONFIG_FILES, ConfigurationBackup},
+    backup::{CONFIG_FILES, ConfigurationBackup, SOUNDBOARD_FILE},
     model::{OperationError, Result},
 };
 use std::{
@@ -113,7 +113,9 @@ fn restore_with(
     inspection.target.validate()?;
     inspection.current.validate()?;
     let current = capture_configuration(root, inspection.current.created_unix_seconds)?;
-    if current.files != inspection.current.files {
+    if current.files != inspection.current.files
+        || current.soundboard != inspection.current.soundboard
+    {
         return Err(OperationError::unavailable(
             "Configuration changed after preview; preview the backup again",
         ));
@@ -154,7 +156,19 @@ fn install(
     for name in CONFIG_FILES {
         regular_or_absent(&root.join(name))?;
     }
-    for (index, name) in CONFIG_FILES.into_iter().enumerate() {
+    if let Some(soundboard) = &target.soundboard {
+        regular_or_absent(&root.join(SOUNDBOARD_FILE))?;
+        super::soundboard::preflight(directory, soundboard)?;
+    }
+    let mut step = 0;
+    if let Some(soundboard) = &target.soundboard {
+        super::soundboard::install(directory, soundboard, &mut || {
+            step += 1;
+            checkpoint(step)
+        })?;
+        super::soundboard::verify_installed(directory, soundboard)?;
+    }
+    for name in CONFIG_FILES {
         let path = root.join(name);
         let exists = regular_or_absent(&path)?;
         match &target.files[name] {
@@ -163,7 +177,20 @@ fn install(
             None => {}
         }
         directory.sync_all()?;
-        checkpoint(index + 1)?;
+        step += 1;
+        checkpoint(step)?;
+    }
+    if let Some(soundboard) = &target.soundboard {
+        let path = root.join(SOUNDBOARD_FILE);
+        let exists = regular_or_absent(&path)?;
+        match &soundboard.library {
+            Some(value) => crate::store::atomic_write(&path, &serde_json::to_vec_pretty(value)?)?,
+            None if exists => fs::remove_file(&path)?,
+            None => {}
+        }
+        directory.sync_all()?;
+        step += 1;
+        checkpoint(step)?;
     }
     // All replacements/removals have reached the directory before clearing the
     // intent. Replaying a journal after any interruption is idempotent.
@@ -317,5 +344,343 @@ mod tests {
         assert_eq!(fs::read(outside.path()).unwrap(), b"do not replace");
         assert_eq!(fs::read(root.path().join("sources.json")).unwrap(), sources);
         assert!(root.path().join(JOURNAL).exists());
+    }
+
+    fn soundboard_inspection(root: &Path) -> RestoreInspection {
+        super::super::soundboard::test_fixture(root, "old");
+        let current = capture_configuration(root, 1).unwrap();
+        let source = tempfile::tempdir().unwrap();
+        super::super::soundboard::test_fixture(source.path(), "new");
+        let target = capture_configuration(source.path(), 2).unwrap();
+        RestoreInspection {
+            preview: target.preview_against(&current).unwrap(),
+            current,
+            target,
+        }
+    }
+
+    #[test]
+    fn soundboard_restore_recovers_each_asset_and_store_boundary_without_losing_old_media() {
+        // Two referenced blobs, five configuration stores and Soundboard metadata.
+        for stop in 0..=8 {
+            let root = tempfile::tempdir().unwrap();
+            let inspection = soundboard_inspection(root.path());
+            let old = inspection.current.soundboard.as_ref().unwrap().clone();
+            assert!(
+                restore_with(root.path(), &inspection, |step| {
+                    if step == stop {
+                        Err(OperationError::unavailable("simulated interruption"))
+                    } else {
+                        Ok(())
+                    }
+                })
+                .is_err()
+            );
+            assert!(root.path().join(JOURNAL).exists());
+            assert!(recover_restore(root.path()).unwrap());
+            let restored = capture_configuration(root.path(), 2).unwrap();
+            assert_eq!(restored, inspection.target);
+            for (name, blobs, limit) in [
+                (
+                    "soundboard-assets",
+                    old.media,
+                    openwave_core::backup::MAX_SOUND_MEDIA_BYTES,
+                ),
+                (
+                    "soundboard-images",
+                    old.artwork,
+                    openwave_core::backup::MAX_SOUND_IMAGE_BYTES,
+                ),
+            ] {
+                for (id, encoded) in blobs {
+                    assert_eq!(
+                        fs::read(root.path().join(name).join(id)).unwrap(),
+                        openwave_core::backup::decode_blob(&encoded, limit).unwrap()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_restore_and_recovery_leave_soundboard_metadata_and_media_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let mut inspection = soundboard_inspection(root.path());
+        inspection.target.schema = 1;
+        inspection.target.soundboard = None;
+        inspection.preview = inspection
+            .target
+            .preview_against(&inspection.current)
+            .unwrap();
+        let original = fs::read(root.path().join(SOUNDBOARD_FILE)).unwrap();
+        assert!(
+            restore_with(root.path(), &inspection, |step| {
+                if step == 1 {
+                    Err(OperationError::unavailable("interrupted legacy restore"))
+                } else {
+                    Ok(())
+                }
+            })
+            .is_err()
+        );
+        assert!(recover_restore(root.path()).unwrap());
+        assert_eq!(
+            fs::read(root.path().join(SOUNDBOARD_FILE)).unwrap(),
+            original
+        );
+        assert_eq!(
+            capture_configuration(root.path(), 0).unwrap().soundboard,
+            inspection.current.soundboard
+        );
+    }
+
+    #[test]
+    fn absent_soundboard_metadata_is_restored_without_deleting_unreferenced_media() {
+        let root = tempfile::tempdir().unwrap();
+        let mut inspection = soundboard_inspection(root.path());
+        inspection.target.soundboard = Some(openwave_core::backup::SoundboardBackup {
+            library: None,
+            media: Default::default(),
+            artwork: Default::default(),
+        });
+        inspection.preview = inspection
+            .target
+            .preview_against(&inspection.current)
+            .unwrap();
+        let before = inspection.current.soundboard.as_ref().unwrap().clone();
+        let saved = restore_configuration(root.path(), &inspection).unwrap();
+        assert!(!root.path().join(SOUNDBOARD_FILE).exists());
+        assert_eq!(
+            read_archive(&saved).unwrap().soundboard,
+            Some(before.clone())
+        );
+        for id in before.media.keys() {
+            assert!(root.path().join("soundboard-assets").join(id).exists());
+        }
+        for id in before.artwork.keys() {
+            assert!(root.path().join("soundboard-images").join(id).exists());
+        }
+    }
+
+    #[test]
+    fn soundboard_collision_and_symlink_targets_fail_before_changing_metadata() {
+        use std::os::unix::fs::symlink;
+        for linked in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let inspection = soundboard_inspection(root.path());
+            let id = inspection
+                .target
+                .soundboard
+                .as_ref()
+                .unwrap()
+                .media
+                .keys()
+                .next()
+                .unwrap();
+            let path = root.path().join("soundboard-assets").join(id);
+            let outside = tempfile::NamedTempFile::new().unwrap();
+            fs::write(outside.path(), b"outside").unwrap();
+            if linked {
+                symlink(outside.path(), &path).unwrap();
+            } else {
+                fs::write(&path, b"corrupt existing blob").unwrap();
+            }
+            let original = fs::read(root.path().join(SOUNDBOARD_FILE)).unwrap();
+            assert!(restore_configuration(root.path(), &inspection).is_err());
+            assert_eq!(
+                fs::read(root.path().join(SOUNDBOARD_FILE)).unwrap(),
+                original
+            );
+            assert_eq!(fs::read(outside.path()).unwrap(), b"outside");
+            assert!(recover_restore(root.path()).is_err());
+            assert!(root.path().join(JOURNAL).exists());
+        }
+    }
+
+    #[test]
+    fn changed_soundboard_since_preview_blocks_restore_before_journaling() {
+        let root = tempfile::tempdir().unwrap();
+        let inspection = soundboard_inspection(root.path());
+        let old = inspection.current.soundboard.as_ref().unwrap();
+        let id = old.media.keys().next().unwrap();
+        fs::write(
+            root.path().join("soundboard-assets").join(id),
+            b"changed media",
+        )
+        .unwrap();
+        assert!(restore_configuration(root.path(), &inspection).is_err());
+        assert!(!root.path().join(JOURNAL).exists());
+        assert_eq!(
+            fs::read(root.path().join(SOUNDBOARD_FILE)).unwrap(),
+            serde_json::to_vec_pretty(old.library.as_ref().unwrap()).unwrap()
+        );
+    }
+
+    #[test]
+    fn recovery_refuses_a_symlinked_soundboard_asset_directory_before_store_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        super::super::soundboard::test_fixture(source.path(), "new");
+        let target = capture_configuration(source.path(), 0).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("sources.json"),
+            br#"{"keep":{"kind":"app","name":"Keep"}}"#,
+        )
+        .unwrap();
+        let before = fs::read(root.path().join("sources.json")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("soundboard-assets")).unwrap();
+        fs::write(root.path().join(JOURNAL), target.encode().unwrap()).unwrap();
+        assert!(recover_restore(root.path()).is_err());
+        assert_eq!(fs::read(root.path().join("sources.json")).unwrap(), before);
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+        assert!(root.path().join(JOURNAL).exists());
+    }
+
+    #[test]
+    fn exported_soundboard_media_restores_into_a_fresh_library_and_decodes_identically() {
+        use crate::soundboard::{DecodeBudget, LibraryStore};
+        use openwave_core::soundboard::{Player, library::Category};
+        use std::{sync::atomic::AtomicBool, time::Duration};
+
+        let source_root = tempfile::tempdir().unwrap();
+        let source_lease = ConfigurationLease::acquire(source_root.path()).unwrap();
+        let source_cache = tempfile::tempdir().unwrap();
+        let source = source_root.path().join("selected.wav");
+        let samples: Vec<[f32; 2]> = (0..96)
+            .map(|frame| {
+                let left = if frame % 4 < 2 { 0.25 } else { -0.25 };
+                [left, -left * 2.0]
+            })
+            .collect();
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&(36u32 + 96 * 4).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // signed 16-bit PCM
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&48000u32.to_le_bytes());
+        wav.extend_from_slice(&192000u32.to_le_bytes());
+        wav.extend_from_slice(&4u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(96u32 * 4).to_le_bytes());
+        // The archive must preserve the admitted original, not a decoded cache.
+        // Build signed PCM bytes explicitly rather than relying on FFmpeg to
+        // create the import fixture.
+        for sample in samples.iter().flatten() {
+            wav.extend_from_slice(&((*sample * 32768.0) as i16).to_le_bytes());
+        }
+        fs::write(&source, &wav).unwrap();
+        let active = AtomicBool::new(false);
+        let budget = || DecodeBudget {
+            bytes: 4096,
+            timeout: Duration::from_secs(10),
+        };
+        let mut store = LibraryStore::open(source_root.path()).unwrap();
+        let mut settings = store.current().clone();
+        settings.multiple = true;
+        settings.background_shortcuts = true;
+        settings.gain = 0.75;
+        settings.categories.push(Category {
+            id: "effects".into(),
+            name: "Effects".into(),
+        });
+        store.save_metadata(settings).unwrap();
+        let imported = store
+            .import(
+                &source,
+                "Backup tone".into(),
+                Some("effects".into()),
+                source_cache.path(),
+                budget(),
+                &active,
+            )
+            .unwrap();
+        assert_eq!(imported.frame_count(), samples.len());
+        let mut player = Player::default();
+        player
+            .trigger(imported.clone(), store.current().sounds[0].playback)
+            .unwrap();
+        let mut before = vec![[0.0; 2]; samples.len()];
+        player.render(&mut before).unwrap();
+        assert_eq!(before, samples);
+        drop(player);
+
+        let image_path = source_root.path().join("selected.png");
+        let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([20, 40, 80, 255]));
+        image.save(&image_path).unwrap();
+        let prepared = store
+            .plan_artwork(&store.current().sounds[0])
+            .unwrap()
+            .prepare(&image_path, &active)
+            .unwrap();
+        store.commit_artwork(prepared, &active).unwrap();
+        let mut metadata = store.current().clone();
+        metadata.sounds[0].name = "Restored tone".into();
+        metadata.sounds[0].shortcut = Some("F8".into());
+        metadata.sounds[0].playback.start = 8;
+        metadata.sounds[0].playback.end = 80;
+        metadata.sounds[0].playback.gain = 0.5;
+        store.save_metadata(metadata.clone()).unwrap();
+        let id = metadata.sounds[0].id.clone();
+
+        let archive_root = tempfile::tempdir().unwrap();
+        let archive_path = archive_root.path().join("complete.json");
+        super::super::export_configuration(source_root.path(), &archive_path, 42).unwrap();
+        let captured = read_archive(&archive_path).unwrap();
+        assert_eq!(captured.schema, 2);
+        let soundboard = captured.soundboard.as_ref().unwrap();
+        assert_eq!(soundboard.media.len(), 1);
+        assert_eq!(soundboard.artwork.len(), 1);
+        assert_eq!(
+            openwave_core::backup::decode_blob(
+                &soundboard.media[&metadata.sounds[0].asset],
+                openwave_core::backup::MAX_SOUND_MEDIA_BYTES
+            )
+            .unwrap(),
+            wav
+        );
+
+        // Restoration cannot borrow the original selection, managed assets or
+        // decoded cache: all of them are gone before opening the new library.
+        drop(imported);
+        drop(store);
+        drop(source_lease);
+        source_root.close().unwrap();
+        source_cache.close().unwrap();
+        let destination = tempfile::tempdir().unwrap();
+        let _destination_lease = ConfigurationLease::acquire(destination.path()).unwrap();
+        let inspection = super::super::inspect_restore(destination.path(), &archive_path).unwrap();
+        restore_configuration(destination.path(), &inspection).unwrap();
+        let restored = LibraryStore::open(destination.path()).unwrap();
+        assert_eq!(restored.current(), &metadata);
+        let restored_cache = tempfile::tempdir().unwrap();
+        let prepared = restored
+            .plan_playback(&id)
+            .unwrap()
+            .prepare(restored_cache.path(), budget(), &active)
+            .unwrap();
+        let (clip, playback) = restored.resolve_playback(prepared, &active).unwrap();
+        assert_eq!(clip.frame_count(), samples.len());
+        assert_eq!(playback, metadata.sounds[0].playback);
+        let mut player = Player::default();
+        player.set_gain(restored.current().gain).unwrap();
+        player.trigger(clip, playback).unwrap();
+        let mut actual = vec![[0.0; 2]; 73];
+        player.render(&mut actual).unwrap();
+        let expected: Vec<_> = samples[8..80]
+            .iter()
+            .map(|frame| [frame[0] * 0.375, frame[1] * 0.375])
+            .chain(std::iter::once([0.0; 2]))
+            .collect();
+        assert_eq!(actual, expected);
+        let prepared = restored
+            .plan_artwork_load(&id)
+            .unwrap()
+            .prepare(&active)
+            .unwrap();
+        let png = restored.resolve_artwork(prepared, &active).unwrap();
+        assert_eq!(image::load_from_memory(&png).unwrap().to_rgba8(), image);
     }
 }

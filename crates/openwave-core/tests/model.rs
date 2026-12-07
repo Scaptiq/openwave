@@ -2,6 +2,67 @@ use openwave_core::model::*;
 use serde_json::json;
 
 #[test]
+fn language_preference_is_typed_roundtrips_and_preserves_extension_fields() {
+    let defaults = Preferences::from_value(json!({"custom":"keep"})).unwrap();
+    assert_eq!(defaults.language, LanguagePreference::System);
+    for (wire, choice) in [
+        ("system", LanguagePreference::System),
+        ("en", LanguagePreference::English),
+        ("de", LanguagePreference::German),
+    ] {
+        let preferences =
+            Preferences::from_value(json!({"language":wire,"custom":"keep"})).unwrap();
+        assert_eq!(preferences.language, choice);
+        let encoded = serde_json::to_value(&preferences).unwrap();
+        assert_eq!(encoded["language"], wire);
+        assert_eq!(encoded["custom"], "keep");
+        assert_eq!(Preferences::from_value(encoded).unwrap(), preferences);
+    }
+    for invalid in [
+        json!(false),
+        json!(null),
+        json!("fr"),
+        json!("de_DE"),
+        json!(""),
+    ] {
+        assert!(Preferences::from_value(json!({"language":invalid})).is_err());
+    }
+}
+
+#[test]
+fn system_language_resolution_uses_supported_priority_and_never_mutates_environment() {
+    for names in [vec!["de_DE.UTF-8", "de", "C"], vec!["fr_FR", "de-AT", "en"]] {
+        assert_eq!(
+            LanguagePreference::System.resolve(names),
+            UiLanguage::German
+        );
+    }
+    assert_eq!(
+        LanguagePreference::System.resolve(["en_GB.UTF-8", "de"]),
+        UiLanguage::English
+    );
+    for names in [
+        vec!["C"],
+        vec!["fr_FR", "ja_JP"],
+        vec![],
+        vec!["default", "deceptive"],
+    ] {
+        assert_eq!(
+            LanguagePreference::System.resolve(names),
+            UiLanguage::English
+        );
+    }
+    assert_eq!(
+        LanguagePreference::German.resolve(["en_US"]),
+        UiLanguage::German
+    );
+    assert_eq!(
+        LanguagePreference::English.resolve(["de_DE"]),
+        UiLanguage::English
+    );
+}
+
+#[test]
 fn remote_soundboard_state_distinguishes_unavailable_and_omits_managed_assets() {
     use openwave_core::soundboard::{
         Playback, PlaybackMode,
@@ -194,12 +255,21 @@ fn malformed_preferences_fail_instead_of_becoming_truthy() {
     assert!(Preferences::from_value(json!({"maximized":"false"})).is_err());
     assert!(Preferences::from_value(json!({"gain_locked":1})).is_err());
     assert!(Preferences::from_value(json!({"offered_capture_nodes":[1]})).is_err());
-    let prefs =
-        Preferences::from_value(json!({"width":1,"height":100,"extension":{"keep":true}})).unwrap();
+    assert!(Preferences::from_value(json!({"layout":"diagonal"})).is_err());
+    assert!(Preferences::from_value(json!({"layout":2})).is_err());
+    let prefs = Preferences::from_value(json!({
+        "width":1,"height":100,"layout":"compact_horizontal","extension":{"keep":true}
+    }))
+    .unwrap();
     assert_eq!((prefs.width, prefs.height), (820, 480));
+    assert_eq!(prefs.layout, MixerLayout::CompactHorizontal);
     assert_eq!(
         serde_json::to_value(prefs).unwrap()["extension"],
         json!({"keep":true})
+    );
+    assert_eq!(
+        Preferences::from_value(json!({})).unwrap().layout,
+        MixerLayout::Matrix
     );
 }
 

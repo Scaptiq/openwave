@@ -278,7 +278,11 @@ mod tests {
         };
         images.add(&row, &sound);
         let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        body.append(&row);
+        let list = gtk::ListBox::new();
+        list.set_selection_mode(gtk::SelectionMode::None);
+        list.add_css_class("boxed-list");
+        list.append(&row);
+        body.append(&list);
         let filler = gtk::Box::new(gtk::Orientation::Vertical, 0);
         filler.set_height_request(1000);
         body.append(&filler);

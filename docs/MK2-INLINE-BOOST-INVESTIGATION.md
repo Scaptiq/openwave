@@ -49,12 +49,47 @@ parameter names from the common `Input` session namespace and
 
 This establishes Wave Link's managed model: the same generic session field is
 addressed through separately named XLR1/XLR2 parameters, with device type and
-input ID supplied to the engine. It does not show which device family is
-selected for the physical Wave XLR MK.2, nor how the engine serializes that
-parameter to USB. Therefore it still does not justify assigning an MK.2
-register, byte, or bit. The per-input UI-level distinction is stronger
-evidence than the earlier native-string inspection alone, but is not a wire
-mapping.
+input ID supplied to the engine. At that stage it did not show which device
+family was selected for the physical Wave XLR MK.2. The later MK.2-specific
+mapping follow-up below narrows that managed association, but still does not
+show how the engine serializes the parameter to USB. Neither result justifies
+assigning an MK.2 register, byte, or bit.
+
+## MK.2 mapping follow-up (2026-12-05)
+
+The same package artifact was independently parsed as PE/CLI metadata and CIL
+with `System.Reflection.Metadata`; the assembly was not loaded or executed.
+The complete `DeviceSettingKeys` static initializer contains a dedicated
+`WaveXLRMK2Mapping`. Before its dictionary is frozen, it adds the key
+`IsXLR1DetectionOff` from the common input namespace, the XLR1 segment and
+`kSessionFieldMicDetectionDisabled`. `GetKeyForParameter` has a distinct
+switch arm that indexes `WaveXLRMK2Mapping`. This ties the input-detection
+setting to Wave Link's explicit MK.2 managed mapping, beyond the earlier
+generic XLR1/XLR2 caller trace. The same mapping also contains separate
+`IsVSTEnabled`, `IsBetterMakerOn` and `BetterMakerKnob` parameters; they are
+not interchangeable with microphone detection.
+
+`WaveDeviceParameterHandler.GetParameter` and `SetParameter` route the
+detection parameter through `DeviceSupportService.GetMicDetectionDisabledForHandle`
+and `SetMicDetectionDisabledForHandle`. Those methods build the selected key
+and call generic `IAudioEngine.GetBoolValueForKey` / `SetBoolValueForKey`.
+This establishes Wave Link's MK.2 model/key association and boolean API, but
+not the native engine's device dispatch, USB request, block, offset, mask,
+firmware gate, or the physical effect of the flag. The name
+`IsXLR1DetectionOff` describes intent; it is not sufficient wire evidence.
+
+The official [Wave Link 3.2 macOS notes](https://help.elgato.com/hc/en-us/articles/47158983639825-Elgato-Wave-Link-3-2-macOS-Release-Notes)
+describe Inline Boost Compatibility as disabling XLR input auto-detection for
+the MK.2 and XLR Dock MK.2. The [3.5 macOS notes](https://help.elgato.com/hc/en-us/articles/52925055811601-Elgato-Wave-Link-3-5-macOS-Release-Notes)
+list a fix for that setting having no effect on Wave XLR MK.2, XLR Dock MK.2
+and Wave XLR Pro. This corroborates the user-visible feature and its device
+scope; it does not expose the protocol.
+
+No device settings or USB writes were changed. The next required evidence is a
+trace from this managed key through `EWLWAudioEngine`'s selected device path to
+the actual MK.2 serialization, or an independently captured and attributed
+Wave Link transaction. Until then, OpenWave must not map this option onto a
+reserved settings bit or status field.
 
 Native export follow-up: REA identified `EWLWAudioEngine.dll` as x86-64 PE,
 SHA-256 `2598f191546ef40e66e76b567bb8b72edd58dc189ca91b7390252b2e9bf4200d`.

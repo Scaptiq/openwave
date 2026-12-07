@@ -89,6 +89,29 @@ impl MatrixState {
         self.outputs.insert(mix, selection);
         Ok(())
     }
+
+    /// Change the primary output for the mix currently selected for listening.
+    /// Additional outputs remain assigned to that mix. Choosing automatic or
+    /// unmonitored replaces the full selection because those modes cannot fan
+    /// out to other devices.
+    pub fn set_listening_output(&mut self, choice: String) -> Result<()> {
+        let listening_mix = self.smart_switch()?.listening_mix;
+        crate::routing::validate_output_choice(&choice)?;
+        let mut choices = vec![choice.clone()];
+        if !matches!(choice.as_str(), "auto" | "none")
+            && let Some(current) = self.outputs.get(&listening_mix)
+        {
+            choices.extend(
+                current
+                    .choices()
+                    .iter()
+                    .skip(1)
+                    .filter(|output| *output != &choice)
+                    .cloned(),
+            );
+        }
+        self.assign_manual_outputs(listening_mix, OutputSelection::from_choices(choices))
+    }
 }
 impl<'de> Deserialize<'de> for OutputSelection {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {

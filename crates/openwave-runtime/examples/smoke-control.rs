@@ -700,13 +700,13 @@ fn record(source: &str, file: &str, expected: f64) -> Result {
     // Independent taps must never attach to another recording's input ports.
     let recorder = format!("smoke_recorder_{}", std::process::id());
     let properties = format!("--properties={{ node.name = {recorder} node.autoconnect = false }}");
+    let raw = openwave_runtime::audio::pw_cat_raw_supported()?.then_some("--raw");
     let mut child = Command::new("timeout")
         .args([
             "--signal=INT",
             "--kill-after=2",
             "10",
             "pw-cat",
-            // Stdout is headerless PCM on PipeWire 1.0 as well as newer releases.
             "--record",
             "--format=f32",
             "--rate=48000",
@@ -715,6 +715,7 @@ fn record(source: &str, file: &str, expected: f64) -> Result {
             &properties,
             "-",
         ])
+        .args(raw)
         .stdout(Stdio::from(output))
         .spawn()?;
     let outcome = (|| -> Result {
@@ -743,7 +744,7 @@ fn record(source: &str, file: &str, expected: f64) -> Result {
                         .iter()
                         .any(|sample| f64::from(sample.abs()) > expected * 0.01)
                 })
-                .ok_or("Expected test tone never arrived")?;
+                .ok_or_else(|| format!("PCM {file}: expected test tone never arrived"))?;
             96000 + onset + 4800
         } else {
             96000
@@ -780,7 +781,8 @@ fn record(source: &str, file: &str, expected: f64) -> Result {
                 }
             }
         }
-        verify_tone_continuity(measured, expected)?;
+        verify_tone_continuity(measured, expected)
+            .map_err(|error| format!("PCM {file}: {error}"))?;
         fs::write(
             format!("{file}.json"),
             serde_json::to_vec_pretty(

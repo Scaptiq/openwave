@@ -26,6 +26,7 @@ pub struct LibraryStore {
     original: Option<Vec<u8>>,
     library: Library,
     uncertain: bool,
+    backup_witness: Arc<()>,
     undo: VecDeque<Vec<u8>>,
     redo: VecDeque<Vec<u8>>,
 }
@@ -79,12 +80,16 @@ impl LibraryStore {
             original,
             library,
             uncertain: false,
+            backup_witness: Arc::new(()),
             undo: VecDeque::new(),
             redo: VecDeque::new(),
         })
     }
     pub fn current(&self) -> &Library {
         &self.library
+    }
+    pub(crate) fn backup_witness(&self) -> Arc<()> {
+        self.backup_witness.clone()
     }
 
     pub fn plan_artwork(&self, expected: &Sound) -> Result<ArtworkPlan> {
@@ -289,6 +294,7 @@ impl LibraryStore {
         // Once writing begins, an IO failure may leave a committed rename.
         // Freeze edits until reopen instead of claiming the old in-memory view.
         self.uncertain = true;
+        self.backup_witness = Arc::new(());
         crate::store::atomic_write(&self.root.join("soundboard.json"), &bytes)?;
         self.directory.sync_all()?;
         self.original = Some(bytes);

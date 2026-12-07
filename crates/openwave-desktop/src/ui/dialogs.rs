@@ -1,7 +1,10 @@
 use super::components::editor::{action, cancel, navigation_dialog, page, require_name};
 use crate::{Submit, icons::Icons};
 use adw::prelude::*;
-use openwave_core::{model::*, routing::normalize_identity};
+use openwave_core::{
+    model::*,
+    routing::{categorize_app, normalize_identity},
+};
 use openwave_runtime::controller::AppCommand;
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc, sync::Arc};
 
@@ -410,19 +413,31 @@ fn source_picker(
             .flat_map(|s| &s.match_app_names)
             .map(|n| normalize_identity(n))
             .collect();
-        let names: BTreeSet<&str> = snapshot
-            .streams
-            .iter()
-            .map(|s| s.app_name.as_str())
-            .filter(|n| !n.is_empty() && !bound.contains(&normalize_identity(n)))
-            .collect();
-        for name in names {
-            let row = adw::ActionRow::builder().title(name).build();
-            row.add_prefix(&icons.image("applications-multimedia-symbolic", 24));
-            list.append(&row);
-            let mut source = Source::new(name.into(), kind);
-            source.match_app_names.push(name.into());
-            choices.push(source);
+        let mut categorized: std::collections::BTreeMap<
+            openwave_core::routing::AppCategory,
+            std::collections::BTreeSet<&str>,
+        > = std::collections::BTreeMap::new();
+        for stream in snapshot.streams.iter() {
+            let name = stream.app_name.as_str();
+            if name.is_empty() || bound.contains(&normalize_identity(name)) {
+                continue;
+            }
+            let category = categorize_app(name, &stream.binary);
+            categorized.entry(category).or_default().insert(name);
+        }
+        for (category, names) in categorized {
+            for name in names {
+                let row = adw::ActionRow::builder()
+                    .title(name)
+                    .subtitle(category.label())
+                    .build();
+                row.add_prefix(&icons.image(category.icon_name(), 24));
+                list.append(&row);
+                let mut source = Source::new(name.into(), kind);
+                source.icon_name = category.icon_name().into();
+                source.match_app_names.push(name.into());
+                choices.push(source);
+            }
         }
         let row = adw::ActionRow::builder()
             .title("Enter manually…")

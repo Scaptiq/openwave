@@ -1,9 +1,39 @@
 # Wave Link parity acceptance record
 
-Updated 2026-12-05. This fork is **not yet feature-complete** relative to Wave Link.
+Updated 2026-12-08. This fork is **not yet feature-complete** relative to Wave Link.
 The target remains a usable Linux equivalent with verified Wave XLR MK.2 support,
 not just settings-byte compatibility. A passing software test does not establish
 hardware behavior or acoustic equivalence.
+
+## Current status
+
+The latest normal-scheduling installed release passes all 42 isolated GTK cases and
+the complete PCM/routing/recovery smoke. Earlier VM dropouts were traced to
+SCHED_IDLE/nice +16 inherited from SSH; the test launcher now uses normal
+scheduling without changing the quantum or PCM criteria. See the final
+2026-12-07 validation section for retained evidence and scope.
+
+The current source additionally includes self-contained Soundboard media backups,
+fixed portal background shortcuts and a read-only MK.2 USB capture-tap display.
+The complete Linux workspace and focused portal/MK.2 GTK regressions pass. The
+new release also passes the full installed smoke, and an additional real WAV/PNG
+test restores and decodes media after deleting every original and cache. Large-
+archive work now runs on an owned worker, with snapshot witnesses, publication
+approval and shutdown drain. Pinned Rust 1.98.1 workspace checks and all 630
+regular tests pass, including the slow-worker and cancellation regressions.
+
+System/English/German preference, embedded Fluent catalogs and live translation
+of the main interface, sidebar, menu and tray are implemented. The three focused
+GTK regressions pass with fatal criticals enabled; actual dark EN/DE captures
+were inspected. User names, routing identity, focus and scroll position are
+preserved. Some dialogs and technical views remain English; this is the initial
+localization foundation, not the complete Wave Link language set. The fresh
+worker/language release also passes the full installed smoke with exit 0.
+
+Major remaining work includes localization, OBS configuration integration,
+network mix transport, Stream Deck/MyInstants integration, native plugin editors,
+hardware VST reinsertion/monitor-point selection and physical MK.2 validation.
+Software tests and an extra MicrophoneFX source do not complete those items.
 
 The early Soundboard implementation notes immediately below are historical
 milestones and have been superseded by the current-release table and acceptance
@@ -825,13 +855,13 @@ adds capabilities beyond the initial baseline:
 
 | Requirement | Remaining acceptance |
 |---|---|
-| Soundboard | Import, numeric trim/fades, four playback modes, categories/order, shuffle, progress, foreground shortcuts, waveform/drag and undo/redo playback have installed Linux coverage. Image selection, managed storage, controller handling and on-demand thumbnails are implemented; their Linux build/GTK/visual acceptance is pending. Background shortcuts now use the XDG GlobalShortcuts portal with an opt-in library setting, duplicate-shortcut filtering and visible availability status; portal and Linux acceptance remain pending. Media backup, Stream Deck and MyInstants integration remain incomplete. Output uses an owned app channel and its mix routing; full routing parity still needs acceptance. See `SOUNDBOARD.md` for scoped evidence. |
+| Soundboard | Installed Linux acceptance covers import, trim/fades, playback modes, categories/order, shuffle, progress, foreground shortcuts, waveform/drag, thumbnails and undo/redo. Background shortcuts use the XDG GlobalShortcuts portal; private-bus regression covers session creation, binding, activation and cancellation, while actual desktop/backend acceptance remains required. Schema-2 media/artwork backup and recovery pass Linux unit/controller tests; installed restore/playback acceptance is still required. Stream Deck and MyInstants integration remain incomplete. See `SOUNDBOARD.md` for scoped evidence. |
 | Smart Switch | User-ordered output preference with automatic disconnect/reconnect selection. Explicit output lists alone do not satisfy this. |
-| Audio Flow | Interactive signal tracing and routing/mute issue explanations. Diagnostics alone do not satisfy this. |
+| Audio Flow | Interactive signal tracing and routing/mute/double-monitoring explanations are implemented. Core tests and the isolated GTK interaction case pass under Linux. Physical-device explanation accuracy and wider graph/topology acceptance remain required. |
 | Wave Cast | Bidirectional network transport of five mixes and remote configuration. A separate paid Elgato component; equivalent functionality remains an explicit gap. |
 | Backup/restore | Automatic and manual complete configuration snapshots, including upgrade recovery. Scenes alone are insufficient. |
 | OBS integration | Audio configuration backup and restoration through OBS WebSocket, including device relinking. Missing. |
-| Monitor selection and layout | Explicit current listening-mix selection and horizontal compact layout still need acceptance. |
+| Monitor selection and layout | Explicit listening-mix/output controls and Matrix/CompactVertical/CompactHorizontal layouts are implemented. Core, Linux controller and isolated GTK layout tests pass; broader visual/device acceptance remains required. |
 | Routing isolation and output defaults | The controller refuses an implicit default-output fallback when a mix has no eligible output (`no_output_still_publishes_and_missing_explicit_output_never_falls_back`). Current installed acceptance must prove a mix with no outputs stays silent, a fresh setup routes the default output only through Personal Mix, and MK.2 stereo mixes do not become one-sided or leak across mixes after driver update/reconnect. Wave Link 3.5 documents these as fixed Windows/macOS regressions. |
 | Localization | System/selected language handling across the advertised 14 languages. Missing. |
 
@@ -846,10 +876,15 @@ remains the first hardware validation priority.
 also requires effect renaming/copy/paste across channels, unused-device
 deactivation, Inline Boost Compatibility, categorized app selection and visible
 scan progress/failure reporting. Reordering and isolated inspection exist;
-those do not prove the other operations. The inline-booster setting needs its
-own firmware-scoped protocol evidence and physical acceptance, not an alias for
-phantom power. Double-monitoring warnings, sleep/wake recovery and preserving
-external applications' device references across upgrades need explicit tests.
+categorized app selection now groups running application streams by category
+(`openwave_core::routing::categorize_app` and `dialogs.rs`, with local core tests
+passing and Linux GTK acceptance pending); the remaining operations still need
+acceptance. Managed static analysis now ties Wave
+Link's `IsXLR1DetectionOff` parameter to its MK.2 settings map and generic
+audio-engine boolean API; the MK.2 USB field and firmware scope remain unknown.
+The inline-booster setting needs that protocol evidence and physical acceptance,
+not an alias for phantom power. See the [MK.2 investigation](MK2-INLINE-BOOST-INVESTIGATION.md).
+Double-monitoring warnings now have core analysis in `openwave_core::audio_flow`, a banner in Audio Flow, and header warning output when hardware direct monitoring coincides with active software monitoring on the same Wave unit (covered by local core tests; Linux GTK/hardware acceptance pending). Sleep/wake recovery and preserving external applications' device references across upgrades still need explicit tests.
 
 [Windows 3.2](https://help.elgato.com/hc/en-us/articles/47156413046289-Elgato-Wave-Link-3-2-Windows-Release-Notes)
 adds removing a connected Wave channel without unplugging hardware, firmware
@@ -1237,3 +1272,293 @@ interface paths returned Win32 error 5 with the probe restricted to read-only
 handle access, before USB initialization; no device blocks were read. The Wave
 Link UI process and enabler service were running, but their role in the denial
 is unconfirmed.
+
+## CachyOS VM validation — 2026-12-07
+
+Resumed the interrupted native check in the existing CachyOS VM (Rust 1.100.1).
+Fixed desktop compilation errors in portal shortcut registration and the device
+sidebar: explicit portal dictionary key types, GTK application trait import,
+sender cloning before closure capture, Arc dereferencing at binding preparation,
+and correct selected-device/profile and callback ownership.
+
+`cargo check --locked --workspace --all-targets` passes. The menu assertion now
+includes Audio Flow. Both shortcut tests pass individually under Xvfb/D-Bus after
+GTK initialization; they are registered with the existing isolated GTK runner.
+
+The full workspace test attempt is **not passing**: the runtime library reports
+53 passed, 8 failed and 13 ignored. Three playback tests fail build identity
+discovery; this Cargo places test executables under
+`target/debug/build/<crate>/<hash>/out/`, while source identity discovery assumes
+`target/debug/deps/`. Three meter lifecycle tests and a controller drain test
+time out, and artwork publication fails its absent-directory assertion.
+These failures remain open; the successful compile does not establish audio
+continuity or feature parity. USB enumeration shows the Elgato 4K X (009b), with
+no Wave XLR MK.2 passed through, so physical MK.2 behavior remains unverified.
+
+The complete core suite passes. Targeted controller mutation tests pass (35/35).
+Controller scene tests report 36 passed and two failures:
+`controller_import_publishes_only_after_decode_and_keeps_saved_settings` and
+`listening_mix_and_output_selection_tracks_smart_switch_and_persists` (persisted
+output is null instead of "headset"). These also remain open.
+
+Dark appearance: application startup now selects the native Libadwaita ForceDark color scheme for the mixer and dialogs, independent of desktop theme preference.
+
+### Follow-up native validation — 2026-12-07
+
+The runtime library now passes all 61 active tests (13 intentionally ignored).
+All 38 controller scene tests and all nine path/lease tests pass. Source build
+discovery supports Cargo's build/crate/hash/out artifact layout and exact CRLF
+VERSION lines; trailing content is still rejected. The CRLF version witness was
+also preventing owned meter/playback fixtures from starting. Artwork collection
+no longer creates an empty managed directory before the first publication.
+The Smart Switch fixture now acknowledges the graph produced by its own output
+selection before issuing a subsequent output-discovery-dependent command.
+
+A fresh full workspace run progressed through those tests and stopped in
+uninstall tests: their private namespace mounted only the test artifact's parent,
+excluding the maintenance helper with the new Cargo layout. The fixture now
+mounts the Cargo profile (build artifacts only); its targeted rerun is pending.
+
+The actual application was built and launched under Xvfb/D-Bus with fresh
+temporary XDG directories. A screenshot confirms the dark mixer and native dark
+first-time setup dialog, with legible dialog text and controls. Setup was not
+authorized or executed in that session. This is appearance evidence, not live
+audio or hardware acceptance.
+
+The targeted uninstall rerun passes: 15 active tests, zero failures, one intentionally ignored. A complete workspace rerun after this fixture correction and installed GTK/audio acceptance are still required.
+
+### Full workspace and installed acceptance — 2026-12-07
+
+A fresh `cargo test --locked --workspace` run completed successfully on CachyOS
+(exit 0), including the corrected private uninstall fixtures. Ignored GTK,
+privileged and real-plugin tests remain separate gates; this is not full audio
+acceptance.
+
+A staged debug build entered the isolated installed smoke but timed out at
+`openwave --uninstall --dry-run` (15-second gate, exit 124), before PipeWire or
+GTK tests started. No audio or GTK pass is inferred from this run. Evidence
+remains in the VM at `/tmp/openwave-smoke.g5Y5sz`. A release build is now being
+prepared to test the intended shipping configuration; the debug timeout's root
+cause is not yet established. Timeouts have not been relaxed.
+
+Added Git line-ending rules for Rust and Linux payload files so Windows checkouts
+retain Unix endings in shell scripts, VERSION, Makefile and Linux configuration.
+The VM's transferred Linux payloads were normalized before staging.
+
+### Release soundboard transport investigation — 2026-12-07
+
+The release build and native staged installation complete successfully. Its
+installed smoke passes the unchanged uninstall dry-run gate and starts private
+PipeWire/Pulse. It then fails the first soundboard PCM recording: playback exits
+before an audible test tone. Evidence:
+`/tmp/openwave-smoke.6QwiJ7/logs/soundboard-output.log` in the CachyOS VM.
+
+Playback now retains bounded child stderr and exit status. This revealed:
+`sndfile: failed to open audio file "-": Format not recognised`.
+The raw Float32 producer was being treated as an encoded input file by the
+installed pw-cat. Playback now checks pw-cat's advertised options with a bounded
+help query and selects explicit --raw only when supported, retaining implicit
+stdin-raw behavior for older releases without that option. All three existing
+output transport unit tests pass; the rebuilt real transport still requires
+another installed smoke run. No PCM tolerance or timeout was relaxed.
+
+The earlier debug dry-run, observed separately to completion, took 28 seconds
+and reported the expected missing user service-bus blocker outside the private
+smoke session. The release smoke passed its original 15-second dry-run gate.
+
+### Raw PCM correction and installed measurements — 2026-12-07
+
+The pw-cat option probe is now shared by playback, capture keepalive, meter
+readers, calibration and the independent smoke recorder. On this PipeWire
+version the recorder also defaulted to a container; interpreting its header as
+Float32 produced impossible sample peaks. Explicit raw mode fixes both ends.
+Fixture reader spawners keep their existing process seams and do not probe the
+real tool. `cargo check --locked --workspace --all-targets` and all 61 active
+runtime library tests pass after the change.
+
+Installed release run `/tmp/openwave-smoke.EhKWGk` passes the actual Soundboard
+loop and stop recordings (0.125000 on both channels while playing; 0.000000
+after Stop) and emits OPENWAVE_SMOKE_SOUNDBOARD_OUTPUT_PASSED. Both standalone
+single- and dual-VST3 PCM recordings measure 0.062500 per channel as expected.
+GTK and the installed application's full routing acceptance remain pending
+until this same run completes; these transport measurements do not prove
+gapless effect switching or physical MK.2 behavior.
+
+The first GTK-capable release run reached Xvfb after passing both VST3
+recordings, then crashed in NVIDIA EGL initialization without GPU devices.
+The Cairo-only smoke X server now disables GLX. A subsequent run reached the
+GTK cases and failed Audio Flow's banner visibility assertion because the test
+never presented the containing window. Presenting the parent and Audio Flow
+window fixes that test; the current rebuilt GTK artifact passes it individually.
+
+One intermediate run (`/tmp/openwave-smoke.yAmTuT`) failed Soundboard continuity
+at 10 ms window 111, channel 0, RMS 0.0684653 instead of 0.0883883. Another
+run passed that section. This intermittent dropout is unresolved and must not
+be erased by later successes. No thresholds were changed. The new full isolated
+run uses the exact desktop test executable from Cargo's JSON artifact output.
+
+### Persistent VM evidence — 2026-12-07
+
+The VM had been powered off between turns; its /tmp evidence was lost on boot.
+New installed acceptance stores evidence below
+`/home/dustin/openwave/target/evidence/` and the session console at
+`/home/dustin/openwave/target/smoke-latest.log`. Earlier temporary paths in this
+record are historical observations, not artifacts that remain available.
+
+Run `target/evidence/smoke.w5Phnd` again passes all 39 isolated GTK tests and
+the installed Soundboard recording at gain 1.0 (0.002000 stereo peak), followed
+by gain 0.5 (0.001000 stereo peak). Its retained Soundboard snapshot reports one
+active voice, the saved gain 0.5 and no errors. Thus the previous missing-tone
+failure after gain adjustment is intermittent, not demonstrated fixed.
+The remaining installed acceptance is still running.
+
+Added bounded pw-top statistics around the standalone Soundboard transport and
+the installed-app Soundboard section for subsequent dropout diagnosis. The
+current run predates the latter instrumentation change.
+
+Run `target/evidence/smoke.w5Phnd` terminated with exit 1 after
+OPENWAVE_SMOKE_SOUNDBOARD_APP_PASSED: loop, live gain, Stop, cached shuffle,
+undo silence and redo playback recordings all passed. All 39 GTK cases passed.
+The subsequent ordinary music-input baseline failed strict 10 ms continuity
+at all three simultaneous taps. Intake and mix probes both failed at window
+152; publication failed at window 176 (recorders start separately).
+The retained pw-top statistics include an error count of 1 on openwave_src_music
+and error counts on other graph nodes. The fault is already visible at the
+source intake, so this run does not isolate a defect to the final publication
+bridge. Xruns versus production route defects remain unresolved. Thresholds
+are unchanged. PCM errors now include their recording filename so parallel
+probe failures are attributable without reconstructing shell output ordering.
+
+## Normal-scheduler baseline and feature validation — 2026-12-07
+
+Independent inspection found that the VM's sshd and its children inherited
+SCHED_IDLE with nice +16. One failed recording lost exactly one 256-frame quantum;
+the corresponding statistics showed simultaneous errors across multiple
+independent graph drivers and meter/capture nodes. The test itself was being
+starved. A per-process launcher resets only its own SSH child to SCHED_OTHER,
+nice 0, before dropping to the ordinary user; no host service or global scheduler
+setting was changed. The private sandbox and its dropped capabilities remain.
+
+With that launcher, the unchanged release baseline completed the entire installed
+smoke successfully at the original 256/48000 quantum and original PCM thresholds:
+40 isolated GTK cases; Soundboard import/gain/stop/shuffle/undo/redo; input/mix/
+publication continuity; EQ and VST3 plus bypass; master attenuation; fan-out;
+Smart Switch fallback/replug/manual-off; mute/scene/link repair; server-generation
+recovery; tray/window/quit behavior. Persistent VM evidence is at
+`target/evidence/normal-sched.UHFdjH`; `target/normal-smoke.log` is the console.
+The smoke now refuses a SCHED_IDLE launcher rather than misclassifying such a run
+as native audio acceptance. No quantum, PCM tolerance or timeout was relaxed.
+This does not prove hard realtime behavior under arbitrary load or physical USB.
+
+After that baseline, the complete current workspace again passed
+`cargo check --locked --workspace --all-targets` and
+`cargo test --locked --workspace`. This includes the new schema-2 Soundboard
+metadata/media/artwork backup, crash-recoverable restore, schema-1 preservation,
+stale-preview rejection and Soundboard-only pre-version backup tests. The new
+portal GTK test also passes request/bind/activation, an existing unfocused window,
+unrelated-session/ID rejection, failed-binding session cleanup and timed-out
+request cleanup. Real desktop portal assignment remains an external gate.
+
+The MK.2 state and full diagnostics now expose the already-read USB capture tap
+as a read-only, firmware-guarded observation. Selectors 1/2 are labeled after DSP,
+not invented as VST modes. Protocol tests and the extended MK.2 GTK status case
+pass, including old firmware, unknown selector, disconnect and hidden-parent
+rendering. Physical device behavior remains unverified; hardware VST reinsertion,
+monitor-point control, Inline Boost Compatibility and dial-mode parity remain
+open. The new media-backup feature and MK.2 observation still need fresh installed
+acceptance on the new release build; the earlier passing baseline predates them.
+
+### Latest release and real media roundtrip
+
+The freshly rebuilt current release completed the entire installed smoke with
+exit 0 at `target/evidence/latest.3dxl5k` in the VM. All 40 GTK tests and all PCM,
+route, unplug/replug, private-server recovery and GUI lifecycle checks passed.
+`target/latest-smoke.log` is retained. The test's SCHED_IDLE rejection and normal
+launch path were exercised separately; no host service was reconfigured.
+
+The additional Linux test
+`backup::restore::tests::exported_soundboard_media_restores_into_a_fresh_library_and_decodes_identically`
+passes. It imports an actual WAV through the normal decoder, adds normalized PNG
+artwork and Soundboard metadata, exports schema 2, deletes original files and
+decoder caches, restores into a fresh directory, and verifies decoded frames,
+trim/master/sound gain, EOF silence, metadata and artwork pixels. This is stronger
+media-restoration evidence than the hash-only fixture blobs. It is not a native
+file-chooser or physical-device test.
+
+A source review identified a remaining performance/correctness gate: export and
+inspection still do media capture, hashing and encoding synchronously in the
+controller loop. That loop refreshes the Soundboard session's observed output;
+if archive work takes over three seconds, the independent playback thread can
+correctly reject the stale target and stop. Large/slow-I/O archive operations
+must move to owned asynchronous jobs, with consistency witnesses and shutdown
+drain, before uninterrupted backup-during-playback is accepted. Do not mask this
+by relaxing the target-identity freshness deadline.
+
+## Owned backup work and localization foundation — 2026-12-08
+
+Export, inspection and restore preparation now run on a single owned worker.
+The actor retains cheap store/library witnesses and approves export publication
+only while those witnesses match and no edit is pending. Witnesses rotate before
+attempted persistence, including failed writes and edits that later return to
+their original value. A pending no-op edit also invalidates preparation.
+Publication approval is the snapshot boundary: subsequent edits are newer, and
+shutdown drains an accepted export to its actual result. Unaccepted work can be
+cancelled, but the configuration lease is retained until the worker has joined.
+Internal `.openwave-*` control files cannot be archive destinations, including
+when selected through a symlinked parent alias.
+
+Pinned Rust 1.98.1 checks all workspace targets and passes all 630 regular tests
+across 66 test suites. The backup regressions cover a deliberately held worker
+for over 3.2 seconds while graph observations and reconnect remain responsive,
+matrix/library ABA edits, pending no-op edits, failed persistence, cancellation
+and lease ownership, accepted snapshots and post-publication shutdown. This is
+deterministic actor/lifecycle evidence, not a physical audio stress measurement.
+
+The initial language preference supports System, English and German. Embedded
+Fluent catalogs cover the main interface, sidebar, menu and tray with checked
+message/argument parity. An explicit saved preference takes precedence over
+GLib's ordered language preferences; unsupported system languages fall back to
+English. Localization never changes the process locale, user names, stable IDs,
+audio routing or capture identities. Some dialogs and technical views remain
+English, and the other Wave Link languages remain outstanding.
+
+Three focused GTK regressions pass with `G_DEBUG=fatal-criticals`: live
+English/German/English switching with selector focus/scroll retention and stable
+runtime state; D-Bus menu label notifications; interface reload retiring a stale
+calibration dialog. The language test enters Settings through its real action,
+checks mapped matrix controls and sidebar bounds, and disables animation only
+inside that isolated test before capture. The actual dark GTK images
+`target/evidence/languages/language-de.png` and `language-en.png` in the VM were
+visually inspected. Normal application animations remain enabled.
+
+The fresh pinned-toolchain release completed the entire installed smoke with
+exit 0 at `target/evidence/resumed.WjEuAG` in the VM. All 42 isolated GTK cases,
+standalone Soundboard/VST3 recordings, application Soundboard import/gain/stop/
+shuffle/undo/redo, input/mix/publication continuity, EQ/VST bypass, master levels,
+fan-out and Smart Switch unplug/replug, mutes/scenes/link repair, private-server
+recovery and tray/window/quit checks pass. The original 256/48000 quantum and
+strict PCM thresholds remain unchanged. `target/resumed-smoke.log`,
+`target/resumed-release.log` and `target/resumed-gtk-artifacts.jsonl` retain the
+console, pinned release build and exact GTK artifact selection. This is the
+device-free installed FLATPAK_ID panel/routing test, not physical USB, native
+first-run/Polkit, a real Flatpak package or host-service acceptance.
+
+### Next OBS implementation boundary
+
+OBS integration remains unimplemented. The first useful increment should use a
+separate audio archive for existing Linux PulseAudio capture inputs, including
+device relinking, levels, mute, tracks, balance, monitoring and sync offset.
+It should not make OBS availability part of local configuration recovery.
+
+The [official OBS WebSocket protocol](https://github.com/obsproject/obs-websocket/blob/master/docs/generated/protocol.md)
+supports capability discovery and typed audio getters/setters. UUIDs arrived in
+[obs-websocket 5.4](https://github.com/obsproject/obs-websocket/releases/tag/5.4.0),
+so the OBS 28 baseline needs name-based requests with optional UUID support.
+Live `device_id` property items must supply the actual enabled binding value;
+friendly labels and numeric PipeWire IDs are insufficient. The
+[OBS PulseAudio source](https://github.com/obsproject/obs-studio/blob/master/plugins/linux-pulseaudio/pulse-input.c)
+uses monitor source names for output capture. Request batches provide ordered
+execution, not rollback: a connection lost after a setter requires a reread and
+an explicit partial/unknown outcome. Capture/preview/restore networking belongs
+on an owned worker, with a durable before-image and stale-preview checks before
+any approved mutation. No OBS state was changed during this investigation.

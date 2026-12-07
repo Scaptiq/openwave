@@ -209,7 +209,11 @@ impl ReaderSpawner {
         if let Some(fixture) = &self.fixture {
             return fixture(args);
         }
-        OwnedChild::spawn("pw-cat", args, Stdio::piped())
+        let mut args = args.to_vec();
+        if crate::audio::pw_cat_raw_supported()? {
+            args.insert(0, "--raw".into());
+        }
+        OwnedChild::spawn("pw-cat", &args, Stdio::piped())
     }
 }
 

@@ -66,6 +66,7 @@ pub struct Stored<T> {
     unreadable: Option<OperationError>,
     decode: fn(Value) -> Result<T>,
     encode: fn(&T) -> Result<Value>,
+    backup_witness: std::sync::Arc<()>,
 }
 impl<T> Stored<T> {
     fn load(
@@ -81,6 +82,7 @@ impl<T> Stored<T> {
             unreadable: None,
             decode,
             encode,
+            backup_witness: std::sync::Arc::new(()),
         };
         let loaded = match fs::read(&store.path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
@@ -114,6 +116,9 @@ impl<T> Stored<T> {
     pub fn value(&self) -> &T {
         &self.value
     }
+    pub(crate) fn backup_witness(&self) -> std::sync::Arc<()> {
+        self.backup_witness.clone()
+    }
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -139,6 +144,9 @@ impl<T> Stored<T> {
         })
     }
     pub(crate) fn publish(&mut self, prepared: Prepared<T>) -> Result<()> {
+        // Rotate before rename: even an uncertain/failed write invalidates an
+        // asynchronous backup that began with the previous persisted state.
+        self.backup_witness = std::sync::Arc::new(());
         prepared
             .temporary
             .persist(&self.path)
@@ -257,6 +265,25 @@ impl ConfigStore {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn attempted_publication_invalidates_backup_witness_even_when_rename_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = ConfigStore::load(root.path());
+        let before = store.sources.backup_witness();
+        let prepared = store
+            .sources
+            .prepare(store.sources.value().clone())
+            .unwrap();
+        // The destination becomes nonregular after preparation. The failed
+        // publication must not leave a worker holding a seemingly fresh token.
+        fs::create_dir(store.sources.path()).unwrap();
+        assert!(store.sources.publish(prepared).is_err());
+        assert!(!std::sync::Arc::ptr_eq(
+            &before,
+            &store.sources.backup_witness()
+        ));
+    }
 
     #[test]
     fn legacy_store_edits_preserve_volume_coordinates_bindings_and_extensions() {

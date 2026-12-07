@@ -1,15 +1,22 @@
 //! Read a persisted configuration snapshot without following file symlinks.
 pub mod restore;
+mod soundboard;
 pub mod versions;
 use openwave_core::{
-    backup::{CONFIG_FILES, ConfigurationBackup, MAX_ARCHIVE_BYTES, RestorePreview},
+    backup::{
+        CONFIG_FILES, ConfigurationBackup, MAX_ARCHIVE_BYTES, MAX_CONFIGURATION_BYTES,
+        RestorePreview, SOUNDBOARD_FILE,
+    },
     model::{OperationError, Result},
 };
-use rustix::fs::{Mode, OFlags, open, openat};
+use rustix::fs::{
+    AtFlags, Mode, OFlags, RenameFlags, open, openat, renameat_with, statat, unlinkat,
+};
 use std::{
     collections::BTreeMap,
     fs::File,
     io::{Read, Write},
+    os::unix::fs::MetadataExt,
     path::Path,
 };
 
@@ -25,7 +32,14 @@ pub struct RestoreInspection {
 /// Read a selected regular archive with a bounded allocation. Never open a
 /// symlink, device or blocking FIFO as a configuration archive.
 pub fn read_archive(path: &Path) -> Result<ConfigurationBackup> {
-    let file = File::from(
+    read_archive_with(path, &|| Ok(()))
+}
+pub(crate) fn read_archive_with(
+    path: &Path,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<ConfigurationBackup> {
+    check()?;
+    let mut file = File::from(
         open(
             path,
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
@@ -41,13 +55,14 @@ pub fn read_archive(path: &Path) -> Result<ConfigurationBackup> {
     }
     if metadata.len() > MAX_ARCHIVE_BYTES as u64 {
         return Err(OperationError::invalid(
-            "Configuration backup exceeds 64 MiB",
+            "Configuration backup exceeds 256 MiB",
         ));
     }
-    let mut bytes = Vec::new();
-    file.take(MAX_ARCHIVE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    ConfigurationBackup::decode(&bytes)
+    let bytes = read_bounded(&mut file, MAX_ARCHIVE_BYTES, check)?;
+    check()?;
+    let archive = ConfigurationBackup::decode(&bytes)?;
+    check()?;
+    Ok(archive)
 }
 
 /// Serialize this operation with application configuration edits. The returned
@@ -55,9 +70,18 @@ pub fn read_archive(path: &Path) -> Result<ConfigurationBackup> {
 /// use that value rather than reopen the selected path, and must recheck current
 /// configuration before committing. This operation only reads files.
 pub fn inspect_restore(root: &Path, archive: &Path) -> Result<RestoreInspection> {
-    let target = read_archive(archive)?;
-    let current = capture_configuration(root, 0)?;
+    inspect_restore_with(root, archive, &|| Ok(()))
+}
+pub(crate) fn inspect_restore_with(
+    root: &Path,
+    archive: &Path,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<RestoreInspection> {
+    let target = read_archive_with(archive, check)?;
+    let current = capture_configuration_with(root, 0, check)?;
+    check()?;
     let preview = target.preview_against(&current)?;
+    check()?;
     Ok(RestoreInspection {
         current,
         target,
@@ -71,6 +95,66 @@ pub fn export_configuration(
     destination: &Path,
     created_unix_seconds: u64,
 ) -> Result<()> {
+    prepare_export(root, destination, created_unix_seconds, &|| Ok(()))?.publish()
+}
+
+/// A durable but unpublished archive. Keep/drop it on a worker: cancellation
+/// cleanup unlinks its temporary file and must not run on the audio actor.
+pub(crate) struct PreparedExport {
+    file: File,
+    temporary: String,
+    destination: std::ffi::OsString,
+    parent: File,
+}
+impl PreparedExport {
+    pub(crate) fn publish(self) -> Result<()> {
+        let held = self.file.metadata()?;
+        let named = statat(
+            &self.parent,
+            self.temporary.as_str(),
+            AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .map_err(io_error)?;
+        if held.dev() != named.st_dev || held.ino() != named.st_ino {
+            return Err(OperationError::unavailable(
+                "Prepared backup file changed before publication",
+            ));
+        }
+        renameat_with(
+            &self.parent,
+            self.temporary.as_str(),
+            &self.parent,
+            self.destination.as_os_str(),
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(io_error)?;
+        let published = statat(
+            &self.parent,
+            self.destination.as_os_str(),
+            AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .map_err(io_error)?;
+        if held.dev() != published.st_dev || held.ino() != published.st_ino {
+            return Err(OperationError::unavailable(
+                "Backup destination changed during publication",
+            ));
+        }
+        self.parent.sync_all()?;
+        Ok(())
+    }
+}
+impl Drop for PreparedExport {
+    fn drop(&mut self) {
+        let _ = unlinkat(&self.parent, self.temporary.as_str(), AtFlags::empty());
+    }
+}
+pub(crate) fn prepare_export(
+    root: &Path,
+    destination: &Path,
+    created_unix_seconds: u64,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<PreparedExport> {
+    check()?;
     let parent = destination
         .parent()
         .ok_or_else(|| OperationError::invalid("Backup needs a destination directory"))?;
@@ -79,33 +163,93 @@ pub fn export_configuration(
         && destination
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| CONFIG_FILES.contains(&name))
+            .is_some_and(|name| {
+                CONFIG_FILES.contains(&name)
+                    || name == SOUNDBOARD_FILE
+                    || name.starts_with(".openwave-")
+            })
     {
         return Err(OperationError::invalid(
             "A backup cannot replace an application configuration file",
         ));
     }
-    let bytes = capture_configuration(root, created_unix_seconds)?.encode()?;
-    let mut temporary = tempfile::Builder::new()
-        .prefix(".openwave-backup-")
-        .tempfile_in(&parent)?;
-    temporary.write_all(&bytes)?;
-    temporary.flush()?;
-    temporary.as_file().sync_all()?;
-    temporary
-        .persist_noclobber(destination)
-        .map_err(|error| OperationError::from(error.error))?;
-    File::open(parent)?.sync_all()?;
-    Ok(())
+    let archive = capture_configuration_with(root, created_unix_seconds, check)?;
+    check()?;
+    let bytes = archive.encode()?;
+    check()?;
+    let destination = destination
+        .file_name()
+        .ok_or_else(|| OperationError::invalid("Backup needs a filename"))?
+        .to_owned();
+    let parent = File::from(
+        open(
+            &parent,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io_error)?,
+    );
+    let temporary = format!(".openwave-backup-{}", uuid::Uuid::new_v4().simple());
+    let file = File::from(
+        openat(
+            &parent,
+            temporary.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(io_error)?,
+    );
+    let mut prepared = PreparedExport {
+        file,
+        temporary,
+        destination,
+        parent,
+    };
+    for chunk in bytes.chunks(65536) {
+        check()?;
+        prepared.file.write_all(chunk)?;
+    }
+    prepared.file.flush()?;
+    prepared.file.sync_all()?;
+    check()?;
+    Ok(prepared)
 }
 
 fn io_error(error: rustix::io::Errno) -> OperationError {
     std::io::Error::from(error).into()
 }
-fn read_files(directory: &File) -> Result<BTreeMap<String, Option<Vec<u8>>>> {
-    let mut remaining = MAX_ARCHIVE_BYTES;
+pub(super) fn read_bounded(
+    file: &mut File,
+    limit: usize,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        check()?;
+        let length = buffer.len().min(limit.saturating_sub(bytes.len()) + 1);
+        let read = file.read(&mut buffer[..length])?;
+        if read == 0 {
+            break;
+        }
+        if read > limit.saturating_sub(bytes.len()) {
+            return Err(OperationError::invalid(
+                "Configuration exceeds the backup size limit",
+            ));
+        }
+        bytes.extend_from_slice(&buffer[..read]);
+    }
+    check()?;
+    Ok(bytes)
+}
+fn read_files(
+    directory: &File,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<BTreeMap<String, Option<Vec<u8>>>> {
+    let mut remaining = MAX_CONFIGURATION_BYTES;
     let mut files = BTreeMap::new();
     for name in CONFIG_FILES {
+        check()?;
         let descriptor = match openat(
             directory,
             name,
@@ -119,19 +263,13 @@ fn read_files(directory: &File) -> Result<BTreeMap<String, Option<Vec<u8>>>> {
             }
             Err(error) => return Err(io_error(error)),
         };
-        let file = File::from(descriptor);
+        let mut file = File::from(descriptor);
         if !file.metadata()?.is_file() {
             return Err(OperationError::invalid(format!(
                 "Backup requires a regular configuration file: {name}"
             )));
         }
-        let mut bytes = Vec::new();
-        file.take(remaining as u64 + 1).read_to_end(&mut bytes)?;
-        if bytes.len() > remaining {
-            return Err(OperationError::invalid(
-                "Configuration exceeds the backup size limit",
-            ));
-        }
+        let bytes = read_bounded(&mut file, remaining, check)?;
         remaining -= bytes.len();
         files.insert(name.into(), Some(bytes));
     }
@@ -145,6 +283,14 @@ pub fn capture_configuration(
     root: &Path,
     created_unix_seconds: u64,
 ) -> Result<ConfigurationBackup> {
+    capture_configuration_with(root, created_unix_seconds, &|| Ok(()))
+}
+pub(crate) fn capture_configuration_with(
+    root: &Path,
+    created_unix_seconds: u64,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<ConfigurationBackup> {
+    check()?;
     let directory = File::from(
         open(
             root,
@@ -153,7 +299,8 @@ pub fn capture_configuration(
         )
         .map_err(io_error)?,
     );
-    let original = read_files(&directory)?;
+    let original = read_files(&directory, check)?;
+    let original_soundboard = soundboard::capture_with(&directory, check)?;
     let files = original
         .iter()
         .map(|(name, bytes)| {
@@ -167,19 +314,25 @@ pub fn capture_configuration(
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
     let archive = ConfigurationBackup {
-        schema: 1,
+        schema: 2,
         application_version: openwave_core::VERSION.into(),
         created_unix_seconds,
         files,
+        soundboard: Some(original_soundboard.backup.clone()),
     };
+    check()?;
     archive.validate()?;
-    if read_files(&directory)? != original {
+    check()?;
+    if read_files(&directory, check)? != original
+        || soundboard::capture_with(&directory, check)? != original_soundboard
+    {
         return Err(OperationError::unavailable(
             "Configuration changed during backup; retry after edits finish",
         ));
     }
     // Serialized JSON expansion must fit the archive's limit as well.
     archive.encode()?;
+    check()?;
     Ok(archive)
 }
 
@@ -251,6 +404,39 @@ mod tests {
         assert!(read_archive(directory.path()).is_err());
         rustix::fs::mkfifoat(rustix::fs::CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
         assert!(read_archive(&path).is_err());
+    }
+
+    #[test]
+    fn export_cannot_create_application_control_files_even_through_a_parent_alias() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("configuration");
+        let alias = directory.path().join("configuration-alias");
+        fs::create_dir(&root).unwrap();
+        symlink(&root, &alias).unwrap();
+        for parent in [&root, &alias] {
+            for name in [
+                ".openwave-restore-pending.json",
+                ".openwave-config.lock",
+                ".openwave-config-version.json",
+                "soundboard.json",
+                "mixes.json",
+            ] {
+                let destination = parent.join(name);
+                assert!(
+                    export_configuration(&root, &destination, 42).is_err(),
+                    "{name}"
+                );
+                assert!(
+                    !destination.exists(),
+                    "reserved destination was published: {name}"
+                );
+            }
+        }
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        // A user-named archive in the same folder remains supported.
+        let destination = alias.join("my-backup.json");
+        export_configuration(&root, &destination, 42).unwrap();
+        assert_eq!(read_archive(&destination).unwrap().created_unix_seconds, 42);
     }
 
     #[test]

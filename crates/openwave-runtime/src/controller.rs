@@ -185,6 +185,12 @@ pub enum AppCommand {
         mix: MixId,
         choices: Vec<String>,
     },
+    SetListeningMix {
+        mix: MixId,
+    },
+    SetListeningOutput {
+        choice: String,
+    },
     SetSmartSwitch {
         policy: openwave_core::smart_switch::SmartSwitch,
     },

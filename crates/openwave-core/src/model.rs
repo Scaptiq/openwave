@@ -628,6 +628,15 @@ pub fn default_mixes() -> Mixes {
     .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MixerLayout {
+    #[default]
+    Matrix,
+    CompactVertical,
+    CompactHorizontal,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Preferences {
     pub width: i32,
@@ -636,6 +645,10 @@ pub struct Preferences {
     pub offered_capture_nodes: Vec<String>,
     pub gain_locked: bool,
     pub tray_icon_color: String,
+    #[serde(default)]
+    pub layout: MixerLayout,
+    #[serde(default)]
+    pub language: LanguagePreference,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -648,6 +661,8 @@ impl Default for Preferences {
             offered_capture_nodes: Vec::new(),
             gain_locked: false,
             tray_icon_color: "white".into(),
+            layout: MixerLayout::Matrix,
+            language: LanguagePreference::System,
             extra: Map::new(),
         }
     }
@@ -680,6 +695,12 @@ impl Preferences {
         if let Some(value) = map.remove("offered_capture_nodes") {
             prefs.offered_capture_nodes = serde_json::from_value(value)?;
         }
+        if let Some(value) = map.remove("layout") {
+            prefs.layout = serde_json::from_value(value)?;
+        }
+        if let Some(value) = map.remove("language") {
+            prefs.language = serde_json::from_value(value)?;
+        }
         prefs.extra = map;
         Ok(prefs)
     }
@@ -691,6 +712,54 @@ pub struct PreferencesEdit {
     pub maximized: Option<bool>,
     pub offered_capture_nodes: Option<Vec<String>>,
     pub tray_icon_color: Option<String>,
+    pub layout: Option<MixerLayout>,
+    pub language: Option<LanguagePreference>,
+}
+
+/// Application UI language only; protocol identifiers and saved user names are never localized.
+/// More of Wave Link's fourteen languages can be added when their catalogs are complete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LanguagePreference {
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "en")]
+    English,
+    #[serde(rename = "de")]
+    German,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiLanguage {
+    English,
+    German,
+}
+
+impl UiLanguage {
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::English => "en",
+            Self::German => "de",
+        }
+    }
+}
+
+impl LanguagePreference {
+    /// Resolve GLib's ordered POSIX language names without consulting or changing global locale.
+    pub fn resolve<'a>(self, languages: impl IntoIterator<Item = &'a str>) -> UiLanguage {
+        match self {
+            Self::English => UiLanguage::English,
+            Self::German => UiLanguage::German,
+            Self::System => languages
+                .into_iter()
+                .find_map(|name| match name.split(['_', '-', '.', '@']).next() {
+                    Some(base) if base.eq_ignore_ascii_case("de") => Some(UiLanguage::German),
+                    Some(base) if base.eq_ignore_ascii_case("en") => Some(UiLanguage::English),
+                    _ => None,
+                })
+                .unwrap_or(UiLanguage::English),
+        }
+    }
 }
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DesiredState {

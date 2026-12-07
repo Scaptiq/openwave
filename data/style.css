@@ -28,8 +28,49 @@
 
 .openwave-mix-header,
 .openwave-source-cell,
-.openwave-mix-cell {
+.openwave-mix-cell,
+.openwave-compact-channel,
+.openwave-compact-master {
     border-radius: 10px;
+}
+
+.openwave-compact-channel,
+.openwave-compact-master {
+    padding: 10px 12px;
+}
+
+.openwave-compact-channel.openwave-muted {
+    background-color: alpha(@error_color, 0.12);
+}
+
+.openwave-flow-card {
+    padding: 8px 10px;
+    border-radius: 10px;
+}
+.openwave-flow-active {
+    box-shadow: inset 3px 0 0 0 @success_color;
+}
+.openwave-flow-muted,
+.openwave-flow-error {
+    box-shadow: inset 3px 0 0 0 @error_color;
+}
+.openwave-flow-warning {
+    box-shadow: inset 3px 0 0 0 @warning_color;
+}
+.openwave-flow-selected {
+    outline: 2px solid @accent_bg_color;
+}
+.openwave-flow-highlighted {
+    background-color: alpha(@accent_bg_color, 0.14);
+}
+.openwave-flow-dimmed {
+    opacity: 0.45;
+}
+.openwave-flow-banner {
+    padding: 8px 12px;
+    border-radius: 8px;
+    background-color: alpha(@warning_color, 0.16);
+    color: @warning_color;
 }
 
 .openwave-mix-cell {

@@ -37,7 +37,7 @@ impl PlaybackOutput {
             "media.name": "OpenWave Soundboard",
             "node.dont-fallback": true, "node.dont-move": true, "node.dont-reconnect": true
         });
-        let args = vec![
+        let mut args = vec![
             "--playback".into(),
             "--target".into(),
             serial.to_string(),
@@ -53,6 +53,11 @@ impl PlaybackOutput {
             properties.to_string(),
             "-".into(),
         ];
+        // Older pw-cat reads stdin as raw PCM implicitly and has no --raw
+        // option. Newer versions auto-detect a file unless raw mode is selected.
+        if crate::audio::pw_cat_raw_supported()? {
+            args.insert(1, "--raw".into());
+        }
         Self::from_child(
             OwnedChild::spawn_with_stdin_in(paths, "pw-cat", &args, Stdio::null())?,
             target,
@@ -129,10 +134,16 @@ impl PlaybackOutput {
                     "Soundboard output stopped accepting audio",
                 ));
             }
-            if self.child.try_wait()?.is_some() {
-                return Err(OperationError::unavailable(
-                    "Soundboard playback process exited",
-                ));
+            if let Some(status) = self.child.try_wait()? {
+                let diagnostics = self.child.terminate_with_diagnostics()?;
+                let detail: String = String::from_utf8_lossy(&diagnostics)
+                    .trim()
+                    .chars()
+                    .take(2048)
+                    .collect();
+                return Err(OperationError::unavailable(format!(
+                    "Soundboard playback process exited ({status}): {detail}"
+                )));
             }
             match input.write(&bytes[offset..]) {
                 Ok(0) => {

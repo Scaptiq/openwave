@@ -11,6 +11,16 @@ pub enum CaptureTap {
     Unknown,
 }
 
+impl std::fmt::Display for CaptureTap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BeforeDsp => f.write_str("Before hardware DSP (selector 0)"),
+            Self::AfterDsp { selector } => write!(f, "After hardware DSP (selector {selector})"),
+            Self::Unknown => f.write_str("Unknown (selector 3)"),
+        }
+    }
+}
+
 pub fn decode(bytes: &[u8]) -> Result<CaptureTap> {
     let bytes: &[u8; LENGTH] = bytes
         .try_into()

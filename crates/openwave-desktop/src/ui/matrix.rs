@@ -5,6 +5,7 @@ use super::{
     },
     dialogs,
 };
+use crate::i18n::{tr, tr_args};
 use crate::{Submit, icons::Icons};
 use adw::prelude::*;
 use gtk::{gdk, glib};
@@ -29,6 +30,20 @@ pub struct MatrixView {
 struct MatrixState {
     grid: gtk::Grid,
     corner: gtk::Box,
+    stack: gtk::Stack,
+    compact_root: gtk::Box,
+    matrix_scroll: gtk::ScrolledWindow,
+    compact_scroll: gtk::ScrolledWindow,
+    compact_channels: gtk::Box,
+    compact_separator: gtk::Separator,
+    compact_master_slot: gtk::Box,
+    listening_mix: gtk::DropDown,
+    listening_output: gtk::DropDown,
+    smart_switch_badge: gtk::Label,
+    add_source_compact: gtk::Button,
+    layout_selector: gtk::DropDown,
+    listening_mix_entries: RefCell<Vec<(MixId, String)>>,
+    listening_output_entries: RefCell<Vec<(String, String)>>,
     icons: Rc<Icons>,
     submit: Submit,
     latest: Latest,
@@ -38,6 +53,27 @@ struct MatrixState {
     cells: RefCell<HashMap<(SourceId, MixId), Fader>>,
     source_order: RefCell<Vec<SourceId>>,
     mix_order: RefCell<Vec<MixId>>,
+    compact_key: RefCell<Option<(MixerLayout, MixId, Vec<SourceId>, bool)>>,
+    compact_rows: RefCell<HashMap<SourceId, CompactChannelStrip>>,
+    compact_master: RefCell<Option<CompactMasterStrip>>,
+}
+struct CompactChannelStrip {
+    widget: gtk::Box,
+    icon: gtk::Box,
+    title: gtk::Label,
+    status: gtk::Label,
+    fader: Fader,
+    meter: gtk::LevelBar,
+    fx: FxControls,
+    meter_key: String,
+}
+struct CompactMasterStrip {
+    icon: gtk::Box,
+    title: gtk::Label,
+    output: gtk::Label,
+    fader: Fader,
+    meter: gtk::LevelBar,
+    meter_key: String,
 }
 struct SourceRow {
     widget: gtk::Box,
@@ -149,11 +185,67 @@ impl MatrixView {
     pub fn new(icons: Rc<Icons>, submit: Submit) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.add_css_class("openwave-matrix");
+        let listening_toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        listening_toolbar.set_margin_start(12);
+        listening_toolbar.set_margin_end(12);
+        listening_toolbar.set_margin_top(8);
+        listening_toolbar.set_margin_bottom(4);
+        listening_toolbar.append(&gtk::Label::new(Some(&tr("matrix-listening"))));
+        let listening_mix = gtk::DropDown::from_strings(&[]);
+        listening_mix.set_widget_name("listening-mix");
+        listening_mix.set_hexpand(false);
+        listening_mix.set_size_request(150, -1);
+        listening_mix.update_property(&[gtk::accessible::Property::Label(&tr(
+            "matrix-listening-mix",
+        ))]);
+        listening_toolbar.append(&listening_mix);
+        listening_toolbar.append(&gtk::Label::new(Some(&tr("matrix-on"))));
+        let listening_output = gtk::DropDown::from_strings(&[]);
+        listening_output.set_widget_name("listening-output");
+        listening_output.set_hexpand(false);
+        listening_output.set_size_request(190, -1);
+        listening_output.update_property(&[gtk::accessible::Property::Label(&tr(
+            "matrix-listening-output",
+        ))]);
+        listening_toolbar.append(&listening_output);
+        let smart_switch_badge = gtk::Label::new(Some(&tr("matrix-smart-switch")));
+        smart_switch_badge.add_css_class("caption");
+        smart_switch_badge.add_css_class("accent");
+        smart_switch_badge.set_visible(false);
+        listening_toolbar.append(&smart_switch_badge);
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        listening_toolbar.append(&spacer);
+        let add_source_compact = gtk::Button::with_label(&tr("matrix-add-source"));
+        add_source_compact.add_css_class("openwave-add-source");
+        add_source_compact.set_visible(false);
+        listening_toolbar.append(&add_source_compact);
+        let layout_label = gtk::Label::new(Some(&tr("matrix-layout")));
+        layout_label.add_css_class("dim-label");
+        listening_toolbar.append(&layout_label);
+        let layout_selector = gtk::DropDown::from_strings(&[
+            &tr("matrix-layout-matrix"),
+            &tr("matrix-layout-vertical"),
+            &tr("matrix-layout-horizontal"),
+        ]);
+        layout_selector.set_widget_name("mixer-layout");
+        layout_selector.set_hexpand(false);
+        layout_selector.update_property(&[gtk::accessible::Property::Label(&tr(
+            "matrix-layout-accessible",
+        ))]);
+        listening_toolbar.append(&layout_selector);
+        widget.append(&listening_toolbar);
+
+        let stack = gtk::Stack::new();
+        stack.set_vexpand(true);
+        stack.set_hexpand(true);
+        widget.append(&stack);
+
         let scroll = gtk::ScrolledWindow::builder()
             .vexpand(true)
             .hexpand(true)
             .build();
-        widget.append(&scroll);
+        stack.add_named(&scroll, Some("matrix"));
         let wrapper = gtk::Box::new(gtk::Orientation::Vertical, 10);
         scroll.set_child(Some(&wrapper));
         // The add buttons live in the grid's otherwise empty top-left cell,
@@ -171,9 +263,42 @@ impl MatrixView {
             .margin_bottom(12)
             .build();
         wrapper.append(&grid);
+
+        let compact_root = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        compact_root.set_widget_name("compact-view");
+        padding(&compact_root, 12, 8);
+        let compact_scroll = gtk::ScrolledWindow::builder()
+            .vexpand(true)
+            .hexpand(true)
+            .build();
+        let compact_channels = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        compact_channels.set_widget_name("compact-channels");
+        compact_scroll.set_child(Some(&compact_channels));
+        compact_root.append(&compact_scroll);
+        let compact_separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+        compact_root.append(&compact_separator);
+        let compact_master_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        compact_root.append(&compact_master_slot);
+        stack.add_named(&compact_root, Some("compact"));
+        stack.set_visible_child_name("matrix");
+
         let state = Rc::new(MatrixState {
             grid,
             corner: corner.clone(),
+            stack,
+            compact_root,
+            matrix_scroll: scroll,
+            compact_scroll,
+            compact_channels,
+            compact_separator,
+            compact_master_slot,
+            listening_mix,
+            listening_output,
+            smart_switch_badge,
+            add_source_compact: add_source_compact.clone(),
+            layout_selector,
+            listening_mix_entries: RefCell::new(Vec::new()),
+            listening_output_entries: RefCell::new(Vec::new()),
             icons,
             submit,
             latest: Rc::new(RefCell::new(Arc::new(AppSnapshot::default()))),
@@ -183,12 +308,86 @@ impl MatrixView {
             cells: RefCell::new(HashMap::new()),
             source_order: RefCell::new(Vec::new()),
             mix_order: RefCell::new(Vec::new()),
+            compact_key: RefCell::new(None),
+            compact_rows: RefCell::new(HashMap::new()),
+            compact_master: RefCell::new(None),
         });
+        {
+            let weak = Rc::downgrade(&state);
+            state
+                .listening_mix
+                .connect_selected_notify(move |selector| {
+                    let Some(state) = weak.upgrade() else { return };
+                    if state.updating.get() {
+                        return;
+                    }
+                    let index = selector.selected() as usize;
+                    if let Some((mix, _)) = state.listening_mix_entries.borrow().get(index).cloned()
+                    {
+                        (state.submit)(AppCommand::SetListeningMix { mix });
+                    }
+                });
+        }
+        {
+            let weak = Rc::downgrade(&state);
+            state
+                .listening_output
+                .connect_selected_notify(move |selector| {
+                    let Some(state) = weak.upgrade() else { return };
+                    if state.updating.get() {
+                        return;
+                    }
+                    let index = selector.selected() as usize;
+                    if let Some((choice, _)) =
+                        state.listening_output_entries.borrow().get(index).cloned()
+                    {
+                        (state.submit)(AppCommand::SetListeningOutput { choice });
+                    }
+                });
+        }
+        {
+            let weak = Rc::downgrade(&state);
+            state
+                .layout_selector
+                .connect_selected_notify(move |selector| {
+                    let Some(state) = weak.upgrade() else { return };
+                    if state.updating.get() {
+                        return;
+                    }
+                    let layout = match selector.selected() {
+                        1 => MixerLayout::CompactVertical,
+                        2 => MixerLayout::CompactHorizontal,
+                        _ => MixerLayout::Matrix,
+                    };
+                    if state.latest.borrow().preferences.layout != layout {
+                        (state.submit)(AppCommand::SetPreferences {
+                            changes: PreferencesEdit {
+                                layout: Some(layout),
+                                ..PreferencesEdit::default()
+                            },
+                        });
+                    }
+                });
+        }
+        {
+            let weak = Rc::downgrade(&state);
+            add_source_compact.connect_clicked(move |button| {
+                if let (Some(state), Some(parent)) = (weak.upgrade(), parent(button)) {
+                    let snapshot = state.latest.borrow().clone();
+                    dialogs::add_source(
+                        &parent,
+                        snapshot,
+                        state.icons.clone(),
+                        state.submit.clone(),
+                    );
+                }
+            });
+        }
         for (title, class, source) in [
-            ("+ Add Source", "openwave-add-source", true),
-            ("+ Add Mix", "openwave-add-mix", false),
+            ("matrix-add-source", "openwave-add-source", true),
+            ("matrix-add-mix", "openwave-add-mix", false),
         ] {
-            let button = gtk::Button::with_label(title);
+            let button = gtk::Button::with_label(&tr(title));
             button.add_css_class(class);
             corner.append(&button);
             let weak = Rc::downgrade(&state);
@@ -215,10 +414,37 @@ impl MatrixView {
         }
         Self { widget, state }
     }
+    pub(crate) fn scroll_positions(&self) -> [(f64, f64); 2] {
+        [&self.state.matrix_scroll, &self.state.compact_scroll]
+            .map(|scroll| (scroll.hadjustment().value(), scroll.vadjustment().value()))
+    }
+
+    pub(crate) fn restore_positions(&self, positions: [(f64, f64); 2]) {
+        for (scroll, (horizontal, vertical)) in
+            [&self.state.matrix_scroll, &self.state.compact_scroll]
+                .into_iter()
+                .zip(positions)
+        {
+            let frames = Cell::new(0);
+            scroll.add_tick_callback(move |scroll, _| {
+                scroll.hadjustment().set_value(horizontal);
+                scroll.vadjustment().set_value(vertical);
+                frames.set(frames.get() + 1);
+                if frames.get() >= 2 {
+                    glib::ControlFlow::Break
+                } else {
+                    glib::ControlFlow::Continue
+                }
+            });
+        }
+    }
+
     pub fn render(&self, snapshot: Arc<AppSnapshot>) {
         let previous = self.state.latest.replace(snapshot.clone());
         let desired_changed = !Arc::ptr_eq(&previous.desired, &snapshot.desired);
+        let layout_changed = previous.preferences.layout != snapshot.preferences.layout;
         let data_changed = desired_changed
+            || layout_changed
             || !Arc::ptr_eq(&previous.pending_cells, &snapshot.pending_cells)
             || !Arc::ptr_eq(&previous.pending_fx, &snapshot.pending_fx)
             || !Arc::ptr_eq(&previous.captures, &snapshot.captures)
@@ -242,7 +468,9 @@ impl MatrixView {
             self.state.rebuild(&snapshot);
         }
         if data_changed || topology_changed {
+            self.state.render_listening_controls(&snapshot);
             self.state.render_data(&snapshot, &previous);
+            self.state.render_compact(&snapshot, &previous);
         }
         self.widget.set_sensitive(matches!(
             snapshot.lifecycle,
@@ -250,32 +478,629 @@ impl MatrixView {
         ));
         self.state.updating.set(false);
         if self.widget.is_mapped() {
-            for row in self.state.rows.borrow().values() {
-                row.meter.set_value(
-                    snapshot
+            if snapshot.preferences.layout == MixerLayout::Matrix {
+                for row in self.state.rows.borrow().values() {
+                    row.meter.set_value(
+                        snapshot
+                            .meters
+                            .get(&row.meter_key)
+                            .copied()
+                            .unwrap_or(0.0)
+                            .clamp(0.0, 1.0),
+                    );
+                }
+                for header in self.state.headers.borrow().values() {
+                    let peak = snapshot
                         .meters
-                        .get(&row.meter_key)
+                        .get(&header.meter_key)
                         .copied()
                         .unwrap_or(0.0)
-                        .clamp(0.0, 1.0),
-                );
-            }
-            for header in self.state.headers.borrow().values() {
-                let peak = snapshot
-                    .meters
-                    .get(&header.meter_key)
-                    .copied()
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 1.0)
-                    .cbrt();
-                header
-                    .meter
-                    .set_value(peak.max(header.meter.value() * 0.72));
+                        .clamp(0.0, 1.0)
+                        .cbrt();
+                    header
+                        .meter
+                        .set_value(peak.max(header.meter.value() * 0.72));
+                }
+            } else {
+                for strip in self.state.compact_rows.borrow().values() {
+                    strip.meter.set_value(
+                        snapshot
+                            .meters
+                            .get(&strip.meter_key)
+                            .copied()
+                            .unwrap_or(0.0)
+                            .clamp(0.0, 1.0),
+                    );
+                }
+                if let Some(master) = self.state.compact_master.borrow().as_ref() {
+                    let peak = snapshot
+                        .meters
+                        .get(&master.meter_key)
+                        .copied()
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 1.0)
+                        .cbrt();
+                    master
+                        .meter
+                        .set_value(peak.max(master.meter.value() * 0.72));
+                }
             }
         }
     }
 }
 impl MatrixState {
+    fn render_listening_controls(&self, snapshot: &AppSnapshot) {
+        let layout_index = match snapshot.preferences.layout {
+            MixerLayout::Matrix => 0,
+            MixerLayout::CompactVertical => 1,
+            MixerLayout::CompactHorizontal => 2,
+        };
+        if self.layout_selector.selected() != layout_index {
+            self.layout_selector.set_selected(layout_index);
+        }
+        self.add_source_compact
+            .set_visible(snapshot.preferences.layout != MixerLayout::Matrix);
+        self.stack
+            .set_visible_child_name(if snapshot.preferences.layout == MixerLayout::Matrix {
+                "matrix"
+            } else {
+                "compact"
+            });
+
+        let Ok(policy) = snapshot.desired.matrix.smart_switch() else {
+            self.listening_mix.set_sensitive(false);
+            self.listening_output.set_sensitive(false);
+            self.smart_switch_badge.set_visible(false);
+            return;
+        };
+        self.smart_switch_badge.set_visible(policy.enabled);
+
+        let mix_entries: Vec<(MixId, String)> = snapshot
+            .desired
+            .mixes
+            .iter()
+            .map(|(id, mix)| (id.clone(), mix.name.clone()))
+            .collect();
+        if *self.listening_mix_entries.borrow() != mix_entries {
+            let labels: Vec<&str> = mix_entries.iter().map(|(_, name)| name.as_str()).collect();
+            self.listening_mix
+                .set_model(Some(&gtk::StringList::new(&labels)));
+            *self.listening_mix_entries.borrow_mut() = mix_entries.clone();
+        }
+        let selected_mix = mix_entries
+            .iter()
+            .position(|(id, _)| id == &policy.listening_mix);
+        self.listening_mix
+            .set_selected(selected_mix.map_or(gtk::INVALID_LIST_POSITION, |index| index as u32));
+        self.listening_mix.set_sensitive(!mix_entries.is_empty());
+
+        let output_assignments = resolve_mix_outputs(
+            &snapshot.desired.mixes,
+            &snapshot.desired.matrix,
+            &snapshot.outputs,
+            snapshot.default_output.as_deref(),
+            None,
+        )
+        .unwrap_or_default();
+        let current = snapshot
+            .desired
+            .matrix
+            .output(&policy.listening_mix)
+            .to_owned();
+        let auto_label = if current == "auto" {
+            match output_assignments.get(&(policy.listening_mix.clone(), 0)) {
+                Some(output) => tr_args("matrix-automatic-device", &[("name", &output.name)]),
+                None => tr("matrix-automatic"),
+            }
+        } else {
+            tr("matrix-automatic")
+        };
+        let mut output_entries = vec![
+            ("none".to_owned(), tr("matrix-not-monitored")),
+            ("auto".to_owned(), auto_label),
+        ];
+        for output in snapshot
+            .outputs
+            .iter()
+            .filter(|output| eligible_output(output))
+        {
+            if output_entries
+                .iter()
+                .any(|(name, _)| name == &output.node_name)
+            {
+                continue;
+            }
+            output_entries.push((output.node_name.clone(), output.name.clone()));
+        }
+        if selected_mix.is_some() && !output_entries.iter().any(|(name, _)| name == &current) {
+            output_entries.push((
+                current.clone(),
+                tr_args("matrix-unavailable", &[("name", &current)]),
+            ));
+        }
+        if *self.listening_output_entries.borrow() != output_entries {
+            let labels: Vec<&str> = output_entries
+                .iter()
+                .map(|(_, label)| label.as_str())
+                .collect();
+            self.listening_output
+                .set_model(Some(&gtk::StringList::new(&labels)));
+            *self.listening_output_entries.borrow_mut() = output_entries.clone();
+        }
+        let selected_output = output_entries
+            .iter()
+            .position(|(name, _)| name == &current)
+            .map_or(gtk::INVALID_LIST_POSITION, |index| index as u32);
+        self.listening_output.set_selected(selected_output);
+        self.listening_output
+            .set_sensitive(!mix_entries.is_empty() && selected_mix.is_some());
+        self.listening_output.set_tooltip_text(Some(&tr(
+            if matches!(current.as_str(), "auto" | "none") {
+                "matrix-output-mode-description"
+            } else {
+                "matrix-output-primary-description"
+            },
+        )));
+    }
+
+    fn render_compact(self: &Rc<Self>, snapshot: &AppSnapshot, previous: &AppSnapshot) {
+        let layout = snapshot.preferences.layout;
+        if layout == MixerLayout::Matrix {
+            if self.compact_key.borrow().is_some() {
+                while let Some(child) = self.compact_channels.first_child() {
+                    self.compact_channels.remove(&child);
+                }
+                while let Some(child) = self.compact_master_slot.first_child() {
+                    self.compact_master_slot.remove(&child);
+                }
+                self.compact_rows.borrow_mut().clear();
+                *self.compact_master.borrow_mut() = None;
+                *self.compact_key.borrow_mut() = None;
+            }
+            return;
+        }
+        let listening_mix = snapshot
+            .desired
+            .matrix
+            .smart_switch()
+            .map(|policy| policy.listening_mix)
+            .ok()
+            .filter(|id| snapshot.desired.mixes.contains_key(id))
+            .or_else(|| snapshot.desired.mixes.keys().next().cloned())
+            .unwrap_or_else(|| MixId::new("personal").expect("default mix id"));
+        let source_order: Vec<_> = snapshot.desired.sources.keys().cloned().collect();
+        let mix_exists = snapshot.desired.mixes.contains_key(&listening_mix);
+        let key = (layout, listening_mix.clone(), source_order, mix_exists);
+        if self.compact_key.borrow().as_ref() != Some(&key) {
+            self.rebuild_compact(snapshot, layout, &listening_mix);
+            *self.compact_key.borrow_mut() = Some(key);
+        }
+
+        let claims = claim_streams(&snapshot.desired.sources, &snapshot.streams);
+        let output_assignments = resolve_mix_outputs(
+            &snapshot.desired.mixes,
+            &snapshot.desired.matrix,
+            &snapshot.outputs,
+            snapshot.default_output.as_deref(),
+            None,
+        )
+        .unwrap_or_default();
+
+        for (id, strip) in self.compact_rows.borrow().iter() {
+            if let Some(source) = snapshot.desired.sources.get(id) {
+                strip.title.set_label(&source.name);
+                strip.title.set_tooltip_text(Some(&source.name));
+                if previous
+                    .desired
+                    .sources
+                    .get(id)
+                    .is_some_and(|old| old.icon_name != source.icon_name)
+                {
+                    while let Some(child) = strip.icon.first_child() {
+                        strip.icon.remove(&child);
+                    }
+                    strip.icon.append(&self.icons.image(&source.icon_name, 22));
+                }
+                let (status_text, available, waiting) = source_status(source, snapshot, &claims);
+                let display_status = if !status_text.is_empty() {
+                    status_text
+                } else if source.muted {
+                    "Input muted"
+                } else {
+                    ""
+                };
+                strip.status.set_label(display_status);
+                strip.status.set_visible(!display_status.is_empty());
+                css(&strip.widget, "openwave-source-waiting", waiting);
+                css(&strip.widget, "openwave-muted", source.muted);
+                css(&strip.title, "dim-label", !available);
+                let cell_key = format!("{id}.{listening_mix}");
+                let committed = snapshot.desired.matrix.cells.get(&cell_key);
+                if let Some(level) = snapshot.pending_cells.get(&cell_key).or(committed) {
+                    strip
+                        .fader
+                        .render(level.volume, level.muted || level.volume == 0.0);
+                } else {
+                    strip.fader.render(0.0, true);
+                }
+                strip.fx.render(
+                    snapshot
+                        .pending_fx
+                        .get(id)
+                        .or(source.fx.as_ref())
+                        .cloned()
+                        .unwrap_or_default(),
+                );
+            }
+        }
+
+        if let Some(master) = self.compact_master.borrow().as_ref() {
+            if let Some(mix) = snapshot.desired.mixes.get(&listening_mix) {
+                master.title.set_label(&mix.name);
+                master.title.set_tooltip_text(Some(&mix.name));
+                if previous
+                    .desired
+                    .mixes
+                    .get(&listening_mix)
+                    .is_some_and(|old| old.icon_name != mix.icon_name)
+                {
+                    while let Some(child) = master.icon.first_child() {
+                        master.icon.remove(&child);
+                    }
+                    master.icon.append(&self.icons.image(&mix.icon_name, 22));
+                }
+                let level = snapshot.desired.matrix.volumes.get(&listening_mix);
+                master.fader.render(
+                    level.map(|m| m.volume).unwrap_or(1.0),
+                    level.is_some_and(|m| m.muted),
+                );
+                let (description, _) =
+                    mix_output_summary(&listening_mix, snapshot, &output_assignments);
+                master.output.set_label(&description);
+                master.output.set_tooltip_text(Some(&description));
+            }
+        }
+    }
+
+    fn rebuild_compact(
+        self: &Rc<Self>,
+        snapshot: &AppSnapshot,
+        layout: MixerLayout,
+        listening_mix: &MixId,
+    ) {
+        while let Some(child) = self.compact_channels.first_child() {
+            self.compact_channels.remove(&child);
+        }
+        while let Some(child) = self.compact_master_slot.first_child() {
+            self.compact_master_slot.remove(&child);
+        }
+        self.compact_rows.borrow_mut().clear();
+        *self.compact_master.borrow_mut() = None;
+
+        let horizontal = layout == MixerLayout::CompactHorizontal;
+        self.compact_root.set_orientation(if horizontal {
+            gtk::Orientation::Horizontal
+        } else {
+            gtk::Orientation::Vertical
+        });
+        self.compact_channels.set_orientation(if horizontal {
+            gtk::Orientation::Horizontal
+        } else {
+            gtk::Orientation::Vertical
+        });
+        self.compact_separator.set_orientation(if horizontal {
+            gtk::Orientation::Vertical
+        } else {
+            gtk::Orientation::Horizontal
+        });
+        if horizontal {
+            self.compact_scroll
+                .set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Never);
+        } else {
+            self.compact_scroll
+                .set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        }
+
+        if snapshot.desired.sources.is_empty() {
+            let empty = gtk::Label::new(Some(&tr("matrix-empty")));
+            empty.add_css_class("dim-label");
+            empty.set_hexpand(true);
+            empty.set_vexpand(true);
+            self.compact_channels.append(&empty);
+        } else {
+            for (id, source) in &snapshot.desired.sources {
+                let strip = self.build_compact_channel(source, listening_mix, horizontal);
+                self.compact_channels.append(&strip.widget);
+                self.compact_rows.borrow_mut().insert(id.clone(), strip);
+            }
+        }
+
+        if let Some(mix) = snapshot.desired.mixes.get(listening_mix) {
+            let (widget, master) = self.build_compact_master(mix, horizontal);
+            self.compact_master_slot.append(&widget);
+            *self.compact_master.borrow_mut() = Some(master);
+        }
+    }
+
+    fn build_compact_channel(
+        self: &Rc<Self>,
+        source: &Source,
+        listening_mix: &MixId,
+        horizontal: bool,
+    ) -> CompactChannelStrip {
+        let orientation = if horizontal {
+            gtk::Orientation::Vertical
+        } else {
+            gtk::Orientation::Horizontal
+        };
+        let widget = gtk::Box::new(orientation, if horizontal { 6 } else { 10 });
+        widget.add_css_class("openwave-compact-channel");
+        widget.add_css_class("card");
+        if horizontal {
+            widget.set_size_request(132, 240);
+        } else {
+            widget.set_hexpand(true);
+        }
+
+        let icon = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        icon.set_halign(gtk::Align::Center);
+        icon.append(&self.icons.image(&source.icon_name, 22));
+
+        let title = label(&source.name, if horizontal { 12 } else { 16 }, "heading");
+        if horizontal {
+            title.set_xalign(0.5);
+        }
+        let status = label("", if horizontal { 12 } else { 16 }, "caption");
+        status.add_css_class("dim-label");
+        if horizontal {
+            status.set_xalign(0.5);
+        }
+
+        let fader_orientation = if horizontal {
+            gtk::Orientation::Vertical
+        } else {
+            gtk::Orientation::Horizontal
+        };
+        let fader = Fader::new_with_orientation(
+            fader_orientation,
+            false,
+            &format!("{} level in {}", source.name, listening_mix),
+        );
+        fader
+            .scale
+            .set_widget_name(&format!("compact-send-{}", source.id));
+        let (sid, mid, weak) = (
+            source.id.clone(),
+            listening_mix.clone(),
+            Rc::downgrade(self),
+        );
+        fader.connect_changed(LevelMute::FollowLevel, move |change| {
+            if let Some(state) = weak.upgrade() {
+                let (level, muted, timing) = match change {
+                    FaderChange::Level { level, muted } => (level, muted, EditTiming::Debounced),
+                    FaderChange::Mute { level, muted } => (level, muted, EditTiming::Immediate),
+                };
+                (state.submit)(AppCommand::SetCell {
+                    source: sid.clone(),
+                    mix: mid.clone(),
+                    level,
+                    muted,
+                    timing,
+                });
+            }
+        });
+
+        let meter = if horizontal {
+            let bar = meter(8, 130);
+            bar.set_orientation(gtk::Orientation::Vertical);
+            bar.set_inverted(true);
+            bar
+        } else {
+            meter(56, 8)
+        };
+        let (fx_button, fx) = self.build_fx_button(source);
+
+        if horizontal {
+            let header = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            header.append(&icon);
+            header.append(&title);
+            header.append(&status);
+            widget.append(&header);
+
+            let strip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            strip.set_halign(gtk::Align::Center);
+            strip.set_vexpand(true);
+            strip.append(&fader.widget);
+            strip.append(&meter);
+            widget.append(&strip);
+            widget.append(&fx_button);
+        } else {
+            let info = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            info.set_size_request(180, -1);
+            info.append(&icon);
+            let text = gtk::Box::new(gtk::Orientation::Vertical, 1);
+            text.set_valign(gtk::Align::Center);
+            text.append(&title);
+            text.append(&status);
+            info.append(&text);
+            widget.append(&info);
+            fader.widget.set_hexpand(true);
+            widget.append(&fader.widget);
+            widget.append(&meter);
+            widget.append(&fx_button);
+        }
+
+        CompactChannelStrip {
+            widget,
+            icon,
+            title,
+            status,
+            fader,
+            meter,
+            fx,
+            meter_key: format!("src:{}", source.id),
+        }
+    }
+
+    fn build_compact_master(
+        self: &Rc<Self>,
+        mix: &Mix,
+        horizontal: bool,
+    ) -> (gtk::Box, CompactMasterStrip) {
+        let orientation = if horizontal {
+            gtk::Orientation::Vertical
+        } else {
+            gtk::Orientation::Horizontal
+        };
+        let widget = gtk::Box::new(orientation, if horizontal { 6 } else { 10 });
+        widget.add_css_class("openwave-compact-master");
+        widget.add_css_class("card");
+        if horizontal {
+            widget.set_size_request(152, 240);
+        } else {
+            widget.set_hexpand(true);
+        }
+
+        let icon = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        icon.set_halign(gtk::Align::Center);
+        icon.append(&self.icons.image(&mix.icon_name, 22));
+        let title = label(&mix.name, if horizontal { 14 } else { 16 }, "heading");
+        if horizontal {
+            title.set_xalign(0.5);
+        }
+        let output = label("", if horizontal { 14 } else { 20 }, "caption");
+        output.add_css_class("dim-label");
+        if horizontal {
+            output.set_xalign(0.5);
+        }
+
+        let fader_orientation = if horizontal {
+            gtk::Orientation::Vertical
+        } else {
+            gtk::Orientation::Horizontal
+        };
+        let fader = Fader::new_with_orientation(
+            fader_orientation,
+            false,
+            &format!("{} master volume", mix.name),
+        );
+        fader
+            .scale
+            .set_widget_name(&format!("compact-master-{}", mix.id));
+        let (mid, weak) = (mix.id.clone(), Rc::downgrade(self));
+        fader.connect_changed(LevelMute::Independent, move |change| {
+            if let Some(state) = weak.upgrade() {
+                let (FaderChange::Level { level, muted } | FaderChange::Mute { level, muted }) =
+                    change;
+                (state.submit)(AppCommand::SetMaster {
+                    mix: mid.clone(),
+                    level,
+                    muted,
+                });
+            }
+        });
+
+        let meter = if horizontal {
+            let bar = meter(8, 130);
+            bar.set_orientation(gtk::Orientation::Vertical);
+            bar.set_inverted(true);
+            bar
+        } else {
+            meter(56, 8)
+        };
+
+        if horizontal {
+            let header = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            header.append(&icon);
+            header.append(&title);
+            header.append(&output);
+            widget.append(&header);
+
+            let strip = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            strip.set_halign(gtk::Align::Center);
+            strip.set_vexpand(true);
+            strip.append(&fader.widget);
+            strip.append(&meter);
+            widget.append(&strip);
+            let badge = gtk::Label::new(Some("Listening master"));
+            badge.add_css_class("caption");
+            badge.add_css_class("dim-label");
+            widget.append(&badge);
+        } else {
+            let info = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            info.set_size_request(180, -1);
+            info.append(&icon);
+            let text = gtk::Box::new(gtk::Orientation::Vertical, 1);
+            text.set_valign(gtk::Align::Center);
+            text.append(&title);
+            text.append(&output);
+            info.append(&text);
+            widget.append(&info);
+            fader.widget.set_hexpand(true);
+            widget.append(&fader.widget);
+            widget.append(&meter);
+        }
+
+        (
+            widget,
+            CompactMasterStrip {
+                icon,
+                title,
+                output,
+                fader,
+                meter,
+                meter_key: format!("mix:{}", mix.id),
+            },
+        )
+    }
+
+    fn build_fx_button(self: &Rc<Self>, source: &Source) -> (gtk::MenuButton, FxControls) {
+        let fx_button = gtk::MenuButton::builder()
+            .label("FX")
+            .valign(gtk::Align::Center)
+            .tooltip_text("Effects: low cut, gate, compressor, EQ, delay")
+            .build();
+        fx_button.add_css_class("flat");
+        let (sid, weak) = (source.id.clone(), Rc::downgrade(self));
+        let (calibration_source, calibration_state) = (source.id.clone(), Rc::downgrade(self));
+        let fx = FxControls::new(
+            source.kind == SourceKind::Device,
+            move |settings| {
+                if let Some(state) = weak.upgrade() {
+                    (state.submit)(AppCommand::SetFx {
+                        source: sid.clone(),
+                        settings,
+                        timing: EditTiming::Debounced,
+                    });
+                }
+            },
+            move || {
+                if let Some(state) = calibration_state.upgrade() {
+                    (state.submit)(AppCommand::StartCalibration {
+                        source: calibration_source.clone(),
+                    });
+                }
+            },
+        );
+        fx_button.set_popover(Some(&fx.popover));
+        let (sid, weak, popup) = (
+            source.id.clone(),
+            Rc::downgrade(self),
+            fx.popover.downgrade(),
+        );
+        fx.plugins.connect_clicked(move |button| {
+            if let (Some(state), Some(parent)) = (weak.upgrade(), parent(button)) {
+                if let Some(popup) = popup.upgrade() {
+                    popup.popdown();
+                }
+                if let Some(source) = state.latest.borrow().desired.sources.get(&sid) {
+                    super::plugins::present(&parent, source.clone(), state.submit.clone());
+                }
+            }
+        });
+        (fx_button, fx)
+    }
+
     fn rebuild(self: &Rc<Self>, snapshot: &AppSnapshot) {
         while let Some(child) = self.grid.first_child() {
             self.grid.remove(&child);
@@ -417,53 +1242,9 @@ impl MatrixState {
         });
         let meter = meter(56, 8);
         controls.append(&meter);
-        let fx_button = gtk::MenuButton::builder()
-            .label("FX")
-            .valign(gtk::Align::Center)
-            .tooltip_text("Effects: low cut, gate, compressor, EQ, delay")
-            .build();
-        fx_button.add_css_class("flat");
+        let (fx_button, fx) = self.build_fx_button(source);
         controls.append(&fx_button);
-        let fx = {
-            let (sid, weak) = (source.id.clone(), Rc::downgrade(self));
-            let (calibration_source, calibration_state) = (source.id.clone(), Rc::downgrade(self));
-            let fx = FxControls::new(
-                source.kind == SourceKind::Device,
-                move |settings| {
-                    if let Some(state) = weak.upgrade() {
-                        (state.submit)(AppCommand::SetFx {
-                            source: sid.clone(),
-                            settings,
-                            timing: EditTiming::Debounced,
-                        });
-                    }
-                },
-                move || {
-                    if let Some(state) = calibration_state.upgrade() {
-                        (state.submit)(AppCommand::StartCalibration {
-                            source: calibration_source.clone(),
-                        });
-                    }
-                },
-            );
-            fx_button.set_popover(Some(&fx.popover));
-            let (sid, weak, popup) = (
-                source.id.clone(),
-                Rc::downgrade(self),
-                fx.popover.downgrade(),
-            );
-            fx.plugins.connect_clicked(move |button| {
-                if let (Some(state), Some(parent)) = (weak.upgrade(), parent(button)) {
-                    if let Some(popup) = popup.upgrade() {
-                        popup.popdown();
-                    }
-                    if let Some(source) = state.latest.borrow().desired.sources.get(&sid) {
-                        super::plugins::present(&parent, source.clone(), state.submit.clone());
-                    }
-                }
-            });
-            Some(fx)
-        };
+        let fx = Some(fx);
         let edit = button(&self.icons, "document-edit-symbolic", "Edit source");
         inner.append(&edit);
         let (sid, weak) = (source.id.clone(), Rc::downgrade(self));
@@ -606,7 +1387,7 @@ impl MatrixState {
             .build();
         pop.set_child(Some(&menu_scroll));
         menu.set_popover(Some(&pop));
-        body.append(&label("Output", 20, "heading"));
+        body.append(&label(&tr("matrix-output"), 20, "heading"));
         let output_list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .build();
@@ -749,20 +1530,8 @@ impl MatrixState {
                 )));
                 row.fader.render(source.level, source.muted);
                 css(&row.widget, "openwave-muted", source.muted);
-                let available = source.kind != SourceKind::Device
-                    || snapshot
-                        .captures
-                        .iter()
-                        .any(|capture| capture.node_name == source.node_name);
-                let waiting =
-                    source.kind == SourceKind::App && claims.get(id).is_none_or(Vec::is_empty);
-                row.status.set_label(if !available {
-                    "Capture device not connected"
-                } else if waiting {
-                    "Waiting for audio"
-                } else {
-                    ""
-                });
+                let (status_text, available, waiting) = source_status(source, snapshot, &claims);
+                row.status.set_label(status_text);
                 row.status.set_visible(!available || waiting);
                 css(&row.widget, "openwave-source-waiting", waiting);
                 css(&row.title, "dim-label", !available);
@@ -835,39 +1604,13 @@ impl MatrixState {
                     .delete_hint
                     .set_visible(snapshot.desired.mixes.len() <= 1);
                 let current = snapshot.desired.matrix.output(id);
-                let selected: Vec<String> = snapshot
-                    .desired
-                    .matrix
-                    .outputs
-                    .get(id)
-                    .map(|selection| selection.choices().to_vec())
-                    .unwrap_or_else(|| vec![current.into()]);
+                let (description, selected) = mix_output_summary(id, snapshot, &output_assignments);
                 if header.output_selected.borrow().is_empty()
                     || previous.desired.matrix.outputs != snapshot.desired.matrix.outputs
                 {
                     *header.output_selected.borrow_mut() = selected.clone();
                 }
                 let resolved = output_assignments.get(&(id.clone(), 0));
-                let description = if selected.len() > 1 {
-                    selected
-                        .iter()
-                        .map(|name| {
-                            snapshot
-                                .outputs
-                                .iter()
-                                .find(|output| output.node_name == *name)
-                                .map(|output| output.name.clone())
-                                .unwrap_or_else(|| format!("{name} (unavailable)"))
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                } else {
-                    match resolved {
-                        Some(output) => output.name.clone(),
-                        _ if current == "none" => "Not monitored".into(),
-                        _ => "No output".into(),
-                    }
-                };
                 let fed = snapshot.desired.sources.iter().any(|(sid, source)| {
                     let key = format!("{sid}.{id}");
                     !source.muted
@@ -878,29 +1621,31 @@ impl MatrixState {
                             .or(snapshot.desired.matrix.cells.get(&key))
                             .is_some_and(|cell| !cell.muted && cell.volume > 0.0)
                 });
-                header.output.set_label(if fed {
-                    &description
+                let display_output = if fed {
+                    description.clone()
                 } else {
-                    "No sources routed"
-                });
-                header.output.set_tooltip_text(Some(if fed {
-                    &description
+                    tr("matrix-no-sources")
+                };
+                header.output.set_label(&display_output);
+                let output_tooltip = if fed {
+                    description.clone()
                 } else {
-                    "Every source is at zero or muted for this mix. Raise a slider in this column."
-                }));
+                    tr("matrix-no-sources-description")
+                };
+                header.output.set_tooltip_text(Some(&output_tooltip));
                 let auto = if current == "auto" {
                     match resolved {
                         Some(output) => {
-                            format!("Automatic — {}", output.name)
+                            tr_args("matrix-automatic-device", &[("name", &output.name)])
                         }
-                        _ => "Automatic".into(),
+                        _ => tr("matrix-automatic"),
                     }
                 } else {
-                    "Automatic".into()
+                    tr("matrix-automatic")
                 };
                 let mut choices = vec![
                     ("auto".to_owned(), auto),
-                    ("none".to_owned(), "Not monitored".to_owned()),
+                    ("none".to_owned(), tr("matrix-not-monitored")),
                 ];
                 choices.extend(
                     snapshot
@@ -911,7 +1656,10 @@ impl MatrixState {
                 );
                 for selected in &selected {
                     if !choices.iter().any(|(name, _)| name == selected) {
-                        choices.push((selected.clone(), format!("{selected} (unavailable)")));
+                        choices.push((
+                            selected.clone(),
+                            tr_args("matrix-device-unavailable", &[("name", selected)]),
+                        ));
                     }
                 }
                 if *header.output_entries.borrow() != choices {
@@ -1104,6 +1852,63 @@ fn grouping(widget: &gtk::Box, y: f64) -> bool {
 fn clear_drop(widget: &gtk::Box) {
     widget.remove_css_class("openwave-drop-group");
     widget.remove_css_class("openwave-drop-target");
+}
+fn source_status(
+    source: &Source,
+    snapshot: &AppSnapshot,
+    claims: &indexmap::IndexMap<SourceId, Vec<NodeIdentity>>,
+) -> (&'static str, bool, bool) {
+    let available = source.kind != SourceKind::Device
+        || snapshot
+            .captures
+            .iter()
+            .any(|capture| capture.node_name == source.node_name);
+    let waiting =
+        source.kind == SourceKind::App && claims.get(&source.id).is_none_or(Vec::is_empty);
+    let text = if !available {
+        "Capture device not connected"
+    } else if waiting {
+        "Waiting for audio"
+    } else {
+        ""
+    };
+    (text, available, waiting)
+}
+fn mix_output_summary(
+    id: &MixId,
+    snapshot: &AppSnapshot,
+    output_assignments: &indexmap::IndexMap<(MixId, usize), &OutputSnapshot>,
+) -> (String, Vec<String>) {
+    let current = snapshot.desired.matrix.output(id);
+    let selected: Vec<String> = snapshot
+        .desired
+        .matrix
+        .outputs
+        .get(id)
+        .map(|selection| selection.choices().to_vec())
+        .unwrap_or_else(|| vec![current.into()]);
+    let resolved = output_assignments.get(&(id.clone(), 0));
+    let description = if selected.len() > 1 {
+        selected
+            .iter()
+            .map(|name| {
+                snapshot
+                    .outputs
+                    .iter()
+                    .find(|output| output.node_name == *name)
+                    .map(|output| output.name.clone())
+                    .unwrap_or_else(|| tr_args("matrix-device-unavailable", &[("name", name)]))
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        match resolved {
+            Some(output) => output.name.clone(),
+            _ if current == "none" => tr("matrix-not-monitored"),
+            _ => tr("matrix-no-output"),
+        }
+    };
+    (description, selected)
 }
 
 #[cfg(test)]
@@ -1362,5 +2167,126 @@ mod smart_switch_visual_tests {
         }
         menu.popdown();
         window.close();
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn listening_controls_and_compact_layouts_switch_without_meter_tick_resets() {
+        adw::init().expect("private GTK display");
+        let rig = Rig::new(
+            serde_json::json!({
+                "outputs": {"personal": "headphones", "record": "none"},
+                "smart_switch": {"enabled": false, "listening_mix": "personal", "priority": ["headphones"]}
+            }),
+            vec![],
+        );
+        let submitted = Rc::new(RefCell::new(Vec::new()));
+        let commands = submitted.clone();
+        let view = MatrixView::new(
+            icons(),
+            Rc::new(move |command| commands.borrow_mut().push(command)),
+        );
+        let mut snapshot = (*rig.snapshot()).clone();
+        let mic = SourceId::new("mic").unwrap();
+        let mut source = Source::new("Mic".into(), SourceKind::Device);
+        source.id = mic.clone();
+        Arc::make_mut(&mut snapshot.desired)
+            .sources
+            .insert(mic.clone(), source);
+        snapshot.outputs = Arc::new(
+            [("headphones", "Headphones"), ("speakers", "Speakers")]
+                .into_iter()
+                .enumerate()
+                .map(|(index, (id, name))| OutputSnapshot {
+                    identity: NodeIdentity {
+                        server_cookie: 1,
+                        object_serial: id.into(),
+                    },
+                    node_id: index as u32 + 1,
+                    node_name: id.into(),
+                    name: name.into(),
+                    priority: 1,
+                    is_wave: false,
+                    properties: Default::default(),
+                })
+                .collect(),
+        );
+        view.render(Arc::new(snapshot.clone()));
+        assert!(submitted.borrow().is_empty());
+
+        // Meter-only updates must not rebuild dropdown models or emit commands.
+        let before_mix_model = view.state.listening_mix.model().unwrap();
+        let before_out_model = view.state.listening_output.model().unwrap();
+        let mut meter_tick = snapshot.clone();
+        meter_tick.meters = Arc::new([("src:mic".into(), 0.5)].into_iter().collect());
+        view.render(Arc::new(meter_tick));
+        assert_eq!(view.state.listening_mix.model().unwrap(), before_mix_model);
+        assert_eq!(
+            view.state.listening_output.model().unwrap(),
+            before_out_model
+        );
+        assert!(submitted.borrow().is_empty());
+
+        // Switching listening mix and layout emits exact commands.
+        let record_index = view
+            .state
+            .listening_mix_entries
+            .borrow()
+            .iter()
+            .position(|(id, _)| id.as_str() == "record")
+            .unwrap() as u32;
+        view.state.listening_mix.set_selected(record_index);
+        view.state.layout_selector.set_selected(2);
+        let cmds = submitted.borrow();
+        assert!(matches!(
+            &cmds[0],
+            AppCommand::SetListeningMix { mix } if mix.as_str() == "record"
+        ));
+        assert!(matches!(
+            &cmds[1],
+            AppCommand::SetPreferences {
+                changes: PreferencesEdit {
+                    layout: Some(MixerLayout::CompactHorizontal),
+                    ..
+                }
+            }
+        ));
+        drop(cmds);
+
+        // Rendering CompactHorizontal creates vertical channel and master faders.
+        Arc::make_mut(&mut snapshot.preferences).layout = MixerLayout::CompactHorizontal;
+        view.render(Arc::new(snapshot.clone()));
+        assert_eq!(
+            view.state.stack.visible_child_name().as_deref(),
+            Some("compact")
+        );
+        assert_eq!(
+            view.state.compact_root.orientation(),
+            gtk::Orientation::Horizontal
+        );
+        let strip_scale = view.state.compact_rows.borrow()[&mic].fader.scale.clone();
+        assert_eq!(strip_scale.orientation(), gtk::Orientation::Vertical);
+        assert!(strip_scale.is_inverted());
+        strip_scale.set_value(0.45);
+        assert!(matches!(
+            submitted.borrow().last().unwrap(),
+            AppCommand::SetCell { source, mix, level, .. }
+                if source == &mic && mix.as_str() == "personal" && (*level - 0.45).abs() < 1e-6
+        ));
+
+        // Rendering CompactVertical switches container and fader orientation cleanly.
+        Arc::make_mut(&mut snapshot.preferences).layout = MixerLayout::CompactVertical;
+        view.render(Arc::new(snapshot));
+        assert_eq!(
+            view.state.compact_root.orientation(),
+            gtk::Orientation::Vertical
+        );
+        assert_eq!(
+            view.state.compact_rows.borrow()[&mic]
+                .fader
+                .scale
+                .orientation(),
+            gtk::Orientation::Horizontal
+        );
     }
 }
