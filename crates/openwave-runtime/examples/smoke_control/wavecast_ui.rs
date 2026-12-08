@@ -9,7 +9,7 @@ use openwave_runtime::wavecast::identity::{decode_share_code, encode_share_code}
 use serde_json::Value;
 use std::{
     fs::{File, OpenOptions},
-    io::{Read, Write},
+    io::{self, Read, Write},
     net::{SocketAddr, UdpSocket},
     path::Path,
 };
@@ -23,6 +23,10 @@ const MIX_RECEIVE_CAPTURE: &str = "openwave_capture_record";
 const APP_CERT: &str = "/work/a.der";
 const PEER_READY: &str = "/work/b.ready";
 const PEER_CODE: &str = "Peer share code";
+const LINK_DETAILS: &str = "Connection details";
+const NETWORK_RTT: &str = "Network round-trip time";
+const NETWORK_LOSS: &str = "Recently lost network packets";
+const RECEIVED_BLOCKS: &str = "Received audio blocks";
 const REMOTE_PERMISSION: &str = "Allow peer to control this mixer";
 const REMOTE_CHANNEL: &str = "Wave Cast Remote Smoke Channel";
 const REMOTE_APPLICATION: &str = "Wave Cast Remote Smoke App";
@@ -116,6 +120,7 @@ fn prepare(peer_certificate: &Path, allow_remote: bool) -> Result {
     set_cell(&input_id, RECEIVE_MIX, 1.0)?;
     ui("click", "Listen", Some("push button"))?;
     wait_status(&bus, &format!("Waiting for a peer at {BIND}…"))?;
+    assert_hidden(&bus, LINK_DETAILS)?;
     println!("OPENWAVE_SMOKE_WAVECAST_UI_WAITING {BIND}");
     Ok(())
 }
@@ -130,6 +135,21 @@ fn verify() -> Result {
     }
     let message = format!("Streaming with {address}.");
     wait_status(&bus, &message)?;
+    ui("click", LINK_DETAILS, Some("toggle button"))?;
+    let rtt = wait_for("numeric Wave Cast network round-trip time", || {
+        link_metric(&bus, NETWORK_RTT, |value| {
+            let milliseconds = value.strip_suffix(" ms")?;
+            if milliseconds == "<1" {
+                return Some(value.to_owned());
+            }
+            let milliseconds = milliseconds.parse::<f64>().ok()?;
+            (milliseconds.is_finite() && milliseconds >= 0.0).then(|| value.to_owned())
+        })
+    })?;
+    let loss = wait_for("numeric Wave Cast network packet loss", || {
+        link_metric(&bus, NETWORK_LOSS, |value| value.parse::<u64>().ok())
+    })?;
+    let before = active_received_blocks(&bus)?;
     command(
         "import",
         &[
@@ -138,12 +158,25 @@ fn verify() -> Result {
             "/work/evidence/wavecast-ui-streaming.png",
         ],
     )?;
+    command("xdotool", &["key", "--clearmodifiers", "Escape"])?;
+    wait_for("closed Wave Cast connection details", || {
+        assert_hidden(&bus, NETWORK_RTT)
+    })?;
     record(
         MIX_RECEIVE_CAPTURE,
         "/work/evidence/wavecast-ui-receive.f32",
         0.125,
     )?;
     wait_status(&bus, &message)?;
+    ui("click", LINK_DETAILS, Some("toggle button"))?;
+    let after = active_received_blocks(&bus)?;
+    command("xdotool", &["key", "--clearmodifiers", "Escape"])?;
+    wait_for("closed Wave Cast connection details", || {
+        assert_hidden(&bus, NETWORK_RTT)
+    })?;
+    println!(
+        "OPENWAVE_SMOKE_WAVECAST_LINK_DETAILS rtt={rtt:?} recent_network_loss={loss} received_before={before} received_after={after}"
+    );
     println!("OPENWAVE_SMOKE_WAVECAST_UI_RECEIVED_PCM");
     Ok(())
 }
@@ -216,6 +249,13 @@ fn stop(check_remote: bool) -> Result {
     let bus = accessibility_bus()?;
     ui("click", "Disconnect", Some("push button"))?;
     wait_status(&bus, "Disconnected.")?;
+    wait_for(
+        "hidden Wave Cast connection details after disconnect",
+        || {
+            assert_hidden(&bus, LINK_DETAILS)?;
+            assert_hidden(&bus, NETWORK_RTT)
+        },
+    )?;
     wait_for("release of the listener's UDP port", || {
         UdpSocket::bind(BIND)?;
         Ok(())
@@ -295,6 +335,85 @@ fn set_cell(source: &str, mix: &str, level: f64) -> Result {
 
 fn wait_status(bus: &gio::DBusConnection, message: &str) -> Result {
     wait_for(message, || accessible_find(bus, message, false, None))?;
+    Ok(())
+}
+
+fn assert_hidden(bus: &gio::DBusConnection, title: &str) -> Result {
+    match accessible_find(bus, title, false, None) {
+        Ok(_) => Err(format!("Wave Cast control {title:?} is still visible").into()),
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|error| error.kind() == io::ErrorKind::NotFound) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn active_received_blocks(bus: &gio::DBusConnection) -> Result<u64> {
+    wait_for(
+        "positive received audio block sample in the Wave Cast details",
+        || {
+            let count = link_metric(bus, RECEIVED_BLOCKS, |value| value.parse::<u64>().ok())?;
+            if count == 0 {
+                return Err("The latest link sample contains no received audio blocks".into());
+            }
+            Ok(count)
+        },
+    )
+}
+
+fn link_metric<T>(
+    bus: &gio::DBusConnection,
+    title: &str,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Result<T> {
+    // GTK may expose the ActionRow or the title label inside it. Search
+    // the nearest ancestor containing its visible value before climbing.
+    let mut row = accessible_find(bus, title, false, None)?;
+    for _ in 0..4 {
+        let mut values = Vec::new();
+        collect_link_values(bus, &row, &parse, 0, &mut values)?;
+        match values.len() {
+            1 => return Ok(values.remove(0)),
+            0 => {
+                let parent = property(bus, &row.0, &row.1, ACCESSIBLE, "Parent")?;
+                row = target(&parent).ok_or("Wave Cast metric title has no accessible parent")?;
+            }
+            _ => return Err(format!("Ambiguous Wave Cast metric {title:?}").into()),
+        }
+    }
+    Err(format!("Wave Cast metric {title:?} has no visible value").into())
+}
+
+fn collect_link_values<T>(
+    bus: &gio::DBusConnection,
+    node: &Target,
+    parse: &impl Fn(&str) -> Option<T>,
+    depth: usize,
+    values: &mut Vec<T>,
+) -> Result {
+    if depth > 5 || values.len() > 1 {
+        return Ok(());
+    }
+    let name = property(bus, &node.0, &node.1, ACCESSIBLE, "Name")?
+        .get::<String>()
+        .ok_or("Invalid Wave Cast metric name")?;
+    if let Some(value) = parse(&name) {
+        let (states,) = call(bus, &node.0, &node.1, ACCESSIBLE, "GetState", None)?
+            .get::<(Vec<u32>,)>()
+            .ok_or("Invalid Wave Cast metric state")?;
+        if states.first().is_some_and(|bits| bits & SHOWN == SHOWN) {
+            values.push(value);
+            return Ok(());
+        }
+    }
+    let children = call(bus, &node.0, &node.1, ACCESSIBLE, "GetChildren", None)?.child_value(0);
+    for child in children.iter().filter_map(|value| target(&value)) {
+        collect_link_values(bus, &child, parse, depth + 1, values)?;
+    }
     Ok(())
 }
 

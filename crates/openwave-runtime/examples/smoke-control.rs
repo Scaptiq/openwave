@@ -1268,11 +1268,15 @@ fn accessible_find(
         found.retain(|(_, _, text)| !*text);
     }
     if found.len() != 1 {
-        return Err(format!(
+        let message = format!(
             "Expected one accessible named {name:?} with role {required_role:?}, found {}; named candidates: {candidates:?}",
             found.len(),
-        )
-        .into());
+        );
+        return if found.is_empty() {
+            Err(io::Error::new(io::ErrorKind::NotFound, message).into())
+        } else {
+            Err(message.into())
+        };
     }
     let (destination, path, _) = found.remove(0);
     Ok((destination, path))

@@ -12,7 +12,7 @@ use openwave_runtime::{
     wavecast::{
         AudioPlan, ReceiveMix,
         identity::{decode_share_code, encode_share_code, load_or_create},
-        session::{Session, SessionConfig, SessionStatus},
+        session::{LinkSnapshot, Session, SessionConfig, SessionStatus},
     },
 };
 mod remote_mixer;
@@ -90,6 +90,149 @@ struct ReceiveLane {
     remove: gtk::Button,
 }
 
+struct LinkMetric {
+    row: adw::ActionRow,
+    label: gtk::Label,
+    title_key: &'static str,
+}
+
+impl LinkMetric {
+    fn new(group: &adw::PreferencesGroup, title_key: &'static str) -> Self {
+        let row = adw::ActionRow::builder().title_lines(2).build();
+        let label = gtk::Label::builder().xalign(1.0).build();
+        label.add_css_class("numeric");
+        row.add_suffix(&label);
+        group.add(&row);
+        Self {
+            row,
+            label,
+            title_key,
+        }
+    }
+
+    fn set_value(&self, value: Option<&str>) {
+        if let Some(value) = value
+            && self.label.text() != value
+        {
+            self.label.set_text(value);
+        }
+        self.row.set_visible(value.is_some());
+    }
+
+    fn set_count(&self, count: Option<u64>) {
+        self.set_value(count.map(|count| count.to_string()).as_deref());
+    }
+}
+
+struct LinkDetails {
+    button: gtk::MenuButton,
+    group: adw::PreferencesGroup,
+    displayed: Cell<Option<LinkSnapshot>>,
+    rtt: LinkMetric,
+    network_loss: LinkMetric,
+    sent: LinkMetric,
+    received: LinkMetric,
+    concealed: LinkMetric,
+    rebuffered: LinkMetric,
+    backpressure: LinkMetric,
+}
+
+impl LinkDetails {
+    fn new() -> Self {
+        let group = adw::PreferencesGroup::builder()
+            .margin_start(12)
+            .margin_end(12)
+            .margin_top(12)
+            .margin_bottom(12)
+            .width_request(300)
+            .build();
+        let popover = gtk::Popover::builder().child(&group).build();
+        let button = gtk::MenuButton::builder()
+            .popover(&popover)
+            .valign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        button.set_widget_name("wavecast-link-details");
+        Self {
+            button,
+            displayed: Cell::new(None),
+            rtt: LinkMetric::new(&group, "wavecast-link-rtt"),
+            network_loss: LinkMetric::new(&group, "wavecast-link-network-loss"),
+            sent: LinkMetric::new(&group, "wavecast-link-sent"),
+            received: LinkMetric::new(&group, "wavecast-link-received"),
+            concealed: LinkMetric::new(&group, "wavecast-link-concealed"),
+            rebuffered: LinkMetric::new(&group, "wavecast-link-rebuffered"),
+            backpressure: LinkMetric::new(&group, "wavecast-link-backpressure"),
+            group,
+        }
+    }
+
+    fn retranslate(&self) {
+        self.displayed.set(None);
+        let title = tr("wavecast-link-details");
+        self.button.set_label(&title);
+        accessible_label(&self.button, &title);
+        self.group
+            .set_description(Some(&tr("wavecast-link-sample-help")));
+        for metric in [
+            &self.rtt,
+            &self.network_loss,
+            &self.sent,
+            &self.received,
+            &self.concealed,
+            &self.rebuffered,
+            &self.backpressure,
+        ] {
+            metric.row.set_title(&tr(metric.title_key));
+        }
+        for (metric, description) in [
+            (&self.network_loss, "wavecast-link-network-loss-help"),
+            (&self.concealed, "wavecast-link-concealed-help"),
+            (&self.rebuffered, "wavecast-link-rebuffered-help"),
+            (&self.backpressure, "wavecast-link-backpressure-help"),
+        ] {
+            metric.row.set_tooltip_text(Some(&tr(description)));
+        }
+    }
+
+    fn render(&self, snapshot: Option<LinkSnapshot>) {
+        let unchanged = self.displayed.replace(snapshot) == snapshot;
+        let Some(snapshot) = snapshot else {
+            if self.button.is_visible() {
+                self.button.popdown();
+                self.button.set_visible(false);
+            }
+            return;
+        };
+        if unchanged {
+            return;
+        }
+        let milliseconds = snapshot.network_rtt.as_millis();
+        let rtt = if milliseconds == 0 {
+            tr("wavecast-link-rtt-under-one-ms")
+        } else {
+            tr_args(
+                "wavecast-link-rtt-value",
+                &[("milliseconds", &milliseconds.to_string())],
+            )
+        };
+        self.rtt.set_value(Some(&rtt));
+        self.network_loss
+            .set_count(Some(snapshot.lost_network_packets));
+        self.sent.set_count(snapshot.sent_audio_blocks);
+        let receive = snapshot.receive_audio.as_ref();
+        self.received
+            .set_count(receive.map(|audio| audio.received_blocks));
+        self.concealed
+            .set_count(receive.map(|audio| audio.concealed_blocks));
+        self.rebuffered
+            .set_count(receive.map(|audio| audio.rebufferings));
+        self.backpressure
+            .set_count(receive.map(|audio| audio.playback_backpressure));
+        self.button.set_visible(true);
+    }
+}
+
 pub(crate) struct WaveCastWindow {
     pub window: adw::Window,
     heading: adw::WindowTitle,
@@ -117,6 +260,7 @@ pub(crate) struct WaveCastWindow {
     open_remote_mixer: gtk::Button,
     remote_mixer: RefCell<Option<Rc<remote_mixer::RemoteMixerWindow>>>,
     status: gtk::Label,
+    link_details: LinkDetails,
     toast: adw::ToastOverlay,
     sends: RefCell<Vec<SendLane>>,
     receives: RefCell<Vec<ReceiveLane>>,
@@ -232,10 +376,18 @@ impl WaveCastWindow {
         footer.set_margin_end(18);
         footer.set_margin_top(10);
         footer.set_margin_bottom(12);
-        let status = gtk::Label::builder().wrap(true).xalign(0.0).build();
+        let status = gtk::Label::builder()
+            .wrap(true)
+            .xalign(0.0)
+            .hexpand(true)
+            .build();
         status.set_widget_name("wavecast-status");
         status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        footer.append(&status);
+        let link_details = LinkDetails::new();
+        let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        status_row.append(&status);
+        status_row.append(&link_details.button);
+        footer.append(&status_row);
         let start = gtk::Button::new();
         start.set_widget_name("wavecast-start");
         start.add_css_class("suggested-action");
@@ -282,6 +434,7 @@ impl WaveCastWindow {
             open_remote_mixer,
             remote_mixer: RefCell::new(None),
             status,
+            link_details,
             toast,
             sends: RefCell::new(Vec::new()),
             receives: RefCell::new(Vec::new()),
@@ -636,6 +789,9 @@ impl WaveCastWindow {
 
     pub(crate) fn refresh(&self, snapshot: &AppSnapshot) {
         self.running.set(snapshot.lifecycle == Lifecycle::Running);
+        if !self.running.get() {
+            self.link_details.render(None);
+        }
         if self
             .desired
             .borrow()
@@ -651,6 +807,7 @@ impl WaveCastWindow {
     pub(crate) fn retranslate(&self) {
         self.window.set_title(Some(&tr("wavecast-window-title")));
         self.heading.set_title(&tr("menu-wavecast"));
+        self.link_details.retranslate();
         self.connection.set_title(&tr("wavecast-connection"));
         self.connection
             .set_description(Some(&tr("wavecast-address-help")));
@@ -938,10 +1095,26 @@ impl WaveCastWindow {
         if self.status.label() != message {
             self.status.set_label(&message);
         }
+        let link = if self.running.get()
+            && !self.stopping.get()
+            && !self.closing.get()
+            && matches!(
+                self.session_status.borrow().as_ref(),
+                Some(SessionStatus::Running { .. })
+            ) {
+            self.session
+                .borrow()
+                .as_ref()
+                .and_then(Session::link_snapshot)
+        } else {
+            None
+        };
+        self.link_details.render(link);
     }
 
     pub(crate) fn shutdown(&self) {
         self.closing.set(true);
+        self.link_details.render(None);
         self.close_remote_mixer();
         if let Some(mut session) = self.session.borrow_mut().take() {
             session.request_stop();

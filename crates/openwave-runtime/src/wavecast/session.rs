@@ -1,6 +1,6 @@
 //! Owns one manually started Wave Cast session and all its network/audio work.
 use super::{
-    AudioPlan,
+    AudioPlan, AudioStats,
     remote::{self, MixerRequest, MixerSnapshot, WaveCastLoopProtection},
     run_audio_notifying,
     transport::{Endpoint, Peer, TransportError},
@@ -51,15 +51,88 @@ pub enum SessionStatus {
     Error(OperationError),
 }
 
+/// Current network RTT and counters from the latest sampling interval, which
+/// is approximately one second. Audio directions that are disabled are absent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkSnapshot {
+    pub network_rtt: Duration,
+    /// Outgoing QUIC packets declared lost by the local transport.
+    pub lost_network_packets: u64,
+    /// Audio blocks queued for the transport.
+    pub sent_audio_blocks: Option<u64>,
+    pub receive_audio: Option<ReceiveAudioQuality>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReceiveAudioQuality {
+    /// Incoming audio blocks accepted by the jitter buffers.
+    pub received_blocks: u64,
+    pub concealed_blocks: u64,
+    pub rebufferings: u64,
+    pub playback_backpressure: u64,
+}
+
+struct LinkCounters {
+    lost_network_packets: u64,
+    sent: u64,
+    received: u64,
+    concealed: u64,
+    rebufferings: u64,
+    playback_backpressure: u64,
+}
+
+impl LinkCounters {
+    fn new(lost_network_packets: u64, audio: &AudioStats) -> Self {
+        Self {
+            lost_network_packets,
+            sent: audio.sent,
+            received: audio.received,
+            concealed: audio.lost_at_playout,
+            rebufferings: audio.receive_lanes.iter().map(|lane| lane.rebuffered).sum(),
+            playback_backpressure: audio.unavailable_playback_pipe,
+        }
+    }
+
+    fn since(&self, before: &Self, network_rtt: Duration, plan: &AudioPlan) -> LinkSnapshot {
+        LinkSnapshot {
+            network_rtt,
+            lost_network_packets: self
+                .lost_network_packets
+                .saturating_sub(before.lost_network_packets),
+            sent_audio_blocks: (!plan.send.is_empty())
+                .then(|| self.sent.saturating_sub(before.sent)),
+            receive_audio: (!plan.receive.is_empty()).then(|| ReceiveAudioQuality {
+                received_blocks: self.received.saturating_sub(before.received),
+                concealed_blocks: self.concealed.saturating_sub(before.concealed),
+                rebufferings: self.rebufferings.saturating_sub(before.rebufferings),
+                playback_backpressure: self
+                    .playback_backpressure
+                    .saturating_sub(before.playback_backpressure),
+            }),
+        }
+    }
+}
+
+struct SessionState {
+    status: SessionStatus,
+    link: Option<LinkSnapshot>,
+}
+
 struct Shared {
-    status: Mutex<SessionStatus>,
+    state: Mutex<SessionState>,
     cancel: AtomicBool,
     stop: Notify,
 }
 
 impl Shared {
     fn set_status(&self, status: SessionStatus) {
-        *self.status.lock().unwrap_or_else(|p| p.into_inner()) = status;
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.status = status;
+        state.link = None;
+    }
+
+    fn set_link(&self, link: Option<LinkSnapshot>) {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).link = link;
     }
 
     fn cancelled(&self) -> bool {
@@ -69,7 +142,7 @@ impl Shared {
     fn streaming(&self) -> bool {
         !self.cancelled()
             && matches!(
-                *self.status.lock().unwrap_or_else(|p| p.into_inner()),
+                self.state.lock().unwrap_or_else(|p| p.into_inner()).status,
                 SessionStatus::Running { .. }
             )
     }
@@ -136,7 +209,10 @@ impl Session {
             ));
         }
         let shared = Arc::new(Shared {
-            status: Mutex::new(SessionStatus::Preparing),
+            state: Mutex::new(SessionState {
+                status: SessionStatus::Preparing,
+                link: None,
+            }),
             cancel: AtomicBool::new(false),
             stop: Notify::new(),
         });
@@ -179,10 +255,23 @@ impl Session {
 
     pub fn status(&self) -> SessionStatus {
         self.shared
-            .status
+            .state
             .lock()
             .unwrap_or_else(|p| p.into_inner())
+            .status
             .clone()
+    }
+
+    /// The latest complete sample for this session, while it is streaming.
+    pub fn link_snapshot(&self) -> Option<LinkSnapshot> {
+        if self.shared.cancelled() {
+            return None;
+        }
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .link
     }
 
     pub fn request_stop(&self) {
@@ -348,12 +437,29 @@ async fn run_peer(
         local_addr,
         peer_addr,
     });
-    let audio = run_audio_notifying(peer, paths, &config.audio, snapshot, &shared.cancel, || {
-        shared.set_status(SessionStatus::Running {
-            local_addr,
-            peer_addr,
-        });
-    });
+    let mut previous = None;
+    let audio = run_audio_notifying(
+        peer,
+        paths,
+        &config.audio,
+        snapshot,
+        &shared.cancel,
+        || {
+            shared.set_status(SessionStatus::Running {
+                local_addr,
+                peer_addr,
+            });
+        },
+        |stats| {
+            let path = peer.path_stats();
+            let counters = LinkCounters::new(path.lost_packets, stats);
+            let sample = previous
+                .as_ref()
+                .map(|before| counters.since(before, path.rtt, &config.audio));
+            previous = Some(counters);
+            shared.set_link(sample);
+        },
+    );
     let protected = Arc::new(WaveCastLoopProtection {
         sends: config.audio.send.clone(),
         receives: config
@@ -374,20 +480,85 @@ async fn run_peer(
             remote::dispatch(peer, mixer.queue),
         );
     };
-    tokio::select! {
+    let result = tokio::select! {
         biased;
-        result = audio => { result?; }
-        _ = control => {}
-    }
-    Ok(())
+        result = audio => result.map(|_| ()),
+        _ = control => Ok(()),
+    };
+    shared.set_link(None);
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wavecast::transport::Identity;
-    use openwave_core::model::{DesiredState, Mix, MixId, NodeIdentity, WaveCastRoutes};
+    use crate::wavecast::{ReceiveMix, transport::Identity};
+    use openwave_core::model::{DesiredState, Mix, MixId, NodeIdentity, SourceId, WaveCastRoutes};
     use std::{net::UdpSocket, sync::RwLock};
+
+    #[test]
+    fn link_snapshot_reports_interval_changes_and_configured_directions() {
+        let mix = MixId::new("program").unwrap();
+        let mut plan = AudioPlan {
+            send: vec![mix.clone()],
+            receive: vec![ReceiveMix {
+                remote_mix: mix,
+                input: SourceId::new("incoming").unwrap(),
+            }],
+        };
+        let mut audio = AudioStats {
+            sent: 15,
+            received: 22,
+            lost_at_playout: 2,
+            unavailable_playback_pipe: 4,
+            ..Default::default()
+        };
+        audio.receive_lanes[0].rebuffered = 5;
+        audio.receive_lanes[1].rebuffered = 7;
+        let before = LinkCounters::new(8, &audio);
+        audio.sent += 193;
+        audio.received += 179;
+        audio.lost_at_playout += 1;
+        audio.receive_lanes[0].rebuffered += 2;
+        audio.receive_lanes[1].rebuffered += 1;
+        audio.unavailable_playback_pipe += 5;
+        let current = LinkCounters::new(10, &audio);
+        let network_rtt = Duration::from_micros(4500);
+        assert_eq!(
+            current.since(&before, network_rtt, &plan),
+            LinkSnapshot {
+                network_rtt,
+                lost_network_packets: 2,
+                sent_audio_blocks: Some(193),
+                receive_audio: Some(ReceiveAudioQuality {
+                    received_blocks: 179,
+                    concealed_blocks: 1,
+                    rebufferings: 3,
+                    playback_backpressure: 5,
+                }),
+            },
+        );
+
+        plan.send.clear();
+        let quiet = LinkCounters::new(0, &audio).since(&current, network_rtt, &plan);
+        assert_eq!(quiet.lost_network_packets, 0);
+        assert_eq!(quiet.sent_audio_blocks, None);
+        assert_eq!(
+            quiet.receive_audio,
+            Some(ReceiveAudioQuality {
+                received_blocks: 0,
+                concealed_blocks: 0,
+                rebufferings: 0,
+                playback_backpressure: 0,
+            }),
+        );
+
+        plan.receive.clear();
+        plan.send.push(MixId::new("program").unwrap());
+        let send_only = current.since(&before, network_rtt, &plan);
+        assert_eq!(send_only.sent_audio_blocks, Some(193));
+        assert_eq!(send_only.receive_audio, None);
+    }
 
     #[test]
     fn stopping_or_freezing_an_idle_listener_releases_its_udp_socket() {
@@ -455,6 +626,7 @@ mod tests {
                     status => panic!("listener never became ready: {status:?}"),
                 }
             };
+            assert_eq!(session.link_snapshot(), None);
             if explicit_stop {
                 session.request_stop();
             } else {
@@ -466,6 +638,7 @@ mod tests {
             }
             assert!(session.is_finished(), "listener still waiting for the peer");
             assert_eq!(session.join().unwrap(), SessionStatus::Stopped);
+            assert_eq!(session.link_snapshot(), None);
             UdpSocket::bind(listener).expect("Wave Cast still owns its listening socket");
         }
     }

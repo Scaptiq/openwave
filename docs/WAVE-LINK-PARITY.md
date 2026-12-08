@@ -54,8 +54,8 @@ after an application restart. The Soundboard media export and recovery case
 also passes with native dialogs and continuous PCM during export.
 
 Major remaining work includes additional localization, complete OBS pre-update
-backup and source/scene restoration, Wave Cast interoperability and link
-diagnostics, MyInstants, additional Stream Deck controls, broader native VST3
+backup and source/scene restoration, Wave Cast cross-host validation and
+interoperability, MyInstants, additional Stream Deck controls, broader native VST3
 compatibility, hardware
 VST reinsertion and monitor-point selection, and full physical MK.2 validation.
 Software tests and an extra MicrophoneFX source do not complete those items.
@@ -883,7 +883,7 @@ adds capabilities beyond the initial baseline:
 | Soundboard | Installed Linux acceptance covers import, trim/fades, playback modes, categories/order, shuffle, progress, foreground shortcuts, waveform/drag, thumbnails and undo/redo. Schema-2 media/artwork backup now also passes actual installed native-dialog export, cancelled preview, confirmed restore, restart and cold playback after original/cache removal. Background shortcuts use the XDG GlobalShortcuts portal; private-bus tests pass, while actual desktop/backend acceptance remains required. Stream Deck and MyInstants remain incomplete. See `SOUNDBOARD.md` for scoped evidence. |
 | Smart Switch | User-ordered output preference with automatic disconnect/reconnect selection. Explicit output lists alone do not satisfy this. |
 | Audio Flow | Interactive signal tracing and routing/mute/double-monitoring explanations are implemented. Core tests and the isolated GTK interaction case pass under Linux. Physical-device explanation accuracy and wider graph/topology acceptance remain required. |
-| Wave Cast | Two OpenWave peers exchange share codes, assign send and receive mixes, and control the session from the GTK dialog. QUIC carries up to five stereo mixes in both directions. The private two-server PCM test checks all 20 receive channels at once. The remote mixer supports session-scoped permission, level and mute edits, and adding app channels and mixes. Link diagnostics, cross-host validation and official protocol interoperability remain open. |
+| Wave Cast | Two OpenWave peers exchange share codes, assign send and receive mixes, and control the session from the GTK dialog. QUIC carries up to five stereo mixes in both directions. The private two-server PCM test checks all 20 receive channels at once. The remote mixer supports session-scoped permission, level and mute edits, and adding app channels and mixes. Live connection details show network round-trip time, recent transport loss and audio buffer activity. Cross-host validation and official protocol interoperability remain open. |
 | Backup/restore | Automatic and manual complete configuration snapshots, including upgrade recovery. Scenes alone are insufficient. |
 | OBS integration | Audio backup, preview and verified restoration through OBS WebSocket cover existing audio sources and PulseAudio device relinking. Opt-in keyring startup and private automatic history are implemented. Source recreation, pre-update hooks and wider scene/filter audio restoration remain open. See the latest acceptance section for validation scope. |
 | Monitor selection and layout | Explicit listening-mix/output controls and Matrix/CompactVertical/CompactHorizontal layouts are implemented. Core, Linux controller and isolated GTK layout tests pass; broader visual/device acceptance remains required. |
@@ -1969,7 +1969,7 @@ The five-mix regression rerun at
 `target/evidence/wavecast-desktop-five-lane.Pyl0AP` matched all 20 expected
 frequencies and RMS levels. An earlier run at
 `target/evidence/wavecast-desktop-five-lane.Ur1sGD`, without mixer requests,
-recorded 256-frame gaps on the PipeWire graph and sustained 120-frame gaps on
+recorded 256-frame gaps matching the PipeWire quantum and sustained 120-frame gaps on
 one receiver lane. On the latter direction all sent packets were accounted
 for by the receiver's accepted and discarded counters.
 
@@ -1990,7 +1990,7 @@ removing 85 ms of delay (`wavecast-media-delay.BC1i4K`) triggered receiver
 recovery. All four checks in each recorded window passed with zero silent
 frames there. The final installed transport and remote mixer run at
 `target/evidence/wavecast-installed-ui.cB4Sj9` passed as well. Diagnosing the
-separate 256-frame PipeWire graph gaps remains open.
+separate 256-frame PCM gaps remains open.
 
 ## Compact mixer workflow and MK.2 capture discovery
 
@@ -2014,3 +2014,28 @@ automatically. After intentional removal, the mixer row stays removed through
 replug and restart, while the unit remains available for status and verified
 headphone setting commands. The separate physical acceptance recorded above
 covers authorized readback at rest.
+
+## Live Wave Cast connection details
+
+The streaming status now opens connection details in the dark GTK dialog in
+English and German. The current network round-trip estimate and roughly
+one-second counters show transport loss alongside sent and received audio
+blocks, silence inserted for missing blocks, receive-buffer refills, and local
+playback backpressure. Rows follow the configured send and receive directions.
+The round-trip estimate measures the network path and excludes audio
+processing and playback. The workflow reference is the connection information
+in [Elgato's Wave Link 3.5 overview](https://www.elgato.com/us/en/explorer/products/wave/whats-new-in-wave-link-3-5/).
+
+The installed CachyOS smoke at `target/evidence/wavecast-installed-ui.2gly3B`
+showed a network round trip below one millisecond, zero recent declared
+network losses and 405 incoming blocks in each sampled window. The details
+were hidden while listening and after disconnect. Bidirectional stereo PCM,
+remote mixer permission and edits, and release of the binding all passed.
+Both Fluent catalogs and the GTK language-switch and remote-mixer tests
+passed.
+
+The five-mix diagnostic run at `target/evidence/wavecast-graph-pilot.LKMQDf`
+passed all 20 PCM checks with zero silent frames in their measurement windows.
+PipeWire profiling on side A recorded 11,862 cycles with zero observed xrun
+increments or callbacks running beyond their graph period. The intermittent
+256-frame gap did not recur in this test, so its source remains open.

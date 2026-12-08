@@ -27,6 +27,7 @@ use transport::Peer;
 const PROTOCOL: &str = "openwave-pcm-v1";
 const WITNESS_AGE: Duration = Duration::from_secs(3);
 const ROUTE_CHECK: Duration = Duration::from_millis(100);
+const LINK_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 const BLOCK_INTERVAL: Duration =
     Duration::from_micros(FRAMES_PER_PACKET as u64 * 1_000_000 / SAMPLE_RATE as u64);
 
@@ -212,7 +213,7 @@ pub async fn run_audio(
     snapshot: impl Fn() -> Arc<AppSnapshot>,
     cancel: &AtomicBool,
 ) -> Result<AudioStats> {
-    run_audio_notifying(peer, paths, plan, snapshot, cancel, || {}).await
+    run_audio_notifying(peer, paths, plan, snapshot, cancel, || {}, |_| {}).await
 }
 
 pub(super) async fn run_audio_notifying(
@@ -222,8 +223,9 @@ pub(super) async fn run_audio_notifying(
     snapshot: impl Fn() -> Arc<AppSnapshot>,
     cancel: &AtomicBool,
     started: impl FnOnce(),
+    report: impl FnMut(&AudioStats),
 ) -> Result<AudioStats> {
-    let result = run_audio_inner(peer, paths, plan, snapshot, cancel, started).await;
+    let result = run_audio_inner(peer, paths, plan, snapshot, cancel, started, report).await;
     peer.close("OpenWave audio session ended");
     result
 }
@@ -235,6 +237,7 @@ async fn run_audio_inner(
     snapshot: impl Fn() -> Arc<AppSnapshot>,
     cancel: &AtomicBool,
     started: impl FnOnce(),
+    mut report: impl FnMut(&AudioStats),
 ) -> Result<AudioStats> {
     let cancelled = || cancel.load(Ordering::Acquire);
     if cancelled() {
@@ -282,11 +285,13 @@ async fn run_audio_inner(
     }
     started();
     let mut stats = AudioStats::default();
+    report(&stats);
     let mut recv = Receiver::new();
     let mut sequence = [0u32; MAX_STREAMS];
     let mut tick = tokio::time::interval(BLOCK_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut checked = Instant::now();
+    let mut last_reported = checked;
     let mut unobserved_since = None;
     let silence = [[0.0; 2]; FRAMES_PER_PACKET];
     loop {
@@ -308,6 +313,10 @@ async fn run_audio_inner(
                             }
                         }
                         Err(error) => return Err(error),
+                    }
+                    if checked.duration_since(last_reported) >= LINK_SAMPLE_INTERVAL {
+                        report(&stats);
+                        last_reported = checked;
                     }
                 }
                 for (slot, input) in capture.iter_mut().enumerate() {

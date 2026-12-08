@@ -541,6 +541,8 @@ PY
     ((failed == 0)) || return 1
     cat > /work/evidence/result.txt <<'RESULT'
 PASS: installed GTK Wave Cast connection and disconnect over loopback QUIC.
+The connection details exposed network RTT, recent packet loss and positive
+received-audio counts during streaming, and stayed hidden outside the session.
 The installed app received 0.125 stereo peak on Record and sent 0.25 stereo peak
 from Music via Personal. The GTK permission switch started off. With permission,
 the paired peer created a channel and mix and changed send, master and mute states.

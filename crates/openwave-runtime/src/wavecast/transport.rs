@@ -225,6 +225,10 @@ impl Peer {
         self.0.remote_address()
     }
 
+    pub(super) fn path_stats(&self) -> quinn::PathStats {
+        self.0.stats().path
+    }
+
     pub fn max_datagram_size(&self) -> Option<usize> {
         self.0
             .max_datagram_size()
