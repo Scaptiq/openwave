@@ -1548,6 +1548,77 @@ fn injection_inputs_require_current_owned_app_sinks_and_unknown_graph_revokes_th
 }
 
 #[test]
+fn mix_publication_requires_a_proven_exclusive_master_feed() {
+    let mut f = Fixture::new();
+    let mix = mid("personal");
+    f.apply();
+    let ready = f.observation(|o| o.mix_publications.contains_key(&mix));
+    let output = {
+        let w = f.world.lock().unwrap();
+        let output = w.identity("openwave_capture_personal");
+        assert_eq!(ready.mix_publications[&mix], output);
+        assert_ne!(ready.mix_publications[&mix], ready.mix_identities[&mix]);
+        assert_ne!(output, w.identity("openwave_capture_personal_cap"));
+        output
+    };
+
+    // The repair succeeds but its optimistic graph mutation is not a witness.
+    // The next actual discovery must see the reinstalled link.
+    {
+        let mut w = f.world.lock().unwrap();
+        let master = w.node_id("openwave_personal_mix").unwrap();
+        let cap = w.node_id("openwave_capture_personal_cap").unwrap();
+        assert!(w.links.remove(&(master + 2, cap + 1)));
+    }
+    f.observation(|o| o.observation.known().is_some() && !o.mix_publications.contains_key(&mix));
+    let repaired = f.observation(|o| o.mix_publications.contains_key(&mix));
+    assert_eq!(repaired.mix_publications[&mix], output);
+
+    let unexpected = {
+        let mut w = f.world.lock().unwrap();
+        let cap = w.node_id("openwave_capture_personal_cap").unwrap();
+        let source = w.capture("foreign_capture", 1);
+        let edge = (source + 2, cap + 1);
+        w.links.insert(edge);
+        edge
+    };
+    f.observation(|o| o.observation.known().is_some() && !o.mix_publications.contains_key(&mix));
+    f.world.lock().unwrap().links.remove(&unexpected);
+    f.observation(|o| o.mix_publications.contains_key(&mix));
+
+    f.world.lock().unwrap().fail_snapshot = true;
+    let unknown = f.observation(|o| matches!(o.observation, Observation::Unknown(_)));
+    assert!(unknown.mix_publications.is_empty());
+}
+
+#[test]
+fn mix_publications_do_not_escape_an_in_flight_superseded_revision() {
+    let mut f = Fixture::new();
+    let mix = mid("personal");
+    f.world.lock().unwrap().capture("microphone", 1);
+    f.device("mic", "microphone", 1);
+    f.apply();
+    let ready = f.observation(|o| o.mix_publications.contains_key(&mix));
+    let (arrived, entered) = mpsc::channel();
+    let (resume, wait) = mpsc::channel();
+    f.world.lock().unwrap().mute_gate = Some(("microphone".into(), arrived, wait));
+    f.mixer
+        .set_capture_mute("microphone".into(), f.bindings["microphone"].clone(), true)
+        .unwrap();
+    entered.recv_timeout(Duration::from_secs(3)).unwrap();
+    // Drop any earlier observations from before the gated cycle.
+    while f.events.try_recv().is_ok() {}
+    f.apply();
+    resume.send(()).unwrap();
+    let stale = f.observation(|o| o.revision == ready.revision);
+    assert!(stale.observation.known().is_some());
+    assert!(stale.mix_publications.is_empty());
+    let current =
+        f.observation(|o| o.revision == f.revision && o.mix_publications.contains_key(&mix));
+    assert_eq!(current.mix_publications[&mix], ready.mix_publications[&mix]);
+}
+
+#[test]
 fn last_moment_server_restart_refuses_teardown_module_cleanup() {
     let mut f = Fixture::new();
     f.app("music", "Music");

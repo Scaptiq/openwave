@@ -119,6 +119,12 @@ jobs:
             --plugin-worker "$GITHUB_WORKSPACE/target/release/openwave-plugin-live" \
             --plugin-fixture "$GITHUB_WORKSPACE/target/debug/libopenwave_plugin_fixture.so" \
             --case plugin-editor
+      - name: Verify five Wave Cast mixes in both directions
+        run: |
+          mkdir "$RUNNER_TEMP/wavecast-evidence"
+          bash packaging/smoke-wavecast.sh "$RUNNER_TEMP/openwave-stage" \
+            "$GITHUB_WORKSPACE/target/release/examples/wavecast-peer-smoke" \
+            "$RUNNER_TEMP/wavecast-evidence" 5
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -130,4 +136,6 @@ jobs:
             !${{ runner.temp }}/soundboard-backup-evidence/bin/**
             ${{ runner.temp }}/plugin-editor-evidence/
             !${{ runner.temp }}/plugin-editor-evidence/bin/**
+            ${{ runner.temp }}/wavecast-evidence/
+            !${{ runner.temp }}/wavecast-evidence/*.key
           if-no-files-found: warn

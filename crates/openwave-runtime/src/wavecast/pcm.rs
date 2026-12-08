@@ -1,0 +1,173 @@
+//! Bounded PCM pipes to one PipeWire node incarnation. Only the local
+//! mixer/test harness supplies node identities; they never come from the peer.
+use crate::{paths::RuntimePaths, process::OwnedChild};
+use openwave_core::{
+    model::{NodeIdentity, OperationError, Result},
+    wavecast::{FRAMES_PER_PACKET, SAMPLE_RATE, StereoBlock},
+};
+use std::{
+    io::{ErrorKind, Read, Write},
+    os::fd::AsFd,
+    process::{ChildStdin, ChildStdout, Stdio},
+};
+
+const PCM_BYTES: usize = FRAMES_PER_PACKET * 2 * size_of::<f32>();
+
+#[derive(Clone, Copy)]
+enum Direction {
+    Capture,
+    Playback,
+}
+
+fn arguments(direction: Direction, target: &NodeIdentity, raw: bool) -> Result<Vec<String>> {
+    let serial = target
+        .object_serial
+        .parse::<u64>()
+        .ok()
+        .filter(|serial| *serial != 0)
+        .ok_or_else(|| OperationError::invalid("Wave Cast requires a PipeWire node serial"))?;
+    let (mode, suffix) = match direction {
+        Direction::Capture => ("--record", "capture"),
+        Direction::Playback => ("--playback", "receive"),
+    };
+    let properties = serde_json::json!({
+        "node.name": format!("openwave_wavecast_{suffix}_{}", uuid::Uuid::new_v4().simple()),
+        "node.description": "OpenWave Wave Cast",
+        "node.dont-fallback": true,
+        "node.dont-move": true,
+        "node.dont-reconnect": true,
+        "application.name": "OpenWave",
+    });
+    let mut args = vec![
+        mode.into(),
+        "--target".into(),
+        serial.to_string(),
+        "--rate".into(),
+        SAMPLE_RATE.to_string(),
+        "--channels".into(),
+        "2".into(),
+        "--format".into(),
+        "f32".into(),
+        "--latency".into(),
+        "10ms".into(),
+        "--properties".into(),
+        properties.to_string(),
+        "-".into(),
+    ];
+    if raw {
+        args.insert(1, "--raw".into());
+    }
+    Ok(args)
+}
+
+fn nonblocking(fd: impl AsFd) -> Result<()> {
+    let flags = rustix::fs::fcntl_getfl(&fd).map_err(std::io::Error::from)?;
+    rustix::fs::fcntl_setfl(&fd, flags | rustix::fs::OFlags::NONBLOCK)
+        .map_err(std::io::Error::from)?;
+    Ok(())
+}
+
+pub(super) struct Capture {
+    child: OwnedChild,
+    output: ChildStdout,
+    bytes: [u8; PCM_BYTES],
+    offset: usize,
+}
+
+impl Capture {
+    pub(super) fn spawn(paths: &RuntimePaths, target: &NodeIdentity, raw: bool) -> Result<Self> {
+        let args = arguments(Direction::Capture, target, raw)?;
+        let mut child = OwnedChild::spawn_in(paths, "pw-cat", &args, Stdio::piped())?;
+        let output = child
+            .take_stdout()
+            .ok_or_else(|| OperationError::unavailable("Wave Cast capture pipe unavailable"))?;
+        nonblocking(&output)?;
+        Ok(Self {
+            child,
+            output,
+            bytes: [0; PCM_BYTES],
+            offset: 0,
+        })
+    }
+
+    /// Short reads retain their exact byte position until a complete stereo block.
+    pub(super) fn next(&mut self) -> Result<Option<StereoBlock>> {
+        while self.offset < PCM_BYTES {
+            match self.output.read(&mut self.bytes[self.offset..]) {
+                Ok(0) => {
+                    let status = self.child.try_wait()?;
+                    return Err(OperationError::unavailable(format!(
+                        "Wave Cast capture closed: {status:?}"
+                    )));
+                }
+                Ok(read) => self.offset += read,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(None),
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let mut samples = [[0.0; 2]; FRAMES_PER_PACKET];
+        for (sample, bytes) in samples.iter_mut().flatten().zip(self.bytes.chunks_exact(4)) {
+            *sample = f32::from_ne_bytes(bytes.try_into().expect("float width"));
+        }
+        self.offset = 0;
+        Ok(Some(samples))
+    }
+}
+
+pub(super) struct Playback {
+    child: OwnedChild,
+    input: ChildStdin,
+    bytes: [u8; PCM_BYTES],
+    offset: usize,
+}
+
+impl Playback {
+    pub(super) fn spawn(paths: &RuntimePaths, target: &NodeIdentity, raw: bool) -> Result<Self> {
+        let args = arguments(Direction::Playback, target, raw)?;
+        let mut child = OwnedChild::spawn_with_stdin_in(paths, "pw-cat", &args, Stdio::null())?;
+        let input = child
+            .take_stdin()
+            .ok_or_else(|| OperationError::unavailable("Wave Cast playback pipe unavailable"))?;
+        nonblocking(&input)?;
+        Ok(Self {
+            child,
+            input,
+            bytes: [0; PCM_BYTES],
+            offset: PCM_BYTES,
+        })
+    }
+
+    /// Keep a single partial block. Never enqueue an unbounded local backlog
+    /// or append a new block to a truncated float/stereo frame.
+    pub(super) fn write(&mut self, samples: &StereoBlock) -> Result<bool> {
+        self.flush_pending()?;
+        if self.offset != PCM_BYTES {
+            return Ok(false);
+        }
+        for (sample, bytes) in samples.iter().flatten().zip(self.bytes.chunks_exact_mut(4)) {
+            bytes.copy_from_slice(&sample.to_ne_bytes());
+        }
+        self.offset = 0;
+        self.flush_pending()?;
+        Ok(true)
+    }
+
+    fn flush_pending(&mut self) -> Result<()> {
+        while self.offset < PCM_BYTES {
+            match self.input.write(&self.bytes[self.offset..]) {
+                Ok(0) => {
+                    let status = self.child.try_wait()?;
+                    return Err(OperationError::unavailable(format!(
+                        "Wave Cast playback closed: {status:?}"
+                    )));
+                }
+                Ok(written) => self.offset += written,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+}

@@ -501,6 +501,7 @@ impl Controller {
     }
     fn refresh_desired(&mut self) {
         self.view.soundboard_output = None;
+        self.view.wavecast_routes = None;
         self.view.revision = self.view.revision.saturating_add(1);
         self.view.desired = Arc::new(self.store.desired());
         self.view.preferences = Arc::new(self.store.preferences.value().clone());
@@ -1117,6 +1118,27 @@ impl Controller {
                 self.graph_observation = graph.observation;
                 self.graph_revision = self.graph_observation.known().map(|_| graph.revision);
                 let known = self.graph_observation.known().is_some();
+                self.view.wavecast_routes =
+                    if !self.frozen && known && graph.revision == self.routing_revision {
+                        Some(Arc::new(WaveCastRoutes {
+                            observed_at: graph.observed_at,
+                            publications: std::mem::take(&mut graph.mix_publications),
+                            inputs: graph
+                                .source_inputs
+                                .iter()
+                                .filter(|(id, _)| {
+                                    self.view
+                                        .desired
+                                        .sources
+                                        .get(*id)
+                                        .is_some_and(Source::is_wavecast_input)
+                                })
+                                .map(|(id, identity)| (id.clone(), identity.clone()))
+                                .collect(),
+                        }))
+                    } else {
+                        None
+                    };
                 self.view.soundboard_output =
                     if !self.frozen && known && graph.revision == self.routing_revision {
                         self.soundboard

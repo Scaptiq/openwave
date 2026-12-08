@@ -21,5 +21,6 @@ pub mod setup;
 pub mod soundboard;
 pub mod store;
 pub mod uninstall;
+pub mod wavecast;
 
 pub use openwave_core::VERSION;

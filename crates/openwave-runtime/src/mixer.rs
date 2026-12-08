@@ -85,6 +85,9 @@ fn same_binding(left: &CaptureBinding, right: &CaptureBinding) -> bool {
 #[derive(Clone, Debug)]
 pub struct MixerObservation {
     pub observation: Observation<()>,
+    /// Clock when the graph query began, rather than when a queued observation
+    /// was later consumed by the controller.
+    pub observed_at: Instant,
     pub captures: Vec<CaptureSnapshot>,
     pub streams: Vec<StreamSnapshot>,
     pub outputs: Vec<OutputSnapshot>,
@@ -92,6 +95,10 @@ pub struct MixerObservation {
     pub meter_targets: Vec<MeterTarget>,
     pub errors: Vec<OperationIssue>,
     pub mix_identities: IndexMap<MixId, NodeIdentity>,
+    /// Proven post-master capture publications. These are the owned output
+    /// nodes, not the mixer sinks or the loopbacks' capture-side inputs.
+    /// Valid only for this known graph observation and desired-state revision.
+    pub mix_publications: IndexMap<MixId, NodeIdentity>,
     /// Proven owned application-channel inputs for injected audio, before DSP
     /// and per-mix sends. Never authorize a write from an unknown observation.
     pub source_inputs: IndexMap<SourceId, NodeIdentity>,
@@ -104,6 +111,7 @@ impl Default for MixerObservation {
     fn default() -> Self {
         Self {
             observation: Observation::Unknown(unavailable("Graph has not been observed")),
+            observed_at: Instant::now(),
             captures: Vec::new(),
             streams: Vec::new(),
             outputs: Vec::new(),
@@ -111,6 +119,7 @@ impl Default for MixerObservation {
             meter_targets: Vec::new(),
             errors: Vec::new(),
             mix_identities: IndexMap::new(),
+            mix_publications: IndexMap::new(),
             source_inputs: IndexMap::new(),
             silent_sources: HashMap::new(),
             revision: 0,
@@ -186,6 +195,30 @@ impl GraphSnapshot {
                 .and_then(Value::as_str)
                 == Some(owner)
         })
+    }
+
+    fn mapped_links(&self, source: u32, target: u32) -> Vec<(u32, u32)> {
+        let outputs: Vec<_> = self
+            .ports
+            .iter()
+            .filter(|p| p.node == source && p.output)
+            .collect();
+        if outputs.is_empty() {
+            return Vec::new();
+        }
+        self.ports
+            .iter()
+            .filter(|p| p.node == target && !p.output)
+            .enumerate()
+            .map(|(index, dest)| {
+                let origin = outputs
+                    .iter()
+                    .copied()
+                    .find(|p| !p.channel.is_empty() && p.channel == dest.channel)
+                    .unwrap_or(outputs[index % outputs.len()]);
+                (origin.id, dest.id)
+            })
+            .collect()
     }
     pub fn core_cookie(objects: &Value) -> Result<u32> {
         let objects = objects
@@ -1077,6 +1110,10 @@ struct Master {
     emitted: Option<(f64, bool)>,
     emitted_revision: Option<u64>,
 }
+struct Reconciled {
+    silence_blocked: HashSet<SourceId>,
+    mix_publications: IndexMap<MixId, NodeIdentity>,
+}
 struct Reconciler {
     backend: Box<dyn GraphBackend>,
     readiness: CaptureReadiness,
@@ -1314,6 +1351,7 @@ impl Reconciler {
         self.revision = Some(revision);
     }
     fn cycle(&mut self) {
+        let observed_at = Instant::now();
         self.pending_masters.clear();
         self.discovery_error = None;
         let result = self.backend.snapshot();
@@ -1322,6 +1360,7 @@ impl Reconciler {
             Err(error) => {
                 let mut observation = self.last.clone();
                 observation.observation = Observation::Unknown(error.clone());
+                observation.mix_publications.clear();
                 observation.source_inputs.clear();
                 observation.silent_sources.clear();
                 for capture in &mut observation.captures {
@@ -1338,7 +1377,7 @@ impl Reconciler {
             None
         } else {
             match self.reconcile(&mut graph, &mut errors) {
-                Ok(blocked) => Some(blocked),
+                Ok(reconciled) => Some(reconciled),
                 Err(error) => {
                     errors.push(issue("routing", error));
                     None
@@ -1348,6 +1387,7 @@ impl Reconciler {
         if let Some(error) = self.discovery_error.take() {
             let mut observation = self.last.clone();
             observation.observation = Observation::Unknown(error.clone());
+            observation.mix_publications.clear();
             observation.source_inputs.clear();
             observation.silent_sources.clear();
             for capture in &mut observation.captures {
@@ -1367,7 +1407,7 @@ impl Reconciler {
                     .map(|node| (id.clone(), node.identity.clone()))
             })
             .collect();
-        let source_inputs = if reconciled.is_some() {
+        let mut source_inputs = if reconciled.is_some() {
             self.desired
                 .sources
                 .iter()
@@ -1387,9 +1427,15 @@ impl Reconciler {
         } else {
             IndexMap::new()
         };
-        let silent_sources = reconciled.map_or_else(HashMap::new, |blocked| {
-            self.silent_sources(&graph, &blocked)
-        });
+        let (silent_sources, mut mix_publications) = reconciled.map_or_else(
+            || (HashMap::new(), IndexMap::new()),
+            |result| {
+                (
+                    self.silent_sources(&graph, &result.silence_blocked),
+                    result.mix_publications,
+                )
+            },
+        );
         // Reconciliation can block while a newer intent arrives. Mask those samples too,
         // not just captures written by this cycle.
         let control = self
@@ -1397,6 +1443,16 @@ impl Reconciler {
             .control
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        if control.stopped
+            || self.revision != Some(control.revision)
+            || !control
+                .desired
+                .as_ref()
+                .is_some_and(|desired| Arc::ptr_eq(desired, &self.desired))
+        {
+            mix_publications.clear();
+            source_inputs.clear();
+        }
         for capture in &mut graph.captures {
             if control.capture_requests.contains_key(&capture.node_name) {
                 capture.muted = Observation::Unknown(unavailable(
@@ -1406,12 +1462,14 @@ impl Reconciler {
         }
         self.last = MixerObservation {
             observation: Observation::Known(()),
+            observed_at,
             captures: graph.captures.clone(),
             streams: graph.streams.clone(),
             outputs: graph.outputs.clone(),
             default_sink: graph.default_sink.clone(),
             meter_targets,
             mix_identities,
+            mix_publications,
             source_inputs,
             silent_sources,
             errors,
@@ -1772,33 +1830,58 @@ impl Reconciler {
         let (Some(source), Some(target)) = (graph.identity(source), graph.identity(target)) else {
             return Ok(false);
         };
-        let outputs: Vec<_> = graph
-            .ports
-            .iter()
-            .filter(|p| p.node == source.id && p.output)
-            .cloned()
-            .collect();
-        let inputs: Vec<_> = graph
-            .ports
-            .iter()
-            .filter(|p| p.node == target.id && !p.output)
-            .cloned()
-            .collect();
-        if outputs.is_empty() || inputs.is_empty() {
+        let links = graph.mapped_links(source.id, target.id);
+        if links.is_empty() {
             return Ok(false);
         }
-        for (index, dest) in inputs.iter().enumerate() {
-            let origin = outputs
-                .iter()
-                .find(|p| !p.channel.is_empty() && p.channel == dest.channel)
-                .unwrap_or(&outputs[index % outputs.len()]);
-            let edge = (origin.id, dest.id);
+        for edge in links {
             if !graph.links.contains(&edge) {
                 self.backend.link(edge.0, edge.1)?;
                 graph.links.insert(edge);
             }
         }
         Ok(true)
+    }
+    fn observed_publication(
+        &self,
+        graph: &GraphSnapshot,
+        mix: &MixId,
+        key: &RouteKey,
+        spec: &RouteSpec,
+    ) -> Option<NodeIdentity> {
+        let master = self.masters.get(mix)?;
+        if !master.confirmed || master.identity != spec.source {
+            return None;
+        }
+        let route = self.routes.get(key).filter(|route| route.spec == *spec)?;
+        let output = graph.owned(&route.name, &route.owner)?;
+        if output.properties.get("media.class").and_then(Value::as_str) != Some("Audio/Source")
+            || !graph
+                .ports
+                .iter()
+                .any(|port| port.node == output.id && port.output)
+        {
+            return None;
+        }
+        let (applied, level, muted) = route.applied.as_ref()?;
+        if *applied != output.identity || *level != 1.0 || *muted {
+            return None;
+        }
+        let intake = graph.owned(&format!("{}_cap", route.name), &route.owner)?;
+        let master_node = graph.identity(&master.identity)?;
+        let links = graph.mapped_links(master_node.id, intake.id);
+        // Inspect before calling route(): a newly requested link is not yet a
+        // graph observation. Each capture input must have only its expected
+        // master feed, with no external stream summed into the publication.
+        (!links.is_empty()
+            && links.iter().all(|edge| {
+                graph.links.contains(edge)
+                    && graph
+                        .links
+                        .iter()
+                        .all(|other| other.1 != edge.1 || other == edge)
+            }))
+        .then(|| output.identity.clone())
     }
     fn drop_route(&mut self, key: &RouteKey) -> Result<()> {
         if let Some(route) = self.routes.get_mut(key) {
@@ -2142,9 +2225,10 @@ impl Reconciler {
         &mut self,
         graph: &mut GraphSnapshot,
         errors: &mut Vec<OperationIssue>,
-    ) -> Result<HashSet<SourceId>> {
+    ) -> Result<Reconciled> {
         let desired = self.desired.clone();
         let mut silence_blocked = HashSet::new();
+        let mut mix_publications = IndexMap::new();
         if self.definitions.as_ref() != Some(&desired.mixes) {
             self.backend.write_definitions(&desired.mixes)?;
             self.definitions = Some(desired.mixes.clone());
@@ -2448,10 +2532,15 @@ impl Reconciler {
                 target: None,
                 description: Some(mix.description.clone()),
             };
-            if let Err(error) =
-                self.route(graph, key, spec, routing::mix_capture_name(id), 1.0, false)
-            {
-                errors.push(issue(format!("capture:{id}"), error));
+            let observed = self.observed_publication(graph, id, &key, &spec);
+            match self.route(graph, key, spec, routing::mix_capture_name(id), 1.0, false) {
+                Ok(true) => {
+                    if let Some(identity) = observed {
+                        mix_publications.insert(id.clone(), identity);
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => errors.push(issue(format!("capture:{id}"), error)),
             }
             let choices: Vec<&str> = desired
                 .matrix
@@ -2503,7 +2592,10 @@ impl Reconciler {
         let kept = wanted_sinks.clone();
         wanted_sinks.extend(self.restore_streams(graph, &wanted_moves, &kept, errors));
         self.cleanup_sinks(&wanted_sinks, errors, 1)?;
-        Ok(silence_blocked)
+        Ok(Reconciled {
+            silence_blocked,
+            mix_publications,
+        })
     }
     fn restore_streams(
         &mut self,

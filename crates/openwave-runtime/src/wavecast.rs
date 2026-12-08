@@ -1,0 +1,359 @@
+//! Network audio between explicitly configured OpenWave peers.
+mod pcm;
+pub mod transport;
+
+use crate::paths::RuntimePaths;
+use openwave_core::{
+    model::{AppSnapshot, ErrorCode, MixId, NodeIdentity, OperationError, Result, SourceId},
+    wavecast::{
+        DATAGRAM_BYTES, FRAMES_PER_PACKET, MAX_STREAMS, MediaPacket, Playout, Receiver, SAMPLE_RATE,
+    },
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use transport::Peer;
+
+const PROTOCOL: &str = "openwave-pcm-v1";
+const WITNESS_AGE: Duration = Duration::from_secs(3);
+const ROUTE_CHECK: Duration = Duration::from_millis(100);
+const BLOCK_INTERVAL: Duration =
+    Duration::from_micros(FRAMES_PER_PACKET as u64 * 1_000_000 / SAMPLE_RATE as u64);
+
+/// Explicit mix-to-channel assignments for one paired peer. Ordering is the
+/// wire lane assignment and does not change until the connection is replaced.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AudioPlan {
+    pub send: Vec<MixId>,
+    pub receive: Vec<ReceiveMix>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiveMix {
+    pub remote_mix: MixId,
+    pub input: SourceId,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Offer {
+    protocol: String,
+    send: Vec<MixId>,
+    receive: Vec<MixId>,
+}
+
+impl AudioPlan {
+    fn offer(&self) -> Result<Offer> {
+        let distinct = |len, unique| len <= MAX_STREAMS && unique == len;
+        if self.send.is_empty() && self.receive.is_empty()
+            || !distinct(
+                self.send.len(),
+                self.send.iter().collect::<HashSet<_>>().len(),
+            )
+            || !distinct(
+                self.receive.len(),
+                self.receive
+                    .iter()
+                    .map(|lane| &lane.input)
+                    .collect::<HashSet<_>>()
+                    .len(),
+            )
+            || !distinct(
+                self.receive.len(),
+                self.receive
+                    .iter()
+                    .map(|lane| &lane.remote_mix)
+                    .collect::<HashSet<_>>()
+                    .len(),
+            )
+        {
+            return Err(OperationError::invalid(
+                "Wave Cast requires unique mixes and receive channels, with up to five per direction",
+            ));
+        }
+        Ok(Offer {
+            protocol: PROTOCOL.into(),
+            send: self.send.clone(),
+            receive: self
+                .receive
+                .iter()
+                .map(|lane| lane.remote_mix.clone())
+                .collect(),
+        })
+    }
+
+    fn ports(&self, snapshot: &AppSnapshot) -> Result<Ports> {
+        let witness = snapshot
+            .wavecast_routes
+            .as_ref()
+            .filter(|routes| routes.observed_at.elapsed() <= WITNESS_AGE)
+            .ok_or_else(|| OperationError::unavailable("Wave Cast audio routes are not current"))?;
+        // Forbid configured direct returns even while the receive channel or
+        // send is muted. A scene/mute change cannot silently enable feedback.
+        for lane in &self.receive {
+            if !snapshot
+                .desired
+                .sources
+                .get(&lane.input)
+                .is_some_and(|source| source.is_wavecast_input())
+            {
+                return Err(OperationError::invalid(
+                    "Wave Cast requires an exclusive receive channel",
+                ));
+            }
+            if self
+                .send
+                .iter()
+                .any(|mix| snapshot.desired.matrix.cell(&lane.input, mix).volume > 0.0)
+            {
+                return Err(OperationError::invalid(
+                    "A received Wave Cast channel is routed back to the same peer",
+                ));
+            }
+        }
+        let missing =
+            || OperationError::unavailable("A selected Wave Cast audio endpoint is unavailable");
+        Ok(Ports {
+            outbound: self
+                .send
+                .iter()
+                .map(|mix| witness.publications.get(mix).cloned().ok_or_else(missing))
+                .collect::<Result<_>>()?,
+            inbound: self
+                .receive
+                .iter()
+                .map(|lane| witness.inputs.get(&lane.input).cloned().ok_or_else(missing))
+                .collect::<Result<_>>()?,
+        })
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct Ports {
+    outbound: Vec<NodeIdentity>,
+    inbound: Vec<NodeIdentity>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AudioStats {
+    pub sent: u64,
+    pub received: u64,
+    pub lost_at_playout: u64,
+    pub unavailable_playback_pipe: u64,
+    pub discarded_datagrams: u64,
+}
+
+/// Run a bidirectional authenticated audio session for the supplied route
+/// assignments. Call from an owned background Tokio worker, never GTK's or
+/// the controller's event loop. The caller retains the QUIC endpoint.
+pub async fn run_audio(
+    peer: &Peer,
+    paths: &RuntimePaths,
+    plan: &AudioPlan,
+    snapshot: impl Fn() -> Arc<AppSnapshot>,
+    cancel: &AtomicBool,
+) -> Result<AudioStats> {
+    let result = run_audio_inner(peer, paths, plan, snapshot, cancel).await;
+    peer.close("OpenWave audio session ended");
+    result
+}
+
+async fn run_audio_inner(
+    peer: &Peer,
+    paths: &RuntimePaths,
+    plan: &AudioPlan,
+    snapshot: impl Fn() -> Arc<AppSnapshot>,
+    cancel: &AtomicBool,
+) -> Result<AudioStats> {
+    let cancelled = || cancel.load(Ordering::Acquire);
+    if cancelled() {
+        return Err(OperationError::new(
+            ErrorCode::Cancelled,
+            "Wave Cast cancelled",
+        ));
+    }
+    let offer = plan.offer()?;
+    let ports = plan.ports(&snapshot())?;
+    if peer
+        .max_datagram_size()
+        .is_none_or(|size| size < DATAGRAM_BYTES)
+    {
+        return Err(OperationError::unavailable(
+            "The peer path cannot carry Wave Cast audio datagrams",
+        ));
+    }
+    peer.send_control(&serde_json::to_vec(&offer)?)
+        .await
+        .map_err(transport_error)?;
+    let remote: Offer =
+        serde_json::from_slice(&peer.receive_control().await.map_err(transport_error)?)?;
+    if remote.protocol != PROTOCOL || remote.send != offer.receive || remote.receive != offer.send {
+        return Err(OperationError::invalid(
+            "Wave Cast mix assignments do not match at the two peers",
+        ));
+    }
+    if plan.ports(&snapshot())? != ports {
+        return Err(route_changed());
+    }
+    let raw = crate::audio::pw_cat_raw_supported()?;
+    let mut capture = ports
+        .outbound
+        .iter()
+        .map(|target| pcm::Capture::spawn(paths, target, raw))
+        .collect::<Result<Vec<_>>>()?;
+    let mut playback = ports
+        .inbound
+        .iter()
+        .map(|target| pcm::Playback::spawn(paths, target, raw))
+        .collect::<Result<Vec<_>>>()?;
+    if plan.ports(&snapshot())? != ports {
+        return Err(route_changed());
+    }
+    let mut stats = AudioStats::default();
+    let mut recv = Receiver::new();
+    let mut sequence = [0u32; MAX_STREAMS];
+    let mut tick = tokio::time::interval(BLOCK_INTERVAL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut checked = Instant::now();
+    let silence = [[0.0; 2]; FRAMES_PER_PACKET];
+    loop {
+        tokio::select! {
+            biased;
+            _ = tick.tick() => {
+                if cancelled() {
+                    return Ok(stats);
+                }
+                if checked.elapsed() >= ROUTE_CHECK {
+                    if plan.ports(&snapshot())? != ports {
+                        return Err(route_changed());
+                    }
+                    checked = Instant::now();
+                }
+                for (slot, input) in capture.iter_mut().enumerate() {
+                    // PipeWire batches several media packets per graph quantum.
+                    // Bound the work on a burst so receives and playout still run.
+                    for _ in 0..4 {
+                        let Some(samples) = input.next()? else { break };
+                        let packet = MediaPacket { stream: slot as u8, sequence: sequence[slot], samples };
+                        let bytes = packet.encode().map_err(|error| OperationError::invalid(error.to_string()))?;
+                        peer.send_datagram(&bytes).map_err(transport_error)?;
+                        sequence[slot] = sequence[slot].wrapping_add(1);
+                        stats.sent += 1;
+                    }
+                }
+                for (slot, output) in playback.iter_mut().enumerate() {
+                    let state = recv.playout(slot as u8).map_err(|error| OperationError::invalid(error.to_string()))?;
+                    let block = match &state {
+                        Playout::Audio(samples) => samples,
+                        Playout::Waiting => &silence,
+                        Playout::Concealed => {
+                            stats.lost_at_playout += 1;
+                            &silence
+                        }
+                    };
+                    if !output.write(block)? {
+                        stats.unavailable_playback_pipe += 1;
+                    }
+                }
+            }
+            result = peer.read_datagram() => {
+                if let Some(bytes) = result.map_err(transport_error)? {
+                    match MediaPacket::decode(&bytes) {
+                        Ok(packet) if usize::from(packet.stream) < playback.len() => {
+                            if matches!(recv.enqueue(packet), Ok(openwave_core::wavecast::Enqueue::Queued)) {
+                                stats.received += 1;
+                            } else {
+                                stats.discarded_datagrams += 1;
+                            }
+                        }
+                        _ => stats.discarded_datagrams += 1,
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn route_changed() -> OperationError {
+    OperationError::new(
+        ErrorCode::Identity,
+        "A Wave Cast node was replaced or the PipeWire server restarted",
+    )
+}
+
+fn transport_error(error: transport::TransportError) -> OperationError {
+    OperationError::unavailable(format!("Wave Cast transport: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openwave_core::model::{DesiredState, LevelState, Source, SourceKind, WaveCastRoutes};
+
+    #[test]
+    fn receive_channels_require_live_exclusive_intakes_and_cannot_feed_the_same_peer() {
+        let mix = MixId::new("program").unwrap();
+        let input = SourceId::new("wavecast_input").unwrap();
+        let mut source = Source::wavecast_input("Peer mix".into());
+        source.id = input.clone();
+        let mut desired = DesiredState::default();
+        desired.sources.insert(input.clone(), source);
+        let plan = AudioPlan {
+            send: vec![mix.clone()],
+            receive: vec![ReceiveMix {
+                remote_mix: mix.clone(),
+                input: input.clone(),
+            }],
+        };
+        let node = |serial: u32| NodeIdentity {
+            server_cookie: 12,
+            object_serial: serial.to_string(),
+        };
+        let mut snapshot = AppSnapshot {
+            desired: Arc::new(desired),
+            wavecast_routes: Some(Arc::new(WaveCastRoutes {
+                observed_at: Instant::now(),
+                publications: [(mix.clone(), node(20))].into_iter().collect(),
+                inputs: [(input.clone(), node(30))].into_iter().collect(),
+            })),
+            ..Default::default()
+        };
+        assert!(plan.ports(&snapshot).is_ok());
+
+        Arc::make_mut(&mut snapshot.desired).matrix.cells.insert(
+            format!("{input}.{mix}"),
+            LevelState {
+                volume: 0.5,
+                muted: true,
+                extra: Default::default(),
+            },
+        );
+        assert_eq!(
+            plan.ports(&snapshot).err().unwrap().code,
+            ErrorCode::Invalid
+        );
+        let desired = Arc::make_mut(&mut snapshot.desired);
+        desired.matrix.cells.clear();
+        desired.sources.insert(
+            input,
+            Source::new("Ordinary application".into(), SourceKind::App),
+        );
+        assert_eq!(
+            plan.ports(&snapshot).err().unwrap().code,
+            ErrorCode::Invalid
+        );
+        snapshot.wavecast_routes = None;
+        assert_eq!(
+            plan.ports(&snapshot).err().unwrap().code,
+            ErrorCode::Unavailable
+        );
+    }
+}

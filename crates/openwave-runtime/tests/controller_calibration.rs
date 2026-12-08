@@ -136,6 +136,8 @@ impl Fixture {
                 meter_targets: Vec::new(),
                 errors: Vec::new(),
                 mix_identities: Default::default(),
+                observed_at: std::time::Instant::now(),
+                mix_publications: Default::default(),
                 silent_sources: Default::default(),
                 revision: self.handle.snapshot().revision,
             }))

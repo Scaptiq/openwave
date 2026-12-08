@@ -230,6 +230,8 @@ impl Fixture {
                     default_sink: None,
                     meter_targets: vec![],
                     mix_identities: IndexMap::new(),
+                    observed_at: std::time::Instant::now(),
+                    mix_publications: IndexMap::new(),
                     silent_sources: Default::default(),
                     errors: vec![],
                     revision: self.handle.snapshot().revision,

@@ -46,8 +46,9 @@ after an application restart. The Soundboard media export and recovery case
 also passes with native dialogs and continuous PCM during export.
 
 Major remaining work includes additional localization, complete OBS pre-update
-backup and source/scene restoration, network mix transport, MyInstants,
-additional Stream Deck controls, broader native VST3 compatibility, hardware
+backup and source/scene restoration, desktop Wave Cast pairing and remote mixer
+control, MyInstants, additional Stream Deck controls, broader native VST3
+compatibility, hardware
 VST reinsertion and monitor-point selection, and full physical MK.2 validation.
 Software tests and an extra MicrophoneFX source do not complete those items.
 
@@ -874,7 +875,7 @@ adds capabilities beyond the initial baseline:
 | Soundboard | Installed Linux acceptance covers import, trim/fades, playback modes, categories/order, shuffle, progress, foreground shortcuts, waveform/drag, thumbnails and undo/redo. Schema-2 media/artwork backup now also passes actual installed native-dialog export, cancelled preview, confirmed restore, restart and cold playback after original/cache removal. Background shortcuts use the XDG GlobalShortcuts portal; private-bus tests pass, while actual desktop/backend acceptance remains required. Stream Deck and MyInstants remain incomplete. See `SOUNDBOARD.md` for scoped evidence. |
 | Smart Switch | User-ordered output preference with automatic disconnect/reconnect selection. Explicit output lists alone do not satisfy this. |
 | Audio Flow | Interactive signal tracing and routing/mute/double-monitoring explanations are implemented. Core tests and the isolated GTK interaction case pass under Linux. Physical-device explanation accuracy and wider graph/topology acceptance remain required. |
-| Wave Cast | Bidirectional network transport of five mixes and remote configuration. A separate paid Elgato component; equivalent functionality remains an explicit gap. |
+| Wave Cast | OpenWave-to-OpenWave QUIC audio carries five stereo mixes in both directions. The private two-server PCM run checks all 20 receive channels at once. Desktop session setup, remote mixer edits, cross-host validation and official protocol interoperability remain open. |
 | Backup/restore | Automatic and manual complete configuration snapshots, including upgrade recovery. Scenes alone are insufficient. |
 | OBS integration | Audio backup, preview and verified restoration through OBS WebSocket cover existing audio sources and PulseAudio device relinking. Opt-in keyring startup and private automatic history are implemented. Source recreation, pre-update hooks and wider scene/filter audio restoration remain open. See the latest acceptance section for validation scope. |
 | Monitor selection and layout | Explicit listening-mix/output controls and Matrix/CompactVertical/CompactHorizontal layouts are implemented. Core, Linux controller and isolated GTK layout tests pass; broader visual/device acceptance remains required. |
@@ -1881,3 +1882,27 @@ source readback, both relative edit directions, unchanged native editor
 route identity through save and PCM recall after app restart. Pinned workspace
 all-target checks and the focused GTK cases passed. The full StreamController
 host and a physical deck were outside these runs.
+
+## Bidirectional Wave Cast PCM transport — 2026-12-08
+
+The network worker binds an explicit address and authenticates both peers
+against exact pinned TLS certificates. A reliable control exchange agrees on
+the lane assignments before the peers start audio. Five independent stereo
+lanes per direction use bounded 48 kHz PCM datagrams with reorder buffers and
+silence for missing blocks. Port identity and freshness come from the local
+PipeWire mixer. Outgoing ports require an exclusive, verified feed from the
+post-master mix. Incoming packets go to designated receive inputs which
+cannot claim applications. The worker rejects routing a receive channel into
+one of the same peer's outgoing mixes.
+
+`packaging/smoke-wavecast.sh` runs two independent device-free PipeWire/Pulse
+and D-Bus instances inside an isolated namespace. The CachyOS run at
+`target/evidence/wavecast-pipewire.KkG2Kl` passed five simultaneous stereo
+mixes in each direction. All 20 captured channels matched their distinct
+frequencies and RMS levels across two seconds of 10 ms measurement windows.
+The workers reported no concealed blocks or local playback backpressure.
+
+This verifies the OpenWave-to-OpenWave audio engine on a private loopback
+network. Desktop pairing controls, remote mixer commands, independent hosts
+and clocks, cross-network recovery and compatibility with Elgato receivers
+remain separate acceptance work.

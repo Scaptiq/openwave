@@ -228,6 +228,22 @@ pub struct Source {
 }
 pub type Sources = IndexMap<SourceId, Source>;
 impl Source {
+    /// Wave Cast receive channels use owned application intakes with no
+    /// ordinary application claiming, even if a stale matcher is persisted.
+    pub fn is_wavecast_input(&self) -> bool {
+        self.kind == SourceKind::App
+            && self.extra.get("wavecast_receive").and_then(Value::as_bool) == Some(true)
+    }
+
+    pub fn wavecast_input(name: String) -> Self {
+        let mut source = Self::new(name, SourceKind::App);
+        source.icon_name = "network-workgroup-symbolic".into();
+        source
+            .extra
+            .insert("wavecast_receive".into(), Value::Bool(true));
+        source
+    }
+
     pub fn new(name: String, kind: SourceKind) -> Self {
         Self {
             id: SourceId::generate(),
@@ -937,6 +953,8 @@ pub struct AppSnapshot {
     pub soundboard_can_redo: bool,
     pub pending_soundboard_gain: Option<f32>,
     pub soundboard_output: Option<NodeIdentity>,
+    /// Internal local-device witnesses; omitted from remote action snapshots.
+    pub wavecast_routes: Option<Arc<WaveCastRoutes>>,
     pub revision: u64,
     pub desired: Arc<DesiredState>,
     pub units: Arc<Vec<UnitSnapshot>>,
@@ -961,6 +979,13 @@ pub struct AppSnapshot {
     pub setup_phase: SetupPhase,
     pub scene_pending: bool,
 }
+#[derive(Debug)]
+pub struct WaveCastRoutes {
+    pub observed_at: std::time::Instant,
+    pub publications: IndexMap<MixId, NodeIdentity>,
+    pub inputs: IndexMap<SourceId, NodeIdentity>,
+}
+
 impl Default for AppSnapshot {
     fn default() -> Self {
         Self {
@@ -976,6 +1001,7 @@ impl Default for AppSnapshot {
             soundboard_can_undo: false,
             soundboard_can_redo: false,
             soundboard_output: None,
+            wavecast_routes: None,
             soundboard: Observation::Unknown(OperationError::unavailable(
                 "Soundboard library has not been loaded",
             )),

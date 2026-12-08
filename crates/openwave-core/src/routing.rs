@@ -51,7 +51,7 @@ impl NormalizedMatcher {
         let mut bindings: HashMap<String, SourceId> = HashMap::new();
         let mut fallback: Option<SourceId> = None;
         for (id, source) in sources {
-            if source.kind != SourceKind::App {
+            if source.kind != SourceKind::App || source.is_wavecast_input() {
                 continue;
             }
             if source.catch_all() && fallback.as_ref().is_none_or(|current| id < current) {

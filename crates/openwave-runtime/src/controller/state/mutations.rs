@@ -1399,6 +1399,7 @@ impl Controller {
         self.close_plugin_editor();
         self.view.lifecycle = Lifecycle::Frozen;
         self.view.soundboard_output = None;
+        self.view.wavecast_routes = None;
         self.held_captures.clear();
         self.handovers.clear();
         self.cancel_pending(|_| true);
