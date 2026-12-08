@@ -1156,8 +1156,22 @@ impl Controller {
                     );
                 } else {
                     match result {
-                        Ok(state) => {
+                        Ok(mut state) => {
                             if let Some(mut snapshot) = self.units.get(&unit).cloned() {
+                                // Settings readback can omit independently polled MK.2 blocks.
+                                if unit.profile == openwave_core::profiles::ProfileId::WaveXlrMk2
+                                    && let Some(previous) = snapshot.state.known()
+                                {
+                                    state.hardware_status = state
+                                        .hardware_status
+                                        .or_else(|| previous.hardware_status.clone());
+                                    state.hardware_meters = state
+                                        .hardware_meters
+                                        .or_else(|| previous.hardware_meters.clone());
+                                    state.hardware_led = state
+                                        .hardware_led
+                                        .or_else(|| previous.hardware_led.clone());
+                                }
                                 snapshot.state = Observation::Known(state);
                                 self.observe_unit(snapshot);
                             }

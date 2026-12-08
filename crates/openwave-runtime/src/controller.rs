@@ -177,6 +177,10 @@ pub enum AppCommand {
         muted: bool,
         timing: EditTiming,
     },
+    AddMixSend {
+        source: SourceId,
+        mix: MixId,
+    },
     RemoveMixSend {
         source: SourceId,
         mix: MixId,

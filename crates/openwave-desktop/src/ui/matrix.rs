@@ -55,7 +55,7 @@ struct MatrixState {
     updating: Rc<Cell<bool>>,
     rows: RefCell<HashMap<SourceId, SourceRow>>,
     headers: RefCell<HashMap<MixId, MixHeader>>,
-    cells: RefCell<HashMap<(SourceId, MixId), Fader>>,
+    cells: RefCell<HashMap<(SourceId, MixId), MixCell>>,
     source_order: RefCell<Vec<SourceId>>,
     mix_order: RefCell<Vec<MixId>>,
     compact_key: RefCell<Option<(MixerLayout, Option<MixId>, Vec<SourceId>)>>,
@@ -95,6 +95,11 @@ struct SourceRow {
     fx: Option<FxControls>,
     meter_key: String,
 }
+struct MixCell {
+    widget: gtk::Stack,
+    add: gtk::Button,
+    fader: Fader,
+}
 struct MixHeader {
     smart_switch: super::smart_switch::SmartSwitchControls,
     icon: gtk::Box,
@@ -126,6 +131,20 @@ enum MixSourcePicker {
 enum MixSourceChoice {
     Add,
     Remove { level: f64, muted: bool },
+}
+
+impl MixSourceChoice {
+    fn command(self, source: SourceId, mix: MixId) -> AppCommand {
+        match self {
+            Self::Add => AppCommand::AddMixSend { source, mix },
+            Self::Remove { level, muted } => AppCommand::RemoveMixSend {
+                source,
+                mix,
+                expected_level: level,
+                expected_muted: muted,
+            },
+        }
+    }
 }
 
 fn css(widget: &impl IsA<gtk::Widget>, class: &str, enabled: bool) {
@@ -1444,17 +1463,37 @@ impl MatrixState {
             }
         }
     }
-    fn build_cell(self: &Rc<Self>, source: &SourceId, mix: &MixId) -> Fader {
-        let cell = Fader::new(false, &format!("{source} send to {mix}"));
-        cell.widget.add_css_class("openwave-mix-cell");
-        cell.widget.add_css_class("card");
+    fn build_cell(self: &Rc<Self>, source: &SourceId, mix: &MixId) -> MixCell {
+        let widget = gtk::Stack::new();
+        widget.add_css_class("openwave-mix-cell");
+        widget.add_css_class("card");
         // Padding comes from CSS, inside the card: margins here would sit
         // outside it, narrowing the card below its header's width and
         // leaving the percent label flush against the card's edge.
-        cell.widget.set_size_request(220, 64);
-        cell.scale.set_widget_name(&format!("send-{source}-{mix}"));
+        widget.set_size_request(220, 64);
+        let add = gtk::Button::builder()
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .icon_name("list-add-symbolic")
+            .build();
+        add.add_css_class("circular");
+        add.set_widget_name(&format!("add-send-{source}-{mix}"));
+        widget.add_child(&add);
         let (sid, mid, weak) = (source.clone(), mix.clone(), Rc::downgrade(self));
-        cell.connect_changed(LevelMute::FollowLevel, move |change| {
+        add.connect_clicked(move |button| {
+            if let Some(state) = weak.upgrade().filter(|_| button.is_mapped()) {
+                let choice =
+                    mix_source_choice(&state.latest.borrow(), &sid, &mid, MixSourcePicker::Add);
+                if let Some(choice) = choice {
+                    (state.submit)(choice.command(sid.clone(), mid.clone()));
+                }
+            }
+        });
+        let fader = Fader::new(false, &format!("{source} send to {mix}"));
+        fader.scale.set_widget_name(&format!("send-{source}-{mix}"));
+        widget.add_child(&fader.widget);
+        let (sid, mid, weak) = (source.clone(), mix.clone(), Rc::downgrade(self));
+        fader.connect_changed(LevelMute::FollowLevel, move |change| {
             if let Some(state) = weak.upgrade() {
                 let (level, muted, timing) = match change {
                     FaderChange::Level { level, muted } => (level, muted, EditTiming::Debounced),
@@ -1469,7 +1508,7 @@ impl MatrixState {
                 });
             }
         });
-        cell
+        MixCell { widget, add, fader }
     }
     fn build_source(self: &Rc<Self>, source: &Source) -> SourceRow {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -1942,21 +1981,7 @@ impl MatrixState {
                     if current != Some(choice) {
                         return;
                     }
-                    (state.submit)(match choice {
-                        MixSourceChoice::Add => AppCommand::SetCell {
-                            source: source.clone(),
-                            mix: mix.clone(),
-                            level: 1.0,
-                            muted: false,
-                            timing: EditTiming::Immediate,
-                        },
-                        MixSourceChoice::Remove { level, muted } => AppCommand::RemoveMixSend {
-                            source: source.clone(),
-                            mix: mix.clone(),
-                            expected_level: level,
-                            expected_muted: muted,
-                        },
-                    });
+                    (state.submit)(choice.command(source.clone(), mix.clone()));
                 });
                 choices.append(&row);
             }
@@ -2054,9 +2079,33 @@ impl MatrixState {
             let key = format!("{sid}.{mid}");
             let committed = snapshot.desired.matrix.cells.get(&key);
             if let Some(level) = snapshot.pending_cells.get(&key).or(committed) {
-                cell.render(level.volume, level.muted || level.volume == 0.0);
+                let focus_fader = cell.add.has_focus();
+                // A zero-level send still has a fader so moving through zero
+                // never interrupts a drag or a keyboard adjustment.
+                cell.fader
+                    .render(level.volume, level.muted || level.volume == 0.0);
+                cell.widget.set_visible_child(&cell.fader.widget);
+                if focus_fader {
+                    cell.fader.scale.grab_focus();
+                }
             } else {
-                cell.render(0.0, true);
+                let source = &snapshot.desired.sources[sid];
+                let mix = &snapshot.desired.mixes[mid];
+                let add_label = tr_args(
+                    "matrix-add-source-to-mix",
+                    &[("source", &source.name), ("mix", &mix.name)],
+                );
+                if cell.add.tooltip_text().as_deref() != Some(add_label.as_str()) {
+                    cell.add.set_tooltip_text(Some(&add_label));
+                    cell.add
+                        .update_property(&[gtk::accessible::Property::Label(&add_label)]);
+                }
+                let focus_add = cell.fader.scale.has_focus() || cell.fader.mute.has_focus();
+                cell.fader.render(0.0, true);
+                cell.widget.set_visible_child(&cell.add);
+                if focus_add {
+                    cell.add.grab_focus();
+                }
             }
         }
         for (id, header) in self.headers.borrow().iter() {
@@ -2587,6 +2636,118 @@ mod tests {
 
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]
+    fn empty_matrix_send_adds_to_the_selected_mix_and_keeps_zero_faders_editable() {
+        adw::init().expect("private GTK display");
+        gtk::Settings::default()
+            .unwrap()
+            .set_gtk_enable_animations(false);
+        let rig = Rig::new(serde_json::json!({}), vec![]);
+        let submitted = Rc::new(RefCell::new(Vec::new()));
+        let commands = submitted.clone();
+        let view = MatrixView::new(
+            icons(),
+            Rc::new(move |command| commands.borrow_mut().push(command)),
+        );
+        let mut snapshot = (*rig.snapshot()).clone();
+        let mut source = Source::new("Music".into(), SourceKind::App);
+        source.id = SourceId::new("inline_music").unwrap();
+        let source_id = source.id.clone();
+        let personal = MixId::new("personal").unwrap();
+        let record = MixId::new("record").unwrap();
+        let record_key = format!("{source_id}.{record}");
+        let send = |volume, muted| LevelState {
+            volume,
+            muted,
+            ..Default::default()
+        };
+        let desired = Arc::make_mut(&mut snapshot.desired);
+        desired.sources.insert(source_id.clone(), source);
+        desired
+            .matrix
+            .cells
+            .insert(format!("{source_id}.{personal}"), send(0.45, true));
+        view.render(Arc::new(snapshot.clone()));
+
+        let (add, fader, other_fader, cell) = {
+            let cells = view.state.cells.borrow();
+            let other = &cells[&(source_id.clone(), personal)];
+            let record = &cells[&(source_id.clone(), record.clone())];
+            (
+                record.add.clone(),
+                record.fader.clone(),
+                other.fader.clone(),
+                record.widget.clone(),
+            )
+        };
+        let window = adw::Window::builder()
+            .default_width(1280)
+            .default_height(640)
+            .build();
+        window.set_content(Some(&view.widget));
+        window.present();
+        let until = |condition: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            let context = glib::MainContext::default();
+            while !condition() {
+                while context.pending() {
+                    context.iteration(false);
+                }
+                assert!(std::time::Instant::now() < deadline, "matrix send deadline");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        until(&|| add.is_mapped() && other_fader.scale.is_mapped());
+        let width = cell.measure(gtk::Orientation::Horizontal, -1);
+        assert!(!fader.scale.is_mapped());
+        assert_eq!(
+            add.tooltip_text().as_deref(),
+            Some("Add Music to Record Mix")
+        );
+        assert_eq!(other_fader.scale.value(), 0.45);
+        assert!(other_fader.mute.is_active());
+        assert!(add.grab_focus());
+        assert!(submitted.borrow().is_empty());
+        assert!(add.activate());
+        until(&|| submitted.borrow().len() == 1);
+        assert!(
+            matches!(submitted.borrow().as_slice(), [AppCommand::AddMixSend { source, mix }]
+                if source == &source_id && mix == &record)
+        );
+
+        Arc::make_mut(&mut snapshot.pending_cells).insert(record_key.clone(), send(1.0, false));
+        view.render(Arc::new(snapshot.clone()));
+        until(&|| fader.scale.is_mapped() && fader.scale.has_focus());
+        assert!(!add.is_mapped());
+        assert_eq!(fader.scale.value(), 1.0);
+        assert_eq!(cell.measure(gtk::Orientation::Horizontal, -1), width);
+        add.emit_clicked();
+        assert_eq!(submitted.borrow().len(), 1);
+
+        Arc::make_mut(&mut snapshot.pending_cells).shift_remove(&record_key);
+        Arc::make_mut(&mut snapshot.desired)
+            .matrix
+            .cells
+            .insert(record_key.clone(), send(0.0, true));
+        view.render(Arc::new(snapshot.clone()));
+        assert!(fader.scale.is_mapped());
+        assert!(fader.scale.has_focus());
+        assert_eq!(fader.scale.value(), 0.0);
+
+        Arc::make_mut(&mut snapshot.desired)
+            .matrix
+            .cells
+            .shift_remove(&record_key);
+        view.render(Arc::new(snapshot));
+        until(&|| add.is_mapped() && add.has_focus());
+        assert!(!fader.scale.is_mapped());
+        assert_eq!(other_fader.scale.value(), 0.45);
+        assert!(other_fader.mute.is_active());
+        assert_eq!(submitted.borrow().len(), 1);
+        window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
     fn mix_source_picker_adds_only_to_the_chosen_mix_and_rechecks_pending_sends() {
         adw::init().expect("private GTK display");
         gtk::Settings::default()
@@ -2698,9 +2859,8 @@ mod tests {
         assert!(first.activate());
         until(&|| !submitted.borrow().is_empty());
         assert!(
-            matches!(submitted.borrow().as_slice(), [AppCommand::SetCell {
-            source, mix, level: 1.0, muted: false, timing: EditTiming::Immediate,
-        }] if source == &fresh && mix == &record)
+            matches!(submitted.borrow().as_slice(), [AppCommand::AddMixSend { source, mix }]
+                if source == &fresh && mix == &record)
         );
         until(&|| !popover.is_mapped());
 

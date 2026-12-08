@@ -661,6 +661,20 @@ impl Controller {
                     .volume = level;
                 self.commit_matrix(matrix)?;
             }
+            AppCommand::AddMixSend { source, mix } => {
+                self.require_cell(&source, &mix)?;
+                let mut cell = self.effective_cell(&source, &mix);
+                if cell.volume == 0.0 {
+                    cell.volume = 1.0;
+                    cell.muted = false;
+                    let mut matrix = self.store.matrix.value().clone();
+                    matrix.cells.insert(format!("{source}.{mix}"), cell);
+                    self.commit_matrix(matrix)?;
+                    self.cancel_pending(
+                        |key| matches!(key, PendingKey::Cell(s, m) if *s == source && *m == mix),
+                    );
+                }
+            }
             AppCommand::RemoveMixSend {
                 source,
                 mix,

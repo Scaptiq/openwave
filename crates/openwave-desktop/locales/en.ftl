@@ -267,6 +267,7 @@ matrix-compact-master = Master
 matrix-add-source = + Add Source
 matrix-add-to-mix = Add Source
 matrix-add-to-mix-tooltip = Add a source to { $mix }
+matrix-add-source-to-mix = Add { $source } to { $mix }
 matrix-add-to-mix-level = New sends start at 100%.
 matrix-add-to-mix-no-sources = Create a source in the mixer to add it here.
 matrix-add-to-mix-all-sources = All sources already have a send in this mix.

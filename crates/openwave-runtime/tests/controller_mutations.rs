@@ -1435,6 +1435,128 @@ fn removing_mk2_capture_keeps_hardware_controls_available_across_replug_and_rest
 }
 
 #[test]
+fn mk2_control_completions_keep_independently_polled_telemetry() {
+    use openwave_core::{
+        hardware_led::{BrightnessTarget, Change, LedBlock},
+        hardware_meters,
+        hardware_status::Status,
+    };
+
+    let mut f = Rig::new(json!({}), json!({}), None);
+    let mut mk2 = unit(3, "MK2_FIXTURE", false);
+    mk2.id.profile = ProfileId::WaveXlrMk2;
+    mk2.info.firmware = "1.0.15".into();
+    let config_readback = |headphone_level| {
+        ConfigBuffer::decode_vendor(
+            ProfileId::WaveXlrMk2,
+            &[0; 38],
+            &[headphone_level, 0],
+            &[0; 6],
+        )
+        .unwrap()
+        .with_firmware("1.0.15")
+        .state()
+    };
+    let original_led = LedBlock::decode(&[204; openwave_core::hardware_led::LENGTH]).unwrap();
+    let mut observed = config_readback(48);
+    observed.hardware_status = Some(Observation::Known(Status {
+        microphone_connected: true,
+        headphones_connected: true,
+        sample_rate_hz: 48_000,
+        storing_settings: false,
+        microphone_detection_raw: 12,
+    }));
+    observed.hardware_meters = Some(Observation::Known(
+        hardware_meters::decode(&[48; 21]).unwrap(),
+    ));
+    observed.hardware_led = Some(Observation::Known(original_led.clone()));
+    mk2.state = Observation::Known(observed.clone());
+    f.incoming.send(BackendEvent::Unit(mk2.clone())).unwrap();
+    f.barrier("mk2-initial-telemetry");
+
+    let complete = |f: &mut Rig, unit, setting, state| {
+        let command = f.submit(AppCommand::SetDeviceSetting {
+            unit,
+            setting,
+            timing: EditTiming::Immediate,
+        });
+        let (job, target, settings) = f.device_job();
+        assert_eq!(target, unit);
+        assert_eq!(settings, [setting]);
+        f.incoming
+            .send(BackendEvent::DeviceFinished {
+                job,
+                unit,
+                result: Ok(state),
+            })
+            .unwrap();
+        assert!(matches!(f.result(command), CommandOutcome::Applied { .. }));
+    };
+
+    complete(
+        &mut f,
+        mk2.id,
+        DeviceSetting::HeadphoneDb(-18.25),
+        config_readback(73),
+    );
+    observed.hp_volume_db = -18.25;
+    assert_eq!(f.handle.snapshot().units[0].state.known(), Some(&observed));
+
+    let change = Change::Brightness {
+        target: BrightnessTarget::Ring,
+        percent: 50,
+    };
+    let mut edited_led = original_led;
+    edited_led.apply(&[change]).unwrap();
+    let mut led_readback = config_readback(73);
+    led_readback.hardware_led = Some(Observation::Known(edited_led));
+    observed.hardware_led = led_readback.hardware_led.clone();
+    complete(
+        &mut f,
+        mk2.id,
+        DeviceSetting::HardwareLed(change),
+        led_readback,
+    );
+    assert_eq!(f.handle.snapshot().units[0].state.known(), Some(&observed));
+
+    let error = OperationError::unavailable("short MK.2 meter read");
+    observed.hardware_meters = Some(Observation::Unknown(error));
+    mk2.state = Observation::Known(observed.clone());
+    f.incoming.send(BackendEvent::Unit(mk2.clone())).unwrap();
+    f.barrier("mk2-failed-meter-read");
+    assert_eq!(f.handle.snapshot().units[0].state.known(), Some(&observed));
+    complete(
+        &mut f,
+        mk2.id,
+        DeviceSetting::HeadphoneDb(-18.5),
+        config_readback(74),
+    );
+    observed.hp_volume_db = -18.5;
+    assert_eq!(f.handle.snapshot().units[0].state.known(), Some(&observed));
+
+    mk2.state = Observation::Unknown(OperationError::unavailable("MK.2 USB read failed"));
+    f.incoming.send(BackendEvent::Unit(mk2.clone())).unwrap();
+    f.barrier("mk2-failed-config-read");
+    assert_eq!(f.handle.snapshot().units[0].state, mk2.state);
+
+    f.incoming.send(BackendEvent::UnitRetired(mk2.id)).unwrap();
+    mk2.id.incarnation += 1;
+    mk2.state = Observation::Known(config_readback(74));
+    f.incoming.send(BackendEvent::Unit(mk2.clone())).unwrap();
+    f.barrier("mk2-replacement-incarnation");
+    complete(
+        &mut f,
+        mk2.id,
+        DeviceSetting::HeadphoneDb(-18.75),
+        config_readback(75),
+    );
+    let snapshot = f.handle.snapshot();
+    assert_eq!(snapshot.units.len(), 1);
+    assert_eq!(snapshot.units[0].id, mk2.id);
+    assert_eq!(snapshot.units[0].state.known(), Some(&config_readback(75)));
+}
+
+#[test]
 fn corrupt_topology_never_creates_routes_or_replaces_original_bytes() {
     let mut f = Rig::new(json!({}), json!({}), Some(("sources.json", "{corrupt")));
     let rejected = f.submit(AppCommand::AddSource {
@@ -2844,4 +2966,68 @@ fn later_nonvendor_edge_uses_group_handover_without_origin_echo() {
             .any(|command| matches!(command, BackendCommand::CaptureMute { .. }))
     );
     assert!(commands.iter().any(|command| matches!(command, BackendCommand::Routing { desired, .. } if !desired.sources["a"].muted && desired.sources["b"].muted)));
+}
+
+#[test]
+fn adding_a_mix_send_keeps_newer_positive_levels_and_preserves_other_edits() {
+    let mut f = Rig::new(
+        json!({"music":{}, "voice":{}, "alerts":{}}),
+        json!({
+            "music.personal":{"volume":0.8,"muted":true},
+            "music.record":{"volume":0.0,"muted":true},
+            "voice.personal":{"volume":0.6,"muted":false},
+            "voice.record":{"volume":0.0,"muted":true,"annotation":"keep"},
+        }),
+        None,
+    );
+    let pending = |source, mix, level, muted| AppCommand::SetCell {
+        source: sid(source),
+        mix: mid(mix),
+        level,
+        muted,
+        timing: EditTiming::Debounced,
+    };
+    let add = |source, mix| AppCommand::AddMixSend {
+        source: sid(source),
+        mix: mid(mix),
+    };
+    let positive_drag = f.submit(pending("music", "record", 0.3, true));
+    let zero_drag = f.submit(pending("voice", "record", 0.0, false));
+    let sibling_drag = f.submit(pending("voice", "personal", 0.4, false));
+    let stale = f.submit(add("music", "record"));
+    let already_added = f.submit(add("music", "personal"));
+    let add_at_zero = f.submit(add("voice", "record"));
+    assert!(matches!(f.result(stale), CommandOutcome::Applied { .. }));
+    assert!(matches!(
+        f.result(already_added),
+        CommandOutcome::Applied { .. }
+    ));
+    assert!(matches!(
+        f.result(add_at_zero),
+        CommandOutcome::Applied { .. }
+    ));
+    assert!(matches!(f.result(zero_drag), CommandOutcome::Cancelled));
+    for edit in [positive_drag, sibling_drag] {
+        assert!(matches!(f.result(edit), CommandOutcome::Applied { .. }));
+    }
+    f.apply(add("alerts", "record"));
+
+    let snapshot = f.handle.snapshot();
+    assert!(snapshot.pending_cells.is_empty());
+    for (key, volume, muted) in [
+        ("music.personal", 0.8, true),
+        ("music.record", 0.3, true),
+        ("voice.personal", 0.4, false),
+        ("voice.record", 1.0, false),
+        ("alerts.record", 1.0, false),
+    ] {
+        let cell = &snapshot.desired.matrix.cells[key];
+        assert_eq!((cell.volume, cell.muted), (volume, muted), "{key}");
+    }
+    let persisted = std::fs::read(f.root.path().join("mixes.json")).unwrap();
+    let persisted: Value = serde_json::from_slice(&persisted).unwrap();
+    assert_eq!(
+        persisted["voice.record"],
+        json!({"volume":1.0,"muted":false,"annotation":"keep"})
+    );
 }

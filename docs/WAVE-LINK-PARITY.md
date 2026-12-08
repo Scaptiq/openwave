@@ -2545,6 +2545,25 @@ In the installed PipeWire smoke at
 Record in stereo after it was added. Removing the send silenced Record while
 Personal continued delivering the expected stereo PCM at its original level.
 
+An empty source-by-mix cell also has a direct Add button. It uses the same
+send creation as the header picker. The controller checks the effective level
+at dispatch so a newly positive send keeps its current level. Existing sends
+keep their faders at zero and while muted. If the affected control has
+keyboard focus, focus follows the change between the Add button and the fader.
+[Wave Link's matrix routing workflow](https://www.elgato.com/us/en/explorer/products/wave/one-click-audio-routing-in-wave-link-with-stream-deck/)
+
+The focused CachyOS GTK regressions passed for the matrix cell and the header
+picker. The appearance regression passed in the same build with Dark, Follow
+system and Light applied to the open main and compact windows. The native
+results and theme captures are in `target/evidence/inline-mix-and-mk2.sksAaW`.
+The installed fixture at `target/evidence/inline-mixer-installed.s4ew22/installed`
+activated the empty Music-to-Record cell in the dark matrix. Both Record
+channels delivered the expected PCM at the new level. The existing mix menu
+removed the send, and both Record channels went silent while Personal kept
+its original stereo level.
+The same build passed the installed Audio Flow fan-out, disconnect, recovery
+and recording checks at `target/evidence/inline-mixer-regression.qxVQgq/audio-flow`.
+
 ## Monitor directly from a mix
 
 The headphones button on each matrix card selects that mix for listening. The
@@ -2585,6 +2604,13 @@ Recovery uses the same USB owner and device incarnation. The existing
 retirement rule still applies if consecutive polls fail. All seven native
 device-worker tests passed in CachyOS, including rejection of a new write during
 the fault and successful recovery without reopening the simulated device.
+
+A verified settings write keeps the last independently polled status, meters
+and LED values for the same USB device incarnation when its readback omits
+those fields. Fresh returned LED data takes precedence. An unavailable or
+replacement observation still supersedes the older telemetry. The CachyOS
+controller regression covers headphone level, lighting and replacement at the
+same USB address using settings blocks decoded with the MK.2 codec.
 
 ## Wave Cast timing at the receive boundary
 
@@ -2698,3 +2724,28 @@ recorded 1,024 bytes in its pipe for a 256-frame stereo quantum. It supplied
 publication one 256-frame quantum after the source monitor. The helper's
 callbacks were 4.65 ms apart at that point. The trace shows a partially filled
 pipe at a normally serviced callback in this prototype.
+
+A same-source playback-order comparison with stock `pw-cat`
+(`target/evidence/wavecast-playout-order-ab.zrzH7R`) tried servicing the
+receive pipes before capture and send work. Capture-first runs missed 6 and
+2 of 20 receive channel checks. Playback-first missed 10 in its one valid
+run. Another playback-first run had an incomplete direct reference and was
+excluded. Route holds differed between runs. This comparison leaves the
+production order unchanged.
+
+A fixture-only trace of the installed PipeWire 1.6.12 `pw-cat`
+(`target/evidence/wavecast-stock-callbacks.6w9fhocg`) retained the existing
+blocking read and queue behavior. The two five-lane runs missed 6 and 8 of 20
+receive checks. On the observed fifth lane at peer A, 512- and 256-frame gaps
+matched byte for byte before the mix and at the publication in the respective
+runs. Around those gaps, reads returned all 256 requested frames with at most
+one zero frame per read, and buffer submissions were 16.55 and 11.81 ms apart
+against a 5.33 ms graph quantum. The second trace also shows about 6.1 ms
+between the end of one read and entry into queue submission. The observations
+point to callback scheduling or buffer delivery near these two gaps. The cause
+of the delayed queue work remains open.
+[PipeWire 1.6.12 raw playback source](https://github.com/PipeWire/pipewire/blob/1.6.12/src/tools/pw-cat.c#L1570-L1577)
+
+The installed one-lane GTK case on the same release passed bidirectional PCM,
+remote mixer permission and edits, and disconnect in two private audio graphs.
+That run is in `target/evidence/inline-mixer-wavecast-ui.M6e0wI/installed`.

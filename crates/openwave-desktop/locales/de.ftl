@@ -267,6 +267,7 @@ matrix-compact-master = Ausgang
 matrix-add-source = + Quelle hinzufügen
 matrix-add-to-mix = Quelle hinzufügen
 matrix-add-to-mix-tooltip = Quelle zu { $mix } hinzufügen
+matrix-add-source-to-mix = { $source } zu { $mix } hinzufügen
 matrix-add-to-mix-level = Neue Verbindungen starten bei 100 %.
 matrix-add-to-mix-no-sources = Erstelle im Mixer eine Quelle, um sie hier hinzuzufügen.
 matrix-add-to-mix-all-sources = Alle Quellen sind bereits mit dieser Mischung verbunden.
