@@ -865,7 +865,7 @@ adds capabilities beyond the initial baseline:
 
 | Requirement | Remaining acceptance |
 |---|---|
-| Soundboard | Installed Linux acceptance covers import, trim/fades, playback modes, categories/order, shuffle, progress, foreground shortcuts, waveform/drag, thumbnails and undo/redo. Background shortcuts use the XDG GlobalShortcuts portal; private-bus regression covers session creation, binding, activation and cancellation, while actual desktop/backend acceptance remains required. Schema-2 media/artwork backup and recovery pass Linux unit/controller tests; installed restore/playback acceptance is still required. Stream Deck and MyInstants integration remain incomplete. See `SOUNDBOARD.md` for scoped evidence. |
+| Soundboard | Installed Linux acceptance covers import, trim/fades, playback modes, categories/order, shuffle, progress, foreground shortcuts, waveform/drag, thumbnails and undo/redo. Schema-2 media/artwork backup now also passes actual installed native-dialog export, cancelled preview, confirmed restore, restart and cold playback after original/cache removal. Background shortcuts use the XDG GlobalShortcuts portal; private-bus tests pass, while actual desktop/backend acceptance remains required. Stream Deck and MyInstants remain incomplete. See `SOUNDBOARD.md` for scoped evidence. |
 | Smart Switch | User-ordered output preference with automatic disconnect/reconnect selection. Explicit output lists alone do not satisfy this. |
 | Audio Flow | Interactive signal tracing and routing/mute/double-monitoring explanations are implemented. Core tests and the isolated GTK interaction case pass under Linux. Physical-device explanation accuracy and wider graph/topology acceptance remain required. |
 | Wave Cast | Bidirectional network transport of five mixes and remote configuration. A separate paid Elgato component; equivalent functionality remains an explicit gap. |
@@ -1738,8 +1738,60 @@ Smart Switch removal/reconnect, private-server recovery and GUI lifecycle.
 The final restored signal matches the unchanged expected 0.000250 per channel.
 No compiler runs concurrently with the PCM fixture; scheduling is normal and
 48 kHz/quantum 256 thresholds are unchanged. The additional installed
-configuration export→restore→fresh Soundboard playback acceptance is still open,
+configuration export→restore→fresh Soundboard playback acceptance was still open at this milestone,
 even though media roundtrip/decode and ordinary installed playback pass.
 This fixture uses device-free panel/routing mode. Native first-run/Polkit, host
 service integration, package-manager installation and a real installed Flatpak
 remain separate acceptance gates.
+
+## Installed Soundboard media recovery and stable playback view — 2026-12-08
+
+The missing installed configuration-export → media-removal → explicit restore →
+fresh playback gate now passes. `packaging/smoke-install.sh --case soundboard-backup`
+uses the actual installed application, public import/playback controls, native
+category editing and real artwork/Save/Open dialogs. All fixture data stays in
+private network/PID/device/bus namespaces. It never uses a controller restore seam
+or a private mutation action.
+
+A 60-second stereo WAV and canonical PNG artwork are exported while PCM remains
+continuous through the chooser and asynchronous archive preparation. The fixed
+warmup ends before activating Export; the entire subsequent interval uses the
+unchanged 10 ms RMS/100 ms peak criteria. After a successful export and joined
+shutdown, a locked offline fixture resets to a valid empty library and removes
+only verified known hash files. External import originals and decoder caches
+are absent; unrelated sentinels remain. Preview/Close leaves configuration and
+missing media unchanged. A second preview still has no media on disk immediately
+before confirmation. Restore must exit successfully, publish byte/hash-matching
+media/artwork/library/configuration, clear its journal and retain a before-image.
+A fresh process renders the recovered thumbnail and cold-decodes the restored
+original through the normal mix path, with measured PCM and silence after Stop.
+
+Actual testing found and fixed two UI defects. User sound/category names now
+remain literal even when they resemble markup or entities. Cold loading/output
+availability updates Play/Shuffle sensitivity without replacing the rows,
+images, focus or scroll position. GTK checks retain the same widget identities;
+the installed case also verifies the already-visible thumbnail after Play/Stop
+without any corrective focus/scroll step.
+
+Pinned Rust 1.98.1 workspace/all-target checks, eight regular desktop tests,
+three external-driver tests and both focused GTK cases pass. The final targeted
+acceptance is retained at `target/evidence/soundboard-backup.Jq6BeT`, console
+`target/soundboard-backup-installed.log`. Its 369,120 checked frames contain the
+actual export interval (frames 192,512–407,040). Cold playback and repeat playback
+through the native Play and Stop controls both reach 0.001000 in stereo and return
+to 0.000000 after Stop within the unchanged criteria. Native dark
+chooser/preview/thumbnail captures were inspected; the proof thumbnail files
+are kept distinct from later overview captures.
+
+The default full installed smoke also passes, covering 45 GTK cases along with
+PCM routing, Soundboard, effects, scenes, removal/reconnection and private
+PipeWire server restart. Its evidence is under
+`target/evidence/soundboard-backup-full.vDuxtr`, with console
+`target/soundboard-backup-full.log`. These installed cases use device-free
+panel/routing mode, not physical MK.2, native first-run/Polkit, host services,
+managed-package installation or real installed Flatpak acceptance. Background
+shortcuts still need a real desktop/backend check. Stream Deck/MyInstants,
+network transport, native live plugin editors, broader OBS restoration and
+pre-update hooks, additional languages and physical MK.2/VST reinsertion remain
+part of the full goal. The CI job now invokes and retains the dedicated backup
+case; a workflow edit is not evidence that hosted Actions ran.

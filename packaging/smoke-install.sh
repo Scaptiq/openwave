@@ -9,6 +9,7 @@ usage() {
 Usage: smoke-install.sh --stage DIR [--output-dir DIR] [--driver FILE]
                         [--gtk-tests FILE] [--source-archive FILE --sha256 HEX]
                         [--plugin-worker FILE --plugin-fixture FILE]
+                        [--case full|soundboard-backup]
 
 DIR is either an installed prefix or a DESTDIR containing usr/bin/openwave.
 Build the external driver beforehand (not during a concurrent source edit):
@@ -20,6 +21,8 @@ owns and reaps every child; no host X/audio/session socket is bound. Evidence,
 private state and logs remain in --output-dir (must be empty). The optional
 archive/digest pair ties installed supplied artwork/CSS/VERSION to the single
 prepared release source archive. No package publication or build occurs here.
+The soundboard-backup case runs a separate installed media export/restore/cold
+playback acceptance; it does not claim the full routing/plugin/GTK suite.
 
 Requires bubblewrap with user/PID namespaces, Xvfb, D-Bus/AT-SPI activation,
 xdotool, ImageMagick import, jq, PipeWire/Pulse clients (including pacat), and the
@@ -30,17 +33,18 @@ USAGE
 }
 
 if [[ ${1-} != --inside && ${1-} != --session ]]; then
-    stage= output= driver= gtk_tests= archive= digest= plugin_worker= plugin_fixture=
+    stage= output= driver= gtk_tests= archive= digest= plugin_worker= plugin_fixture= smoke_case=full
     while (($#)); do
         case $1 in
-            --stage|--output-dir|--driver|--gtk-tests|--source-archive|--sha256|--plugin-worker|--plugin-fixture)
+            --stage|--output-dir|--driver|--gtk-tests|--source-archive|--sha256|--plugin-worker|--plugin-fixture|--case)
                 (($# >= 2)) || { usage >&2; exit 2; }
-                case $1 in --stage) stage=$2;; --output-dir) output=$2;; --driver) driver=$2;; --gtk-tests) gtk_tests=$2;; --source-archive) archive=$2;; --sha256) digest=$2;; --plugin-worker) plugin_worker=$2;; --plugin-fixture) plugin_fixture=$2;; esac
+                case $1 in --stage) stage=$2;; --output-dir) output=$2;; --driver) driver=$2;; --gtk-tests) gtk_tests=$2;; --source-archive) archive=$2;; --sha256) digest=$2;; --plugin-worker) plugin_worker=$2;; --plugin-fixture) plugin_fixture=$2;; --case) smoke_case=$2;; esac
                 shift 2;;
             --help|-h) usage; exit 0;;
             *) echo "Unknown smoke argument: $1" >&2; usage >&2; exit 2;;
         esac
     done
+    [[ $smoke_case == full || $smoke_case == soundboard-backup ]] || { echo 'Unknown installed smoke case.' >&2; exit 2; }
     # SSH/job launchers can propagate SCHED_IDLE into every audio child. A
     # continuity failure under that policy is not a valid native-session test.
     while read -r field separator value rest; do
@@ -128,6 +132,7 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
         --setenv XDG_CONFIG_HOME /work/config --setenv XDG_DATA_HOME /work/data
         --setenv XDG_STATE_HOME /work/state --setenv XDG_CACHE_HOME /work/cache
         --setenv XDG_RUNTIME_DIR /work/run --setenv OPENWAVE_SMOKE_SANDBOX 1
+        --setenv OPENWAVE_SMOKE_CASE "$smoke_case"
         --setenv LC_ALL C --setenv GDK_BACKEND x11 --setenv GSK_RENDERER cairo
         --setenv GTK_A11Y atspi --setenv NO_AT_BRIDGE 0 --chdir /work)
     if [[ -n $gtk_tests ]]; then
@@ -158,7 +163,7 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
     # the user's audio/session bus. bwrap's PID-1 reaper owns the whole subtree.
     if timeout --signal=TERM --kill-after=10 480 bwrap "${bwrap_args[@]}" bash /smoke-install.sh --inside 2>&1 | tee "$output/logs/session.log"; then
         cat "$output/evidence/result.txt"
-        printf 'Actual GTK screenshots: %s/evidence/{matrix,settings,host-loss,host-return}.png\n' "$output"
+        printf 'Actual GTK screenshots and evidence: %s/evidence/\n' "$output"
     else
         status=$?
         cat "$output/logs/session.log" >&2
@@ -170,6 +175,7 @@ fi
 
 # The internal entry points are not a user-selectable host execution mode.
 [[ ${OPENWAVE_SMOKE_SANDBOX-} == 1 && $HOME == /work/home && $XDG_RUNTIME_DIR == /work/run && ! -e /dev/snd && ! -e /dev/bus/usb ]] || { echo 'Private sandbox guard failed.' >&2; exit 1; }
+[[ ${OPENWAVE_SMOKE_CASE-} == full || ${OPENWAVE_SMOKE_CASE-} == soundboard-backup ]] || { echo 'Private smoke case guard failed.' >&2; exit 1; }
 if [[ $1 == --inside ]]; then
     # Activate only the accessibility bus required by the GTK checks. Importing
     # host service directories advertises unrelated services, including a
@@ -400,6 +406,7 @@ start_watcher() {
     wait_command test -s /work/watcher-ready
 }
 start_audio
+if [[ $OPENWAVE_SMOKE_CASE == full ]]; then
 # Exercise the actual soundboard player/worker/output against the private sink.
 # No application routes or physical devices are involved in this transport test.
 start soundboard_stats_pid soundboard-stats.log stdbuf -oL pw-top --batch-mode --iterations=30
@@ -446,12 +453,13 @@ CHAIN
     stop tone_pid
     printf '%s\n' OPENWAVE_SMOKE_LIVE_VST3_PASSED
 fi
+fi
 # GTK uses Cairo here. Do not initialize host GLX/EGL drivers in this device-free
 # X server (proprietary drivers may crash when their devices are absent).
 start xvfb_pid xvfb.log Xvfb :99 -screen 0 1440x1000x24 -nolisten tcp -noreset -extension GLX
 export DISPLAY=:99
 wait_command xdotool getdisplaygeometry
-if [[ -x /gtk-tests ]]; then
+if [[ $OPENWAVE_SMOKE_CASE == full && -x /gtk-tests ]]; then
     /gtk-tests --list --ignored --format terse > /work/evidence/gtk-tests.txt
     gtk_count=0
     while IFS= read -r test_case; do
@@ -485,6 +493,48 @@ printf '%s\n' OPENWAVE_SMOKE_GUI_READY
 /smoke-control action set-source-level "('music', 0.5)"
 /smoke-control action set-cell-level "('music', 'personal', 0.4)"
 assert_state '.sources[] | select(.id == "music") | .level == 0.5'
+if [[ $OPENWAVE_SMOKE_CASE == soundboard-backup ]]; then
+    /smoke-control soundboard-backup prepare
+    screenshot soundboard-backup-ready
+    /smoke-control soundboard-backup export
+    /smoke-control tray /work/tray-item.json quit
+    wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
+    finish app_pid
+    /smoke-control soundboard-backup forget
+
+    start_watcher_session_app() {
+        # The watcher remains ours across application restarts. Wait for the
+        # previous item to disappear rather than accepting a stale registration.
+        rm -f /work/tray-item.json
+        start app_pid "$1" env FLATPAK_ID=com.github.openwave /installed/bin/openwave --hide
+        wait_command test -s /work/tray-item.json
+        /smoke-control tray /work/tray-item.json open
+        wait_command visible_window
+        /smoke-control wait-node openwave_capture_personal
+    }
+    start_watcher_session_app openwave-backup-empty.log
+    /smoke-control soundboard-backup preview-cancel
+    screenshot soundboard-backup-cancelled
+    /smoke-control soundboard-backup restore
+    wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
+    finish app_pid
+    /smoke-control soundboard-backup verify-offline
+    start_watcher_session_app openwave-backup-restored.log
+    /smoke-control soundboard-backup verify-playback
+    screenshot soundboard-backup-after-playback
+    /smoke-control tray /work/tray-item.json quit
+    wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
+    finish app_pid
+    cat > /work/evidence/result.txt <<'RESULT'
+PASS: installed Soundboard media export with continuous PCM, native Save/Open dialogs,
+cancelled preview, explicit restore/shutdown, exact audio/artwork recovery and cold
+playback after removing original sources, managed fixtures and decoded caches.
+Scope: private device-free installed panel/routing mode; physical USB, native first-run,
+host services, managed-package installation and the separate full smoke are outside this run.
+RESULT
+    echo OPENWAVE_SMOKE_SOUNDBOARD_BACKUP_PASSED
+    exit 0
+fi
 # No external tone is running: every recorded sample must come from the
 # installed app's import, cold load, controller, worker and ordinary mix path.
 start soundboard_app_stats_pid soundboard-app-stats.log stdbuf -oL pw-top --batch-mode --iterations=120

@@ -13,6 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "smoke_control/backup.rs"]
+mod soundboard_backup;
+
 type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 const APP: &str = "com.github.openwave";
 const APP_PATH: &str = "/com/github/openwave";
@@ -1215,7 +1218,8 @@ fn accessible_find(
                         // GTK 4.14 reports "checkbox"; other AT-SPI providers
                         // use "check box". Both denote this same boolean control.
                         || matches!((required, role.as_str()),
-                            ("check box", "checkbox") | ("checkbox", "check box"))
+                            ("check box", "checkbox") | ("checkbox", "check box")
+                                | ("button", "push button") | ("push button", "button"))
                 })
             {
                 found.push((
@@ -1264,18 +1268,111 @@ fn accessible_find(
     let (destination, path, _) = found.remove(0);
     Ok((destination, path))
 }
+fn accessible_activate(bus: &gio::DBusConnection, destination: &str, path: &str) -> Result<bool> {
+    let count = property(bus, destination, path, "org.a11y.atspi.Action", "NActions")?
+        .get::<i32>()
+        .ok_or("Invalid accessible action count")?;
+    if !(0..=64).contains(&count) {
+        return Err("Accessible action count exceeds the smoke bound".into());
+    }
+    let mut actions = Vec::new();
+    for index in 0..count {
+        let (name,) = call(
+            bus,
+            destination,
+            path,
+            "org.a11y.atspi.Action",
+            "GetName",
+            Some(&(index,).to_variant()),
+        )?
+        .get::<(String,)>()
+        .ok_or("Invalid accessible action name")?;
+        actions.push((index, name));
+    }
+    // Widget-installed application actions are also exposed here. Index zero
+    // can mean sound.remove, for example; it is not a generic click contract.
+    for activation in ["click", "activate", "press"] {
+        let matching: Vec<_> = actions
+            .iter()
+            .filter(|(_, name)| name == activation)
+            .collect();
+        if matching.len() == 1 {
+            return Ok(call(
+                bus,
+                destination,
+                path,
+                "org.a11y.atspi.Action",
+                "DoAction",
+                Some(&(matching[0].0,).to_variant()),
+            )?
+            .get::<(bool,)>()
+            .ok_or("Invalid accessible action result")?
+            .0);
+        }
+    }
+    Err(format!("Accessible has no unique click/activate/press action: {actions:?}").into())
+}
 fn ui(operation: &str, name: &str, value: Option<&str>) -> Result {
+    ui_inner(operation, name, value)
+        .map_err(|error| format!("UI {operation} {name:?}: {error}").into())
+}
+fn ui_inner(operation: &str, name: &str, value: Option<&str>) -> Result {
     let bus = accessibility_bus()?;
-    let role = if operation == "click" { value } else { None };
-    let (destination, path) = wait_for("real accessible widget", || {
-        accessible_find(&bus, name, operation == "dump", role)
+    let role = if matches!(operation, "click" | "focus") {
+        value
+    } else {
+        None
+    };
+    let (destination, path, actual_role) = wait_for("real accessible widget", || {
+        let (destination, path) = accessible_find(&bus, name, operation == "dump", role)?;
+        let actual_role = if operation == "click" {
+            call(
+                &bus,
+                &destination,
+                &path,
+                "org.a11y.atspi.Accessible",
+                "GetRoleName",
+                None,
+            )?
+            .get::<(String,)>()
+            .ok_or("Invalid accessible role")?
+            .0
+        } else {
+            String::new()
+        };
+        Ok((destination, path, actual_role))
     })?;
     match operation {
         "dump" => {}
+        "focus" => {
+            for _ in 0..64 {
+                let (destination, path) = accessible_find(&bus, name, false, role)?;
+                let (words,) = call(
+                    &bus,
+                    &destination,
+                    &path,
+                    "org.a11y.atspi.Accessible",
+                    "GetState",
+                    None,
+                )?
+                .get::<(Vec<u32>,)>()
+                .ok_or("Invalid focus target state")?;
+                if words.first().is_some_and(|bits| bits & (1 << 12) != 0) {
+                    return Ok(());
+                }
+                command("xdotool", &["key", "--clearmodifiers", "Tab"])?;
+                thread::sleep(Duration::from_millis(50));
+            }
+            return Err(format!("Control {name:?} did not receive keyboard focus").into());
+        }
         "click" => {
+            let combo = actual_role == "combo box";
             // GTK can expose CheckButton through Action with zero actions.
             // Focus the actual control and use its standard keyboard gesture.
-            if matches!(role, Some("check box" | "checkbox")) {
+            if matches!(role, Some("check box" | "checkbox"))
+                || combo
+                || actual_role == "toggle button"
+            {
                 let state = |destination: &str, path: &str| -> Result<u32> {
                     let reply = call(
                         &bus,
@@ -1310,6 +1407,12 @@ fn ui(operation: &str, name: &str, value: Option<&str>) -> Result {
                     return Err(format!("Checkbox {name:?} did not receive keyboard focus").into());
                 }
                 command("xdotool", &["key", "--clearmodifiers", "space"])?;
+                if combo || actual_role == "toggle button" {
+                    // Adwaita ComboRow also exposes Action with zero actions.
+                    // Its standard focused Space gesture opens the real popup;
+                    // the caller waits for and selects its actual list item.
+                    return Ok(());
+                }
                 wait_for("checkbox state change", || {
                     // A successful toggle may rebuild the output picker. Resolve
                     // its replacement by the same unique name/role; never replay
@@ -1384,7 +1487,12 @@ fn ui(operation: &str, name: &str, value: Option<&str>) -> Result {
                         .get::<(bool,)>()
                         .ok_or("Invalid accessible selection result")?
                         .0;
-                        break;
+                        if activated {
+                            break;
+                        }
+                        // A nonselectable preferences ListBox can expose the
+                        // Selection interface without accepting SelectChild.
+                        // Its ComboRow still has its own native action.
                     }
                 }
                 let interfaces = call(
@@ -1402,17 +1510,7 @@ fn ui(operation: &str, name: &str, value: Option<&str>) -> Result {
                     .iter()
                     .any(|interface| interface == "org.a11y.atspi.Action")
                 {
-                    activated = call(
-                        &bus,
-                        &destination,
-                        &path,
-                        "org.a11y.atspi.Action",
-                        "DoAction",
-                        Some(&(0_i32,).to_variant()),
-                    )?
-                    .get::<(bool,)>()
-                    .ok_or("Invalid accessible action result")?
-                    .0;
+                    activated = accessible_activate(&bus, &destination, &path)?;
                     break;
                 }
                 if !has_parent {
@@ -1492,6 +1590,7 @@ fn run() -> Result {
         "tone" => tone(),
         "soundboard-output" => soundboard_output(),
         "soundboard-app" => soundboard_app(),
+        "soundboard-backup" => soundboard_backup::run(arg(1)?),
         "state" => { println!("{}",state(arg(1)?)?); Ok(()) },
         "action" => activate(APP_PATH,arg(1)?,args.get(2).map(String::as_str)),
         "window-action" => activate(&format!("{APP_PATH}/window/{}",arg(1)?),arg(2)?,args.get(3).map(String::as_str)),

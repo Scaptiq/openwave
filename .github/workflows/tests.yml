@@ -102,6 +102,12 @@ jobs:
         run: |
           desktop-file-validate "$RUNNER_TEMP/openwave-stage/usr/share/applications/openwave.desktop"
           appstreamcli validate --no-net "$RUNNER_TEMP/openwave-stage/usr/share/metainfo/com.github.openwave.metainfo.xml"
+      - name: Verify installed Soundboard media backup and cold playback
+        run: |
+          bash packaging/smoke-install.sh --stage "$RUNNER_TEMP/openwave-stage" \
+            --output-dir "$RUNNER_TEMP/soundboard-backup-evidence" \
+            --driver "$GITHUB_WORKSPACE/target/release/examples/smoke-control" \
+            --case soundboard-backup
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -109,4 +115,6 @@ jobs:
           path: |
             ${{ runner.temp }}/smoke-evidence/
             !${{ runner.temp }}/smoke-evidence/bin/**
+            ${{ runner.temp }}/soundboard-backup-evidence/
+            !${{ runner.temp }}/soundboard-backup-evidence/bin/**
           if-no-files-found: warn

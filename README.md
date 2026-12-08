@@ -188,6 +188,20 @@ the desktop's preferred languages, with English as the fallback. Some dialogs
 and technical views are currently available only in English. Saved source,
 mix, scene and device names retain their original text.
 
+### Configuration and Soundboard backups
+
+Choose **Application menu → Export configuration backup...** to save mixer
+settings, scenes, preferences and the Soundboard library with its referenced
+original audio and artwork. Audio playback continues while the archive is
+prepared. Selected import files and decoded caches are not needed to restore
+the saved media.
+
+Use **Preview configuration backup...** to compare an archive with the current
+setup. Preview changes nothing. **Restore and close OpenWave** saves a private
+before-image in the configuration folder, stops audio, restores the selected
+configuration and closes the application. Start OpenWave again to use it.
+See [Soundboard backup behavior and acceptance](docs/SOUNDBOARD.md).
+
 ### OBS Studio audio backups
 
 Open **Application menu → OBS Studio**. In OBS Studio 28 or later, enable

@@ -21,7 +21,7 @@ or previously used media is never deleted. An interrupted restore rolls forward
 from its durable journal. Older schema-1 backups leave Soundboard state alone,
 including during recovery.
 
-Limits are 256 MiB per archive, 96 MiB of decoded media in total, 50,000,000 bytes
+Limits are 256 MiB per archive, 96 MiB of original audio/artwork before text encoding, 50,000,000 bytes
 per original audio file and 8 MiB per artwork file. Exceeding a limit fails the
 backup explicitly; it never produces a partial archive. These are OpenWave
 resource limits, not claims about Wave Link's backup format. Soundboard-only
@@ -37,8 +37,87 @@ shortcut availability and assignment remain desktop/backend-dependent.
 
 The full Linux workspace tests pass with these changes. Installed Soundboard
 import, live gain, Stop, cached shuffle and undo/redo playback passed the normal-
-scheduling baseline smoke. The newly added self-contained media restore still
-needs installed import/restore/playback acceptance.
+scheduling baseline smoke. Self-contained media restore now also passes an
+installed native-dialog export/preview/restore/restart/cold-playback case. The
+latest acceptance section below records its exact scope and evidence.
+
+## Installed media backup acceptance — 2026-12-08
+
+`packaging/smoke-install.sh --case soundboard-backup` runs the actual installed
+application with a private PipeWire/Pulse server, Xvfb and session/accessibility
+buses. It imports a 60-second stereo WAV through the public action, edits its
+category with the native editor and imports PNG artwork through the real file
+chooser. Generated media and names belong only to the fixture.
+
+Export uses the real Save dialog while playback continues. A fixed three-second
+PCM warmup ends before activating Export; every complete 10 ms RMS window and
+100 ms peak window through the chooser, archive publication and two subsequent
+seconds is checked against the unchanged expected signal. Playback progress and
+the actual UI completion are verified too. The archive must contain schema 2,
+the five configuration files, complete library metadata and exactly its
+referenced original audio and canonical PNG bytes.
+
+After the application exits and releases its configuration lease, the fixture
+prepares a valid empty library and removes only its verified known media hashes.
+External import originals are already absent; all decoder-cache prefixes must
+be gone. Unrelated sentinel files remain. The next installed process opens the
+real Preview chooser and cancels without changing configuration or publishing
+any missing media. A second preview still has no media on disk immediately
+before explicit confirmation. Restore must close the application successfully,
+publish exact audio/artwork/library/configuration bytes, remove its journal and
+retain a private before-image. A fresh process then loads the restored thumbnail
+and cold-decodes the restored original for real stereo playback and Stop.
+
+The external driver uses bounded AT-SPI queries and standard keyboard navigation.
+It reads the actual chooser entry back before accepting it, scopes dialog buttons
+to the requested preview, and never invokes an arbitrary action index as a click.
+It does not import the application controller or add private mutation actions.
+The default full smoke remains a separate test, with its routing/plugin/GTK
+coverage and PCM criteria unchanged. This device-free fixture does not establish
+physical USB behavior, native first-run/Polkit, host services or managed-package
+and real Flatpak installation.
+
+To reproduce from an ordinary user checkout with the documented native and smoke
+dependencies installed:
+
+```bash
+cargo build --release --locked --workspace --bins
+cargo build --release --locked -p openwave-runtime --examples
+stage=$(mktemp -d /tmp/openwave-backup-stage.XXXXXX)
+make install DESTDIR="$stage" PREFIX=/usr BINARY_DIR="$PWD/target/release"
+bash packaging/smoke-install.sh --stage "$stage" \
+  --driver "$PWD/target/release/examples/smoke-control" --case soundboard-backup
+```
+
+Sound and category names are rendered literally, including valid-looking markup,
+`<`, `>` and `&amp;`. Native rows disable markup before receiving user text;
+category group headings escape only the display boundary. Stored names, IDs,
+editor values and dispatched commands remain unchanged. Two focused GTK cases
+pass with fatal warnings enabled; the same cases are part of the installed suite.
+
+Loading and output availability now update Play/Shuffle sensitivity in place.
+They no longer rebuild the library or reset its scroll position, focus and
+thumbnail widgets. The GTK case checks identity across loading, output loss/
+recovery and lifecycle changes. Installed acceptance also checks the same visible
+thumbnail after cold Play/Stop without refocusing or scrolling to repair the view.
+
+Pinned Rust 1.98.1 workspace/all-target checks, eight regular desktop tests,
+three external-driver tests and the two focused GTK cases pass. The complete
+media workflow passes at `target/evidence/soundboard-backup.Jq6BeT`, with console
+`target/soundboard-backup-installed.log`. It verifies 369,120 continuous frames
+after the fixed warmup; the actual chooser/export occupies frames 192,512 through
+407,040 within that checked interval. Cold restored playback and a repeat through
+the native Play and Stop controls both measure 0.001000 per channel while playing
+and 0.000000 after Stop. Exact library/configuration/media/artwork,
+sentinel preservation, pre-confirmation absence and recovery-journal checks pass.
+Actual dark screenshots before playback and after Stop were inspected together.
+The CI workflow includes the separate backup case and retains its evidence;
+registration alone does not establish a hosted CI run.
+
+## Runtime behavior and earlier validation notes
+
+The notes below retain earlier implementation and test statuses. The current
+acceptance above supersedes older pending statements about media backups.
 
 The core implements trim, linear fades, gain, Play/Stop, Restart, Overlap and
 Loop, cross-sound playback policy, category shuffle and validated library
