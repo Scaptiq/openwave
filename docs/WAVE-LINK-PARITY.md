@@ -2534,3 +2534,27 @@ the new read sequence, firmware checks and incomplete transfers.
 The dial mode remains unmapped. A physical comparison can cycle the four dial
 modes using short presses while leaving all levels fixed, then check whether one
 byte follows both cycles and returns to its starting value. [Elgato's Wave XLR MK.2 controls guide](https://www.elgato.com/us/en/explorer/products/wave/wave-xlr-mk2-give-your-mic-superpowers/)
+
+## Wave Cast timing at the receive boundary
+
+The opt-in PCM trace now keeps the first four and newest 28 events for each
+kind and lane. It counts events that rolled out of the retained history.
+Receiver fill rows carry the expected packet sequence, queue depth and
+replacement reason. Write-stall rows distinguish a later successful flush
+from bytes still pending when the connection closes.
+
+The CachyOS single-vCPU run
+`target/evidence/wavecast-native-boundaries.dh7pp656` captured PipeWire graph
+timestamps and PCM before the receive mix and at the published output.
+On the two observed lanes, 40 of 49 published gaps had an equal-length
+upstream gap one 256-frame quantum earlier. The app logged replacement blocks
+around several of the gaps and zero pending-write stalls. The two lanes also
+showed full-quantum upstream gaps without a corresponding replacement run
+in the retained app history. The fixture still recorded route suspensions and
+failed 16 of 20 strict receive-channel checks under observer load.
+
+With just the native taps and the app trace
+(`target/evidence/wavecast-native-callbacks.rmsz5q9u`), all four taps kept
+complete PCM and clock ranges. Fourteen strict receive-channel checks failed.
+The [PipeWire stream clock](https://docs.pipewire.org/structpw__time.html)
+identifies where the audio passed each graph boundary.

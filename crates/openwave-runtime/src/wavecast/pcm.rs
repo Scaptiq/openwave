@@ -166,6 +166,10 @@ impl Playback {
         Ok(self.offset == PCM_BYTES)
     }
 
+    pub(super) fn pending_bytes(&self) -> usize {
+        PCM_BYTES - self.offset
+    }
+
     fn flush_pending(&mut self) -> Result<()> {
         while self.offset < PCM_BYTES {
             match self.input.write(&self.bytes[self.offset..]) {

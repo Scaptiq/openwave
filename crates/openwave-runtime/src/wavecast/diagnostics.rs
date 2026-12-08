@@ -1,14 +1,16 @@
 //! Opt-in PCM boundary observations. Keep audio samples and logging I/O out of
 //! the stored events and emit bounded evidence after the audio loop exits.
 use super::BLOCK_INTERVAL;
-use openwave_core::wavecast::{FRAMES_PER_PACKET, MAX_STREAMS, StereoBlock};
+use openwave_core::wavecast::{FRAMES_PER_PACKET, MAX_STREAMS, Playout, StereoBlock};
 use rustix::time::{ClockId, clock_gettime};
 use std::{
+    collections::VecDeque,
     io::{self, Write},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const EVENTS_PER_LANE: usize = 8;
+const HISTORY_LIMIT: usize = 32;
+const EARLY_EVENTS: usize = 4;
 const MAX_ROUTE_GATE_INTERVALS: usize = 32;
 const ZERO_THRESHOLD: f32 = 1e-8;
 const LOW_PIPE_BYTES: u64 = (2 * FRAMES_PER_PACKET * 2 * size_of::<f32>()) as u64;
@@ -19,26 +21,158 @@ pub(super) struct PcmDiagnostics {
     started: Instant,
     started_monotonic_ns: i128,
     started_unix_us: u128,
-    captured: [ZeroRuns; MAX_STREAMS],
-    submitted: [ZeroRuns; MAX_STREAMS],
-    pipe_events: [usize; MAX_STREAMS],
-    events: Vec<Event>,
+    captured: [Boundary; MAX_STREAMS],
+    submitted: [Boundary; MAX_STREAMS],
+    playback: [PlaybackLane; MAX_STREAMS],
     route_gates: RouteGates,
 }
 
-enum Event {
-    ZeroRun {
-        boundary: &'static str,
-        lane: usize,
-        gap: Gap,
-        terminal: bool,
-    },
-    PipeLead {
-        lane: usize,
+struct History<T> {
+    events: VecDeque<T>,
+    total: u64,
+}
+
+impl<T> Default for History<T> {
+    fn default() -> Self {
+        Self {
+            events: VecDeque::with_capacity(HISTORY_LIMIT),
+            total: 0,
+        }
+    }
+}
+
+impl<T> History<T> {
+    fn push(&mut self, event: T) {
+        if self.events.len() == HISTORY_LIMIT {
+            self.events.remove(EARLY_EVENTS);
+        }
+        self.events.push_back(event);
+        self.total += 1;
+    }
+
+    fn omitted(&self) -> u64 {
+        self.total - self.events.len() as u64
+    }
+}
+
+#[derive(Default)]
+struct PlaybackLane {
+    lead: History<PipeLead>,
+    fill: History<ReceiverFill>,
+    active_fill: Option<ReceiverFill>,
+    stalls: History<WriteStall>,
+    active_stall: Option<WriteStall>,
+}
+
+struct PipeLead {
+    at_us: u128,
+    queued_bytes: u64,
+    deadline_lag_us: u128,
+}
+
+struct ReceiverFill {
+    start_us: u128,
+    end_us: u128,
+    first_frame: u64,
+    first_sequence: Option<u32>,
+    last_sequence: Option<u32>,
+    queued_packets: usize,
+    waiting_blocks: u64,
+    concealed_blocks: u64,
+    rebuffering_blocks: u64,
+}
+
+struct WriteStall {
+    start_us: u128,
+    end_us: u128,
+    first_frame: u64,
+    initial_pending_bytes: usize,
+    remaining_bytes: usize,
+    flush_checks: u64,
+}
+
+impl PlaybackLane {
+    fn receiver_fill(
+        &mut self,
+        state: &Playout,
+        position: (Option<u32>, usize),
+        first_frame: u64,
         at_us: u128,
-        queued_bytes: u64,
-        deadline_lag_us: u128,
-    },
+    ) {
+        let (sequence, queued_packets) = position;
+        if matches!(state, Playout::Audio(_)) {
+            self.end_fill();
+            return;
+        }
+        let fill = self.active_fill.get_or_insert(ReceiverFill {
+            start_us: at_us,
+            end_us: at_us,
+            first_frame,
+            first_sequence: sequence,
+            last_sequence: sequence,
+            queued_packets,
+            waiting_blocks: 0,
+            concealed_blocks: 0,
+            rebuffering_blocks: 0,
+        });
+        fill.end_us = at_us;
+        fill.last_sequence = sequence;
+        match state {
+            Playout::Waiting => fill.waiting_blocks += 1,
+            Playout::Concealed => fill.concealed_blocks += 1,
+            Playout::Rebuffering => fill.rebuffering_blocks += 1,
+            Playout::Audio(_) => unreachable!("audio ends a fill run"),
+        }
+    }
+
+    fn end_fill(&mut self) {
+        if let Some(fill) = self.active_fill.take() {
+            self.fill.push(fill);
+        }
+    }
+
+    fn emit(&self, output: &mut impl Write, lane: usize) {
+        for event in &self.lead.events {
+            let _ = writeln!(
+                output,
+                "WAVECAST_PCM_LOW_LEAD lane={lane} at_us={} queued_bytes={} deadline_lag_us={}",
+                event.at_us, event.queued_bytes, event.deadline_lag_us,
+            );
+        }
+        for fill in &self.fill.events {
+            let _ = writeln!(
+                output,
+                "WAVECAST_PCM_RECEIVER_FILL lane={lane} start_us={} end_us={} first_frame={} first_sequence={:?} last_sequence={:?} queued_packets={} waiting_blocks={} concealed_blocks={} rebuffering_blocks={}",
+                fill.start_us,
+                fill.end_us,
+                fill.first_frame,
+                fill.first_sequence,
+                fill.last_sequence,
+                fill.queued_packets,
+                fill.waiting_blocks,
+                fill.concealed_blocks,
+                fill.rebuffering_blocks,
+            );
+        }
+        for (stall, terminal) in self
+            .stalls
+            .events
+            .iter()
+            .map(|stall| (stall, false))
+            .chain(self.active_stall.iter().map(|stall| (stall, true)))
+        {
+            let _ = writeln!(
+                output,
+                "WAVECAST_PCM_WRITE_STALL lane={lane} start_us={} end_us={} first_frame={} initial_pending_bytes={} remaining_bytes={} flush_checks={} terminal={terminal}",
+                stall.start_us,
+                stall.end_us,
+                stall.first_frame,
+                stall.initial_pending_bytes,
+                stall.remaining_bytes,
+                stall.flush_checks,
+            );
+        }
+    }
 }
 
 impl PcmDiagnostics {
@@ -58,46 +192,72 @@ impl PcmDiagnostics {
                     .as_micros(),
                 captured: Default::default(),
                 submitted: Default::default(),
-                pipe_events: [0; MAX_STREAMS],
-                events: Vec::with_capacity(3 * MAX_STREAMS * EVENTS_PER_LANE),
+                playback: Default::default(),
                 route_gates: RouteGates::new(),
             }
         })
     }
 
     pub(super) fn capture(&mut self, lane: usize, sequence: u32, samples: &StereoBlock) {
+        self.captured[lane].observe(
+            samples,
+            Some(sequence),
+            false,
+            self.started.elapsed().as_micros(),
+        );
+    }
+
+    pub(super) fn playback(
+        &mut self,
+        lane: usize,
+        samples: &StereoBlock,
+        state: &Playout,
+        position: Option<(Option<u32>, usize)>,
+        pending_bytes: usize,
+    ) {
         let at_us = self.started.elapsed().as_micros();
-        if let Some(gap) = self.captured[lane].observe(samples, Some(sequence), false, at_us) {
-            self.events.push(Event::ZeroRun {
-                boundary: CAPTURE_BOUNDARY,
-                lane,
-                gap,
-                terminal: false,
+        let boundary = &mut self.submitted[lane];
+        let playback = &mut self.playback[lane];
+        let first_frame = boundary.runs.next_frame;
+        if boundary.runs.saw_signal
+            && let Some(position) = position
+        {
+            playback.receiver_fill(state, position, first_frame, at_us);
+        }
+        boundary.observe(samples, None, !matches!(state, Playout::Audio(_)), at_us);
+        if pending_bytes != 0 {
+            // needs_block flushes the previous block before allowing another.
+            playback.active_stall = Some(WriteStall {
+                start_us: at_us,
+                end_us: at_us,
+                first_frame,
+                initial_pending_bytes: pending_bytes,
+                remaining_bytes: pending_bytes,
+                flush_checks: 0,
             });
         }
     }
 
-    pub(super) fn playback(&mut self, lane: usize, samples: &StereoBlock, receiver_fill: bool) {
-        let at_us = self.started.elapsed().as_micros();
-        if let Some(gap) = self.submitted[lane].observe(samples, None, receiver_fill, at_us) {
-            self.events.push(Event::ZeroRun {
-                boundary: PLAYOUT_BOUNDARY,
-                lane,
-                gap,
-                terminal: false,
-            });
+    pub(super) fn write_progress(&mut self, lane: usize, pending_bytes: usize) {
+        let playback = &mut self.playback[lane];
+        if let Some(stall) = &mut playback.active_stall {
+            stall.remaining_bytes = pending_bytes;
+            stall.flush_checks += 1;
+            if pending_bytes == 0
+                && let Some(mut stall) = playback.active_stall.take()
+            {
+                stall.end_us = self.started.elapsed().as_micros();
+                playback.stalls.push(stall);
+            }
         }
     }
 
     pub(super) fn pipe_lead(&mut self, lane: usize, queued_bytes: u64, deadline_lag: Duration) {
-        if self.submitted[lane].saw_signal
-            && self.pipe_events[lane] < EVENTS_PER_LANE
+        if self.submitted[lane].runs.saw_signal
             && queued_bytes < LOW_PIPE_BYTES
             && deadline_lag >= 2 * BLOCK_INTERVAL
         {
-            self.pipe_events[lane] += 1;
-            self.events.push(Event::PipeLead {
-                lane,
+            self.playback[lane].lead.push(PipeLead {
                 at_us: self.started.elapsed().as_micros(),
                 queued_bytes,
                 deadline_lag_us: deadline_lag.as_micros(),
@@ -106,6 +266,9 @@ impl PcmDiagnostics {
     }
 
     pub(super) fn route_gate_blocked(&mut self, at: Instant, observation: RouteBlockObservation) {
+        for playback in &mut self.playback {
+            playback.end_fill();
+        }
         self.route_gates
             .blocked(at.duration_since(self.started).as_micros(), observation);
     }
@@ -124,52 +287,52 @@ impl PcmDiagnostics {
 
 impl Drop for PcmDiagnostics {
     fn drop(&mut self) {
-        self.route_gate_end(Instant::now(), RouteBlockEnd::SessionEnded);
-        for (boundary, lanes) in [
-            (CAPTURE_BOUNDARY, &mut self.captured),
-            (PLAYOUT_BOUNDARY, &mut self.submitted),
-        ] {
-            for (lane, runs) in lanes.iter_mut().enumerate() {
-                if let Some(gap) = runs.end_run() {
-                    self.events.push(Event::ZeroRun {
-                        boundary,
-                        lane,
-                        gap,
-                        terminal: true,
-                    });
-                }
+        let ended = Instant::now();
+        self.route_gate_end(ended, RouteBlockEnd::SessionEnded);
+        let end_us = ended.duration_since(self.started).as_micros();
+        let mut events = 0;
+        for lane in 0..MAX_STREAMS {
+            events += self.captured[lane].finish() + self.submitted[lane].finish();
+            let playback = &mut self.playback[lane];
+            playback.end_fill();
+            if let Some(stall) = &mut playback.active_stall {
+                stall.end_us = end_us;
             }
+            events += playback.lead.events.len()
+                + playback.fill.events.len()
+                + playback.stalls.events.len()
+                + usize::from(playback.active_stall.is_some());
         }
         let mut output = io::stderr().lock();
         let _ = writeln!(
             output,
-            "WAVECAST_PCM_DIAGNOSTICS start_unix_us={} start_monotonic_ns={} events={}",
-            self.started_unix_us,
-            self.started_monotonic_ns,
-            self.events.len()
+            "WAVECAST_PCM_DIAGNOSTICS start_unix_us={} start_monotonic_ns={} events={events}",
+            self.started_unix_us, self.started_monotonic_ns,
         );
-        for event in &self.events {
-            let _ = match event {
-                Event::ZeroRun {
-                    boundary,
-                    lane,
-                    gap,
-                    terminal,
-                } => writeln!(
+        for lane in 0..MAX_STREAMS {
+            let captured = &self.captured[lane];
+            let submitted = &self.submitted[lane];
+            let playback = &self.playback[lane];
+            captured.emit(&mut output, CAPTURE_BOUNDARY, lane);
+            submitted.emit(&mut output, PLAYOUT_BOUNDARY, lane);
+            playback.emit(&mut output, lane);
+            if captured.history.total
+                + submitted.history.total
+                + playback.lead.total
+                + playback.fill.total
+                + playback.stalls.total
+                > 0
+            {
+                let _ = writeln!(
                     output,
-                    "WAVECAST_PCM_ZERO_RUN boundary={boundary} lane={lane} at_us={} first_frame={} frames={} receiver_fill_frames={} capture_sequence={:?} terminal={terminal}",
-                    gap.at_us, gap.first_frame, gap.frames, gap.receiver_fill_frames, gap.sequence,
-                ),
-                Event::PipeLead {
-                    lane,
-                    at_us,
-                    queued_bytes,
-                    deadline_lag_us,
-                } => writeln!(
-                    output,
-                    "WAVECAST_PCM_LOW_LEAD lane={lane} at_us={at_us} queued_bytes={queued_bytes} deadline_lag_us={deadline_lag_us}",
-                ),
-            };
+                    "WAVECAST_PCM_HISTORY lane={lane} capture_omitted={} playout_omitted={} low_lead_omitted={} receiver_fill_omitted={} write_stall_omitted={}",
+                    captured.history.omitted(),
+                    submitted.history.omitted(),
+                    playback.lead.omitted(),
+                    playback.fill.omitted(),
+                    playback.stalls.omitted(),
+                );
+            }
         }
         self.route_gates.emit(&mut output);
     }
@@ -373,11 +536,52 @@ impl RouteGates {
 }
 
 #[derive(Default)]
+struct Boundary {
+    runs: ZeroRuns,
+    history: History<Gap>,
+    terminal: Option<Gap>,
+}
+
+impl Boundary {
+    fn observe(
+        &mut self,
+        samples: &StereoBlock,
+        sequence: Option<u32>,
+        receiver_fill: bool,
+        at_us: u128,
+    ) {
+        if let Some(gap) = self.runs.observe(samples, sequence, receiver_fill, at_us) {
+            self.history.push(gap);
+        }
+    }
+
+    fn finish(&mut self) -> usize {
+        self.terminal = self.runs.end_run();
+        self.history.events.len() + usize::from(self.terminal.is_some())
+    }
+
+    fn emit(&self, output: &mut impl Write, boundary: &str, lane: usize) {
+        for (gap, terminal) in self
+            .history
+            .events
+            .iter()
+            .map(|gap| (gap, false))
+            .chain(self.terminal.iter().map(|gap| (gap, true)))
+        {
+            let _ = writeln!(
+                output,
+                "WAVECAST_PCM_ZERO_RUN boundary={boundary} lane={lane} at_us={} first_frame={} frames={} receiver_fill_frames={} capture_sequence={:?} terminal={terminal}",
+                gap.at_us, gap.first_frame, gap.frames, gap.receiver_fill_frames, gap.sequence,
+            );
+        }
+    }
+}
+
+#[derive(Default)]
 struct ZeroRuns {
     next_frame: u64,
     saw_signal: bool,
     run: Option<Gap>,
-    events: usize,
 }
 
 struct Gap {
@@ -396,9 +600,6 @@ impl ZeroRuns {
         receiver_fill: bool,
         at_us: u128,
     ) -> Option<Gap> {
-        if self.events >= EVENTS_PER_LANE {
-            return None;
-        }
         let mut completed = None;
         for stereo in samples {
             if stereo.iter().all(|sample| sample.abs() < ZERO_THRESHOLD) {
@@ -425,12 +626,9 @@ impl ZeroRuns {
     }
 
     fn end_run(&mut self) -> Option<Gap> {
-        let gap = self.run.take()?;
-        if self.events >= EVENTS_PER_LANE || gap.frames < FRAMES_PER_PACKET as u64 {
-            return None;
-        }
-        self.events += 1;
-        Some(gap)
+        self.run
+            .take()
+            .filter(|gap| gap.frames >= FRAMES_PER_PACKET as u64)
     }
 }
 
@@ -458,22 +656,31 @@ mod tests {
     }
 
     #[test]
-    fn includes_terminal_gap_within_the_same_lane_limit() {
-        let mut detector = ZeroRuns::default();
+    fn retains_late_and_terminal_gaps_after_exhausting_the_old_prefix() {
+        let mut boundary = Boundary::default();
         let signal = [[0.25, -0.5]; FRAMES_PER_PACKET];
         let silent = [[0.0; 2]; FRAMES_PER_PACKET];
-        assert!(detector.observe(&signal, None, false, 0).is_none());
-        for _ in 0..EVENTS_PER_LANE - 1 {
-            assert!(detector.observe(&silent, None, false, 10).is_none());
-            assert!(detector.observe(&signal, None, false, 20).is_some());
+        boundary.observe(&signal, None, false, 0);
+        let total = HISTORY_LIMIT + 10;
+        for index in 0..total {
+            boundary.observe(&silent, None, true, (2 * index + 1) as u128);
+            boundary.observe(&signal, None, false, (2 * index + 2) as u128);
         }
-        assert!(detector.observe(&silent, None, true, 30).is_none());
-        let terminal = detector.end_run().unwrap();
+        let end_us = (2 * total + 1) as u128;
+        boundary.observe(&silent, None, true, end_us);
+        assert_eq!(boundary.finish(), HISTORY_LIMIT + 1);
+        assert_eq!(boundary.history.omitted(), 10);
+        assert_eq!(boundary.history.events[EARLY_EVENTS - 1].at_us, 7);
+        let latest = boundary.history.events.back().unwrap();
+        assert_eq!(latest.at_us, end_us - 2);
+        assert_eq!(
+            latest.first_frame,
+            ((2 * total - 1) * FRAMES_PER_PACKET) as u64
+        );
+        let terminal = boundary.terminal.unwrap();
+        assert_eq!(terminal.at_us, end_us);
         assert_eq!(terminal.frames, FRAMES_PER_PACKET as u64);
         assert_eq!(terminal.receiver_fill_frames, terminal.frames);
-        assert_eq!(detector.events, EVENTS_PER_LANE);
-        assert!(detector.observe(&silent, None, true, 40).is_none());
-        assert!(detector.end_run().is_none());
     }
 
     #[test]

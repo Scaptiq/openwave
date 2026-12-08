@@ -437,15 +437,19 @@ async fn run_audio_inner(
                     for attempt in 0..pcm::PLAYBACK_LEAD_BLOCKS {
                         if observing {
                             let (needs_block, queued_bytes) = output.needs_block()?;
-                            if let (0, Some(diagnostics), Some(queued_bytes), Some(wake_lag)) =
-                                (attempt, diagnostics.as_mut(), queued_bytes, wake_lag)
-                            {
-                                diagnostics.pipe_lead(slot, queued_bytes, wake_lag);
+                            if let (0, Some(diagnostics)) = (attempt, diagnostics.as_mut()) {
+                                diagnostics.write_progress(slot, output.pending_bytes());
+                                if let (Some(queued_bytes), Some(wake_lag)) = (queued_bytes, wake_lag) {
+                                    diagnostics.pipe_lead(slot, queued_bytes, wake_lag);
+                                }
                             }
                             if !needs_block {
                                 break;
                             }
                         }
+                        let playout_position = diagnostics
+                            .as_ref()
+                            .and_then(|_| recv.playout_position(slot as u8).ok());
                         let state = recv.playout(slot as u8).map_err(|error| OperationError::invalid(error.to_string()))?;
                         if !observing {
                             break;
@@ -462,10 +466,13 @@ async fn run_audio_inner(
                                 &silence
                             }
                         };
+                        let written = output.write(block)?;
                         if let Some(diagnostics) = &mut diagnostics {
-                            diagnostics.playback(slot, block, !matches!(&state, Playout::Audio(_)));
+                            diagnostics.playback(
+                                slot, block, &state, playout_position, output.pending_bytes(),
+                            );
                         }
-                        if !output.write(block)? {
+                        if !written {
                             stats.unavailable_playback_pipe += 1;
                             break;
                         }

@@ -390,6 +390,12 @@ impl Receiver {
         Ok(self.lanes[index(stream)?].queued)
     }
 
+    /// Expected sequence and queued packet count before the next playout call.
+    pub fn playout_position(&self, stream: u8) -> Result<(Option<u32>, usize), PacketError> {
+        let lane = &self.lanes[index(stream)?];
+        Ok((lane.next, lane.queued))
+    }
+
     pub fn reset(&mut self, stream: u8) -> Result<(), PacketError> {
         self.lanes[index(stream)?].reset();
         Ok(())
