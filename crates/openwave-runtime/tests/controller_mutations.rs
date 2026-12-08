@@ -701,7 +701,7 @@ fn remote_headphones_target_an_exact_mk2_incarnation_without_using_selection() {
     }
     f.barrier("headphone units");
     assert_eq!(f.handle.snapshot().selected_unit, Some(a.id));
-    let target = b.headphone_control_id().unwrap();
+    let target = b.mk2_control_id().unwrap();
     let old_incarnation = b.id.incarnation;
     let adjust = |incarnation, delta_db| AppCommand::AdjustHeadphoneLevel {
         device: target.clone(),
@@ -797,6 +797,106 @@ fn remote_headphones_target_an_exact_mk2_incarnation_without_using_selection() {
     let publication: Value =
         serde_json::from_str(&f.handle.snapshot().action_control_devices().unwrap()).unwrap();
     assert_eq!(publication["devices"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn remote_monitor_blend_uses_documented_mk2_steps_and_an_exact_incarnation() {
+    let mut f = Rig::new(json!({}), json!({}), None);
+    let mut a = unit(1, "A", false);
+    let mut b = unit(2, "B", false);
+    for (unit, headphone, blend) in [(&mut a, -20.0, 201), (&mut b, -63.75, 150)] {
+        unit.id.profile = ProfileId::WaveXlrMk2;
+        let mut state = unit.state.known().unwrap().clone();
+        state.hp_volume_db = headphone;
+        state.monitor_mix = Some(blend);
+        unit.state = Observation::Known(state);
+        f.incoming.send(BackendEvent::Unit(unit.clone())).unwrap();
+    }
+    f.barrier("monitor blend units");
+    assert_eq!(f.handle.snapshot().selected_unit, Some(a.id));
+    let device_a = a.mk2_control_id().unwrap();
+    let device_b = b.mk2_control_id().unwrap();
+    let old_incarnation = b.id.incarnation;
+    let adjust = |device: &str, incarnation, delta_raw| AppCommand::AdjustMonitorMix {
+        device: device.into(),
+        incarnation,
+        delta_raw,
+    };
+    let state: Value =
+        serde_json::from_str(&f.handle.snapshot().action_control_devices().unwrap()).unwrap();
+    assert_eq!(state["devices"][0]["headphone_db"], -20.0);
+    assert!(state["devices"][0]["monitor_mix_raw"].is_null());
+    assert!(state["devices"][1]["headphone_db"].is_null());
+    assert_eq!(state["devices"][1]["monitor_mix_raw"], 150);
+
+    let unknown = f.submit(adjust(&device_a, a.id.incarnation, 1));
+    let out_of_range = f.submit(adjust(&device_b, old_incarnation, 201));
+    for rejected in [unknown, out_of_range] {
+        assert!(matches!(f.result(rejected), CommandOutcome::Rejected(_)));
+    }
+    assert!(
+        !f.drain()
+            .iter()
+            .any(|command| matches!(command, BackendCommand::Device { .. }))
+    );
+
+    let first = f.submit(adjust(&device_b, old_incarnation, 1));
+    let first_job = f.device_job();
+    assert_eq!(
+        (first_job.1, first_job.2),
+        (b.id, vec![DeviceSetting::MonitorMix(151)])
+    );
+    let second = f.submit(adjust(&device_b, old_incarnation, 49));
+    let second_job = f.device_job();
+    assert_eq!(
+        (second_job.1, second_job.2),
+        (b.id, vec![DeviceSetting::MonitorMix(200)])
+    );
+    let unchanged: Value =
+        serde_json::from_str(&f.handle.snapshot().action_control_devices().unwrap()).unwrap();
+    assert_eq!(unchanged["devices"][1]["monitor_mix_raw"], 150);
+    for (command, job, blend) in [(first, first_job.0, 151), (second, second_job.0, 200)] {
+        let mut state = b.state.known().unwrap().clone();
+        state.monitor_mix = Some(blend);
+        f.incoming
+            .send(BackendEvent::DeviceFinished {
+                job,
+                unit: b.id,
+                result: Ok(state),
+            })
+            .unwrap();
+        assert!(matches!(f.result(command), CommandOutcome::Applied { .. }));
+    }
+    let changed: Value =
+        serde_json::from_str(&f.handle.snapshot().action_control_devices().unwrap()).unwrap();
+    assert_eq!(changed["devices"][1]["monitor_mix_raw"], 200);
+    assert_eq!(f.handle.snapshot().selected_unit, Some(a.id));
+
+    f.incoming.send(BackendEvent::UnitRetired(b.id)).unwrap();
+    b.id.incarnation += 1;
+    b.id.address = 3;
+    f.incoming.send(BackendEvent::Unit(b.clone())).unwrap();
+    f.barrier("monitor blend reconnected");
+    let stale = f.submit(adjust(&device_b, old_incarnation, -1));
+    assert!(matches!(f.result(stale), CommandOutcome::Rejected(_)));
+    assert!(
+        !f.drain()
+            .iter()
+            .any(|command| matches!(command, BackendCommand::Device { .. }))
+    );
+    let fresh = f.submit(adjust(&device_b, b.id.incarnation, -200));
+    let (job, unit, settings) = f.device_job();
+    assert_eq!((unit, settings), (b.id, vec![DeviceSetting::MonitorMix(0)]));
+    let mut state = b.state.known().unwrap().clone();
+    state.monitor_mix = Some(0);
+    f.incoming
+        .send(BackendEvent::DeviceFinished {
+            job,
+            unit: b.id,
+            result: Ok(state),
+        })
+        .unwrap();
+    assert!(matches!(f.result(fresh), CommandOutcome::Applied { .. }));
 }
 
 #[test]

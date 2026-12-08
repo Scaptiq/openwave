@@ -865,6 +865,11 @@ impl Controller {
                 incarnation,
                 delta_db,
             } => self.adjust_headphone_level(id, &device, incarnation, delta_db)?,
+            AppCommand::AdjustMonitorMix {
+                device,
+                incarnation,
+                delta_raw,
+            } => self.adjust_monitor_mix(id, &device, incarnation, delta_raw)?,
             AppCommand::ToggleDeviceMute { unit } => {
                 let snapshot = self
                     .units
@@ -1234,19 +1239,7 @@ impl Controller {
                 "Headphone level delta must use 0.25 dB steps within ±60 dB",
             ));
         }
-        let mut matches = self
-            .units
-            .values()
-            .filter(|unit| unit.headphone_control_id().as_deref() == Some(device));
-        let target = matches
-            .next()
-            .ok_or_else(|| OperationError::unavailable("Headphone device is disconnected"))?;
-        if matches.next().is_some() || target.id.incarnation != incarnation {
-            return Err(OperationError::new(
-                ErrorCode::Identity,
-                "Headphone device identity changed or is ambiguous",
-            ));
-        }
+        let target = self.mk2_control_unit(device, incarnation)?;
         let observed = target
             .state
             .known()
@@ -1274,6 +1267,60 @@ impl Controller {
             DeviceSetting::HeadphoneDb(next),
             EditTiming::Immediate,
         )
+    }
+
+    fn adjust_monitor_mix(
+        &mut self,
+        command: CommandId,
+        device: &str,
+        incarnation: u64,
+        delta_raw: i32,
+    ) -> Result<()> {
+        let target = self.mk2_control_unit(device, incarnation)?;
+        let max_raw = target.id.profile.profile().mix_max;
+        let max_delta = i32::from(max_raw);
+        if !(-max_delta..=max_delta).contains(&delta_raw) {
+            return Err(OperationError::invalid(
+                "Monitor mix delta exceeds its supported range",
+            ));
+        }
+        let observed = target
+            .state
+            .known()
+            .and_then(|state| state.monitor_mix)
+            .filter(|level| *level <= max_raw)
+            .ok_or_else(|| OperationError::unavailable("Monitor mix level is unavailable"))?;
+        let level = match self.intents.get(&(target.id, SettingField::Monitor)) {
+            Some((_, DeviceSetting::MonitorMix(level))) => *level,
+            _ => observed,
+        };
+        let next = (i32::from(level) + delta_raw).clamp(0, max_delta) as u16;
+        if next == level {
+            return Ok(());
+        }
+        self.device_setting(
+            command,
+            target.id,
+            DeviceSetting::MonitorMix(next),
+            EditTiming::Immediate,
+        )
+    }
+
+    fn mk2_control_unit(&self, device: &str, incarnation: u64) -> Result<&UnitSnapshot> {
+        let mut matches = self
+            .units
+            .values()
+            .filter(|unit| unit.mk2_control_id().as_deref() == Some(device));
+        let target = matches
+            .next()
+            .ok_or_else(|| OperationError::unavailable("Wave XLR MK.2 is disconnected"))?;
+        if matches.next().is_some() || target.id.incarnation != incarnation {
+            return Err(OperationError::new(
+                ErrorCode::Identity,
+                "Wave XLR MK.2 identity changed or is ambiguous",
+            ));
+        }
+        Ok(target)
     }
 
     fn remove_source(&mut self, source: &SourceId) -> Result<()> {

@@ -26,6 +26,8 @@ class Target:
     playable: bool = True
     incarnation: int | None = None
     deck_label: str | None = None
+    headphone_db: float | None = None
+    monitor_mix_raw: int | None = None
 
 
 def decode_targets(topic, value):
@@ -69,15 +71,22 @@ def decode_targets(topic, value):
                 continue
             targets[sid] = Target(name, "Muted" if muted else f"{level:.0%}")
         elif topic == "control-devices":
-            level, incarnation = record.get("headphone_db"), record.get("incarnation")
+            level = record.get("headphone_db")
+            monitor_mix = record.get("monitor_mix_raw")
+            incarnation = record.get("incarnation")
             serial = sid.partition(":")[2]
-            if (type(level) not in (int, float) or not -60 <= level <= 0
-                    or type(incarnation) is not int or not 0 <= incarnation < 2**64
-                    or not serial):
+            if type(level) not in (int, float) or not -60 <= level <= 0:
+                level = None
+            if type(monitor_mix) is not int or not 0 <= monitor_mix <= 200:
+                monitor_mix = None
+            if (type(incarnation) is not int or not 0 <= incarnation < 2**64 or not serial
+                    or (level is None and monitor_mix is None)):
                 continue
             suffix = serial if len(serial) <= 13 else f"…{serial[-12:]}"
-            targets[sid] = Target(name, f"{level or 0:g} dB", incarnation=incarnation,
-                                  deck_label=f"MK.2 {suffix}")
+            status = f"{level or 0:g} dB" if level is not None else "Unavailable"
+            targets[sid] = Target(name, status, incarnation=incarnation,
+                                  deck_label=f"MK.2 {suffix}", headphone_db=level,
+                                  monitor_mix_raw=monitor_mix)
         else:
             playable = value.get("output_available") is True
             if sid == value.get("loading_sound"):
@@ -136,14 +145,18 @@ class OpenWaveBus:
         if not isinstance(target, str) or not target or "\x00" in target:
             return False
         headphone = action == "adjust-headphone-level"
-        limit = 60.0 if headphone else 1.0
-        if headphone or action == "adjust-source-level":
+        monitor = action == "adjust-monitor-mix"
+        device_action = headphone or monitor
+        limit = 200 if monitor else 60.0 if headphone else 1.0
+        if device_action or action == "adjust-source-level":
             if type(delta) not in (int, float) or not 0 < abs(delta) <= limit:
                 return False
         elif action not in KEY_ACTIONS or delta is not None:
             return False
-        if headphone:
-            if delta * 4 % 1 != 0 or type(incarnation) is not int or not 0 <= incarnation < 2**64:
+        if device_action:
+            if type(incarnation) is not int or not 0 <= incarnation < 2**64:
+                return False
+            if (headphone and delta * 4 % 1 != 0) or (monitor and type(delta) is not int):
                 return False
         elif incarnation is not None:
             return False
@@ -151,9 +164,11 @@ class OpenWaveBus:
         with self._lock:
             if not self._online or self._closed:
                 return False
-            if headphone:
+            if device_action:
                 current = (self._cache.get("control-devices") or {}).get(target)
                 if current is None or current.incarnation != incarnation:
+                    return False
+                if (headphone and current.headphone_db is None) or (monitor and current.monitor_mix_raw is None):
                     return False
             if delta is not None and self._queue:
                 previous = self._queue[-1]
@@ -291,6 +306,8 @@ class OpenWaveBus:
             action, target, delta, _expiry, incarnation = command
             if action == "adjust-headphone-level":
                 parameter = GLib.Variant("(std)", (target, incarnation, delta))
+            elif action == "adjust-monitor-mix":
+                parameter = GLib.Variant("(sti)", (target, incarnation, delta))
             elif delta is None:
                 parameter = GLib.Variant("s", target)
             else:

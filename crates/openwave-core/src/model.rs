@@ -921,7 +921,7 @@ pub struct UnitSnapshot {
 
 impl UnitSnapshot {
     /// Persistent local control key for a serial-identified Wave XLR MK.2.
-    pub fn headphone_control_id(&self) -> Option<String> {
+    pub fn mk2_control_id(&self) -> Option<String> {
         (self.id.profile == ProfileId::WaveXlrMk2 && !self.info.serial.is_empty())
             .then(|| crate::scenes::hardware_key(self.id.profile, &self.info.serial))
     }
@@ -1245,22 +1245,33 @@ impl AppSnapshot {
     }
 
     pub fn action_control_devices(&self) -> Result<String> {
-        let devices: Vec<_> = self.units.iter().filter_map(|unit| {
-            let id = unit.headphone_control_id()?;
-            let level = unit.state.known()?.hp_volume_db;
-            let matches = self.units.iter().filter(|candidate| {
-                candidate.id.profile == unit.id.profile && candidate.info.serial == unit.info.serial
-            });
-            if matches.count() != 1 || !(unit.id.profile.profile().hp_min_db()..=0.0).contains(&level) {
-                return None;
-            }
-            Some(serde_json::json!({
-                "id": id,
-                "name": format!("{} — {}", unit.id.profile.profile().display_name, unit.info.serial),
-                "incarnation": unit.id.incarnation,
-                "headphone_db": level,
-            }))
-        }).collect();
+        let devices: Vec<_> = self
+            .units
+            .iter()
+            .filter_map(|unit| {
+                let id = unit.mk2_control_id()?;
+                let state = unit.state.known()?;
+                let profile = unit.id.profile.profile();
+                let headphone_db = (profile.hp_min_db()..=0.0)
+                    .contains(&state.hp_volume_db)
+                    .then_some(state.hp_volume_db);
+                let monitor_mix_raw = state.monitor_mix.filter(|level| *level <= profile.mix_max);
+                let matches = self.units.iter().filter(|candidate| {
+                    candidate.id.profile == unit.id.profile
+                        && candidate.info.serial == unit.info.serial
+                });
+                if matches.count() != 1 || (headphone_db.is_none() && monitor_mix_raw.is_none()) {
+                    return None;
+                }
+                Some(serde_json::json!({
+                    "id": id,
+                    "name": format!("{} — {}", profile.display_name, unit.info.serial),
+                    "incarnation": unit.id.incarnation,
+                    "headphone_db": headphone_db,
+                    "monitor_mix_raw": monitor_mix_raw,
+                }))
+            })
+            .collect();
         Ok(serde_json::to_string(
             &serde_json::json!({"devices": devices}),
         )?)

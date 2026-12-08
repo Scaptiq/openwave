@@ -160,17 +160,15 @@ class Source(DeckAction):
             ))
 
 
-class Headphones(DeckAction):
+class DeviceDial(DeckAction):
     topic = "control-devices"
     target_label = "Wave XLR MK.2"
-    press_label = "Lower headphone level"
-    action = "adjust-headphone-level"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         for key, label, event, delta in (
-            ("increase", "Raise headphone level", Input.Dial.Events.TURN_CW, 1.0),
-            ("decrease", "Lower headphone level", Input.Dial.Events.TURN_CCW, -1.0),
+            ("increase", self.raise_label, Input.Dial.Events.TURN_CW, self.step),
+            ("decrease", self.press_label, Input.Dial.Events.TURN_CCW, -self.step),
         ):
             self.add_event_assigner(EventAssigner(
                 id=key, ui_label=label, default_event=event,
@@ -178,7 +176,35 @@ class Headphones(DeckAction):
             ))
 
     def _pressed(self, _data):
-        self._submit(self.action, -1.0)
+        self._submit(self.action, -self.step)
+
+    def _view(self, target):
+        device, status = super()._view(target)
+        if device is None:
+            return device, status
+        status = self._device_status(device)
+        return (device, status) if status is not None else (None, "Unavailable")
+
+
+class Headphones(DeviceDial):
+    press_label = "Lower headphone level"
+    raise_label = "Raise headphone level"
+    action = "adjust-headphone-level"
+    step = 1.0
+
+    def _device_status(self, device):
+        return device.status if device.headphone_db is not None else None
+
+
+class MonitorBlend(DeviceDial):
+    press_label = "Blend towards Mic"
+    raise_label = "Blend towards PC"
+    action = "adjust-monitor-mix"
+    step = 2
+
+    def _device_status(self, device):
+        blend = device.monitor_mix_raw
+        return f"{blend / 2:g}% PC" if blend is not None else None
 
 
 class Scene(DeckAction):
@@ -209,6 +235,7 @@ class OpenWavePlugin(PluginBase):
         for action, title in (
             (Source, "Source Level & Mute"),
             (Headphones, "Wave XLR MK.2 Headphone Level"),
+            (MonitorBlend, "Wave XLR MK.2 Mic/PC Blend"),
             (Scene, "Recall Scene"),
             (PlaySound, "Play Sound"),
             (StopSound, "Stop Sound"),

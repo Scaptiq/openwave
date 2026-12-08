@@ -38,6 +38,8 @@ class DeckTransportTests(unittest.TestCase):
                 ("DEVICE-LONG-SERIAL-000000000002", 4, -12.25),
             )
         ]
+        self.devices[0]["monitor_mix_raw"] = 100
+        self.devices[1]["monitor_mix_raw"] = 150
         self.add_read_action("control-devices", lambda: {"devices": self.devices})
         self.add_read_action("scenes", lambda: {"gaming": "Gaming"})
         self.add_read_action("soundboard", lambda: {
@@ -49,6 +51,7 @@ class DeckTransportTests(unittest.TestCase):
             ("toggle-source-mute", "s"),
             ("adjust-source-level", "(sd)"),
             ("adjust-headphone-level", "(std)"),
+            ("adjust-monitor-mix", "(sti)"),
             ("apply-scene", "s"),
             ("play-sound", "s"),
             ("stop-sound", "s"),
@@ -92,6 +95,11 @@ class DeckTransportTests(unittest.TestCase):
             for record in self.devices:
                 if record["id"] == device and record["incarnation"] == incarnation:
                     record["headphone_db"] = max(-60, min(0, record["headphone_db"] + delta))
+        if name == "adjust-monitor-mix":
+            device, incarnation, delta = value
+            for record in self.devices:
+                if record["id"] == device and record["incarnation"] == incarnation:
+                    record["monitor_mix_raw"] = max(0, min(200, record["monitor_mix_raw"] + delta))
 
     def source_status(self):
         online, targets = self.client.view("control-sources")
@@ -158,4 +166,39 @@ class DeckTransportTests(unittest.TestCase):
         self.assertTrue(self.client.submit("adjust-headphone-level", target, -1.0, 8))
         self.wait(lambda: headphones().status == "-12.75 dB")
         self.assertEqual(self.requests[-1], ("adjust-headphone-level", (target, 8, -1.0)))
+        self.assertEqual(len(self.requests), 2)
+
+    def test_monitor_blend_is_independent_and_uses_integer_steps(self):
+        device_a, device_b = self.devices
+        device_a["monitor_mix_raw"] = 201
+        device_b["headphone_db"] = -63.75
+        target_a, target_b = device_a["id"], device_b["id"]
+
+        def targets():
+            online, devices = self.client.view("control-devices")
+            return (devices or {}) if online else {}
+
+        self.wait(lambda: target_b in targets())
+        self.assertIsNone(targets()[target_a].monitor_mix_raw)
+        self.assertEqual(targets()[target_a].headphone_db, -20)
+        self.assertIsNone(targets()[target_b].headphone_db)
+        self.assertEqual(targets()[target_b].monitor_mix_raw, 150)
+        self.assertFalse(self.client.submit("adjust-monitor-mix", target_a, 1, 2))
+        self.assertFalse(self.client.submit("adjust-headphone-level", target_b, 1.0, 4))
+        self.assertFalse(self.client.submit("adjust-monitor-mix", target_b, 1.5, 4))
+        self.assertFalse(self.client.submit("adjust-monitor-mix", target_b, 201, 4))
+        self.assertTrue(self.client.submit("adjust-monitor-mix", target_b, 1, 4))
+        self.assertTrue(self.client.submit("adjust-monitor-mix", target_b, 1, 4))
+        self.wait(lambda: targets()[target_b].monitor_mix_raw == 152)
+        self.assertEqual(self.requests, [("adjust-monitor-mix", (target_b, 4, 2))])
+        self.assertEqual(device_a["headphone_db"], -20)
+        self.assertEqual(device_a["monitor_mix_raw"], 201)
+        self.assertEqual(device_b["headphone_db"], -63.75)
+
+        device_b["incarnation"] = 8
+        self.wait(lambda: targets()[target_b].incarnation == 8)
+        self.assertFalse(self.client.submit("adjust-monitor-mix", target_b, -1, 4))
+        self.assertTrue(self.client.submit("adjust-monitor-mix", target_b, -200, 8))
+        self.wait(lambda: targets()[target_b].monitor_mix_raw == 0)
+        self.assertEqual(self.requests[-1], ("adjust-monitor-mix", (target_b, 8, -200)))
         self.assertEqual(len(self.requests), 2)

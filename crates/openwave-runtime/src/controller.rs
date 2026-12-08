@@ -262,6 +262,11 @@ pub enum AppCommand {
         incarnation: u64,
         delta_db: f64,
     },
+    AdjustMonitorMix {
+        device: String,
+        incarnation: u64,
+        delta_raw: i32,
+    },
     ToggleDeviceMute {
         unit: UnitId,
     },
