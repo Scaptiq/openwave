@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use openwave_core::{
-    audio_flow::{AudioFlowGraph, FlowSelection, FlowStatus},
+    audio_flow::{AudioFlowGraph, FlowIssueKind, FlowSelection, FlowStatus},
     effects::FxSettings,
     model::*,
     profiles::ProfileId,
@@ -196,6 +196,12 @@ fn traces_sources_mixes_outputs_and_explains_mutes_and_missing_outputs() {
     let record_out = graph.outputs.iter().find(|out| out.mix == record).unwrap();
     assert_eq!(record_out.status, FlowStatus::Warning);
     assert!(record_out.explanation.contains("disconnected"));
+    let target = FlowSelection::Output(record, "missing-dac".into());
+    assert!(
+        graph.issues.iter().any(|issue| {
+            issue.target == target && issue.kind == FlowIssueKind::OutputUnavailable
+        })
+    );
 
     let trace = graph.trace(&FlowSelection::Source(mic.clone()));
     assert!(trace.highlighted_sources.contains(&mic));
@@ -257,6 +263,10 @@ fn detects_double_monitoring_only_when_hw_direct_and_sw_monitoring_coincide() {
             .iter()
             .any(|step| step.contains("Double monitoring"))
     );
+    assert!(active.issues.iter().any(|issue| {
+        issue.target == FlowSelection::Output(personal.clone(), "alsa_output.mk2".into())
+            && issue.kind == FlowIssueKind::DoubleMonitoring
+    }));
 
     // Turning hardware Monitor Mix to 100% PC (200) clears the double-monitoring warning.
     snapshot.units = Arc::new(vec![mk2_unit("MK2-123", 200, false)]);
@@ -275,4 +285,104 @@ fn detects_double_monitoring_only_when_hw_direct_and_sw_monitoring_coincide() {
     );
     let muted_send = AudioFlowGraph::analyze(&snapshot);
     assert!(muted_send.double_monitoring_warnings.is_empty());
+}
+
+#[test]
+fn diagnoses_unrouted_channels_and_traces_capture_or_master_mutes() {
+    let mut snapshot = AppSnapshot::default();
+    let device = SourceId::new("mic").unwrap();
+    let app = SourceId::new("music").unwrap();
+    let mix = MixId::new("personal").unwrap();
+    let mut source = Source::new("Wave Mic".into(), SourceKind::Device);
+    source.id = device.clone();
+    source.node_name = "alsa_input.mk2".into();
+    let mut idle = Source::new("Music".into(), SourceKind::App);
+    idle.id = app.clone();
+    let desired = Arc::make_mut(&mut snapshot.desired);
+    desired.mixes = default_mixes();
+    desired.sources.insert(device.clone(), source);
+    desired.sources.insert(app.clone(), idle);
+    desired
+        .matrix
+        .outputs
+        .insert(mix.clone(), "speakers".into());
+    snapshot.captures = Arc::new(vec![capture_node("alsa_input.mk2", None)]);
+    snapshot.outputs = Arc::new(vec![output_node("speakers", "Speakers", None, false)]);
+    let device_target = FlowSelection::Source(device.clone());
+    let mix_target = FlowSelection::Mix(mix.clone());
+    let has_issue = |graph: &AudioFlowGraph, target: &FlowSelection, kind| {
+        graph
+            .issues
+            .iter()
+            .any(|issue| &issue.target == target && issue.kind == kind)
+    };
+
+    let graph = AudioFlowGraph::analyze(&snapshot);
+    assert!(has_issue(
+        &graph,
+        &device_target,
+        FlowIssueKind::SourceUnrouted
+    ));
+    assert!(
+        !graph
+            .issues
+            .iter()
+            .any(|issue| issue.target == FlowSelection::Source(app.clone()))
+    );
+    assert!(
+        graph
+            .trace(&device_target)
+            .steps
+            .iter()
+            .any(|step| step.contains("No enabled send"))
+    );
+
+    // Applying a send previews the new routing, even before the committed matrix changes.
+    Arc::make_mut(&mut snapshot.pending_cells).insert(
+        format!("{device}.{mix}"),
+        LevelState {
+            volume: 0.6,
+            muted: false,
+            ..Default::default()
+        },
+    );
+    Arc::make_mut(&mut snapshot.captures)[0].muted = Observation::Known(true);
+    let graph = AudioFlowGraph::analyze(&snapshot);
+    assert!(!has_issue(
+        &graph,
+        &device_target,
+        FlowIssueKind::SourceUnrouted
+    ));
+    assert!(has_issue(&graph, &device_target, FlowIssueKind::InputMuted));
+    let send = graph
+        .sends
+        .iter()
+        .find(|send| send.source == device && send.mix == mix)
+        .unwrap();
+    assert_eq!(send.status, FlowStatus::Muted);
+    assert!(!send.passing_audio);
+
+    Arc::make_mut(&mut snapshot.captures)[0].muted = Observation::Known(false);
+    Arc::make_mut(&mut snapshot.desired).matrix.volumes.insert(
+        mix.clone(),
+        LevelState {
+            volume: 1.0,
+            muted: true,
+            ..Default::default()
+        },
+    );
+    let graph = AudioFlowGraph::analyze(&snapshot);
+    assert!(!has_issue(
+        &graph,
+        &device_target,
+        FlowIssueKind::InputMuted
+    ));
+    assert!(has_issue(&graph, &mix_target, FlowIssueKind::MixMuted));
+    let output = graph
+        .outputs
+        .iter()
+        .find(|output| output.mix == mix)
+        .unwrap();
+    assert_eq!(output.status, FlowStatus::Muted);
+    assert!(output.explanation.contains("master is muted"));
 }

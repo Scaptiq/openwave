@@ -14,6 +14,9 @@ use std::{
 };
 
 #[cfg(target_os = "linux")]
+#[path = "smoke_control/audio_flow.rs"]
+mod audio_flow;
+#[cfg(target_os = "linux")]
 #[path = "smoke_control/plugin_editor.rs"]
 mod plugin_editor;
 #[path = "smoke_control/backup.rs"]
@@ -1149,6 +1152,15 @@ fn accessible_find(
     dump: bool,
     required_role: Option<&str>,
 ) -> Result<(String, String)> {
+    accessible_find_matching(bus, name, dump, required_role, |label| label == name)
+}
+fn accessible_find_matching(
+    bus: &gio::DBusConnection,
+    name: &str,
+    dump: bool,
+    required_role: Option<&str>,
+    matches_name: impl Fn(&str) -> bool,
+) -> Result<(String, String)> {
     let mut queue = std::collections::VecDeque::from([(
         "org.a11y.atspi.Registry".to_owned(),
         "/org/a11y/atspi/accessible/root".to_owned(),
@@ -1194,7 +1206,7 @@ fn accessible_find(
                 label
             );
         }
-        if label == name && !dump {
+        if !dump && matches_name(&label) {
             // Match exposed widgets. Prefer a named control over its text
             // child, but allow visible text to locate an otherwise unnamed row.
             let state = call(
@@ -1605,6 +1617,8 @@ fn run() -> Result {
         "soundboard-app" => soundboard_app(),
         "soundboard-backup" => soundboard_backup::run(arg(1)?),
         #[cfg(target_os = "linux")]
+        "audio-flow" => audio_flow::run(arg(1)?),
+        #[cfg(target_os = "linux")]
         "plugin-editor" => plugin_editor::run(args.get(1).map_or("worker", String::as_str)),
         #[cfg(target_os = "linux")]
         "wavecast-ui" => wavecast_ui::run(&args[1..]),
@@ -1622,7 +1636,7 @@ fn run() -> Result {
         "watcher" => watcher(arg(1)?,arg(2)?),
         "tray" => tray(arg(1)?,arg(2)?),
         "ui" => ui(arg(1)?,args.get(2).map_or("",String::as_str),args.get(3).map(String::as_str)),
-        _ => Err("Commands: fixtures, fixture-output, tone, soundboard-backup, plugin-editor, wavecast-ui, state, action, window-action, activate, identity, wait-node, link-fixture, record, assert-routes, break-link, external-unmute, watcher, tray, ui".into()),
+        _ => Err("Commands: fixtures, fixture-output, tone, soundboard-backup, audio-flow, plugin-editor, wavecast-ui, state, action, window-action, activate, identity, wait-node, link-fixture, record, assert-routes, break-link, external-unmute, watcher, tray, ui".into()),
     }
 }
 fn main() {

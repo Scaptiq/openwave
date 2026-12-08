@@ -882,7 +882,7 @@ adds capabilities beyond the initial baseline:
 |---|---|
 | Soundboard | Installed Linux acceptance covers import, trim/fades, playback modes, categories/order, shuffle, progress, foreground shortcuts, waveform/drag, thumbnails and undo/redo. Schema-2 media/artwork backup now also passes actual installed native-dialog export, cancelled preview, confirmed restore, restart and cold playback after original/cache removal. Background shortcuts use the XDG GlobalShortcuts portal; private-bus tests pass, while actual desktop/backend acceptance remains required. Stream Deck and MyInstants remain incomplete. See `SOUNDBOARD.md` for scoped evidence. |
 | Smart Switch | User-ordered output preference with automatic disconnect/reconnect selection. Explicit output lists alone do not satisfy this. |
-| Audio Flow | Interactive signal tracing and routing/mute/double-monitoring explanations are implemented. Core tests and the isolated GTK interaction case pass under Linux. Physical-device explanation accuracy and wider graph/topology acceptance remain required. |
+| Audio Flow | Interactive signal tracing and an actionable Potential issues list cover unrouted channels, mutes, disconnected outputs, effect failures and double monitoring. Separate live input cards and more physical-device topology validation remain open. |
 | Wave Cast | Two OpenWave peers exchange share codes, assign send and receive mixes, and control the session from the GTK dialog. QUIC carries up to five stereo mixes in both directions. The private two-server PCM test checks all 20 receive channels at once. The remote mixer supports session-scoped permission, level and mute edits, and adding app channels and mixes. Live connection details show network round-trip time, recent transport loss and audio buffer activity. Cross-host validation and official protocol interoperability remain open. |
 | Backup/restore | Automatic and manual complete configuration snapshots, including upgrade recovery. Scenes alone are insufficient. |
 | OBS integration | Audio backup, preview and verified restoration through OBS WebSocket cover existing audio sources and PulseAudio device relinking. Opt-in keyring startup and private automatic history are implemented. Source recreation, pre-update hooks and wider scene/filter audio restoration remain open. See the latest acceptance section for validation scope. |
@@ -2039,3 +2039,25 @@ passed all 20 PCM checks with zero silent frames in their measurement windows.
 PipeWire profiling on side A recorded 11,862 cycles with zero observed xrun
 increments or callbacks running beyond their graph period. The intermittent
 256-frame gap did not recur in this test, so its source remains open.
+
+## Audio Flow issue navigation
+
+The Audio Flow header shows the count of potential issues. Each entry opens
+and focuses the affected channel, mix, or output and highlights its route in the
+dark view. A connected channel with no enabled send appears in the list. Idle
+application channels stay out of the list unless they have an actionable issue.
+The view distinguishes Linux capture mute from device and mixer mute and
+limits a disconnected-output warning to that monitoring route. The issue
+list uses the active English or German interface language.
+
+The reference workflow is the Potential issues list described in
+[Elgato's Wave Link 3.5 overview](https://www.elgato.com/us/en/explorer/products/wave/whats-new-in-wave-link-3-5/).
+
+Core tests and the isolated GTK regression passed on CachyOS. The installed
+`--case audio-flow` run at `target/evidence/audio-flow-installed.8WsGxH` used
+two virtual PipeWire outputs. Selecting the disconnected secondary in the
+issue list moved keyboard focus and the trace to its card while the primary
+continued carrying stereo PCM. Recreating the secondary restored audio
+and updated the selected trace. The warning cleared while the unrelated Chat
+issue remained. The retained screenshots show the issue list and selected route
+in the dark theme.

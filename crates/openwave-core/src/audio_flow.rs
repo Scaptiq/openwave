@@ -30,6 +30,38 @@ pub enum FlowSelection {
     Output(MixId, String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowIssueKind {
+    DisconnectedInput,
+    InputMuted,
+    SourceMuted,
+    HardwareMuted,
+    SourceTrimZero,
+    SourceUnrouted,
+    PluginError,
+    MixMuted,
+    MixVolumeZero,
+    OutputUnavailable,
+    DoubleMonitoring,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowIssue {
+    pub target: FlowSelection,
+    pub label: String,
+    pub kind: FlowIssueKind,
+}
+
+impl FlowIssue {
+    fn new(target: FlowSelection, label: &str, kind: FlowIssueKind) -> Self {
+        Self {
+            target,
+            label: label.to_owned(),
+            kind,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourceFlow {
     pub id: SourceId,
@@ -38,6 +70,7 @@ pub struct SourceFlow {
     pub group: String,
     pub level: f64,
     pub muted: bool,
+    pub capture_muted: bool,
     pub hardware_muted: Option<bool>,
     pub bound_unit: Option<UnitId>,
     pub live_inputs: usize,
@@ -89,6 +122,7 @@ pub struct AudioFlowGraph {
     pub mixes: Vec<MixFlow>,
     pub sends: Vec<SendFlow>,
     pub outputs: Vec<OutputFlow>,
+    pub issues: Vec<FlowIssue>,
     pub double_monitoring_warnings: Vec<String>,
 }
 
@@ -130,18 +164,20 @@ impl AudioFlowGraph {
             snapshot.units.iter().map(|unit| (unit.id, unit)).collect();
 
         let mut sources = Vec::with_capacity(snapshot.desired.sources.len());
-        let mut source_live = HashMap::new();
-        let mut source_passing = HashMap::new();
-        let mut source_units = HashMap::new();
+        let mut flow_issues = Vec::new();
 
         for (id, source) in &snapshot.desired.sources {
+            let capture = if source.kind == SourceKind::Device {
+                snapshot
+                    .captures
+                    .iter()
+                    .find(|capture| capture.node_name == source.node_name)
+            } else {
+                None
+            };
+            let capture_muted = capture.and_then(|capture| capture.muted.known()) == Some(&true);
             let live_inputs = match source.kind {
-                SourceKind::Device => usize::from(
-                    snapshot
-                        .captures
-                        .iter()
-                        .any(|capture| capture.node_name == source.node_name),
-                ),
+                SourceKind::Device => usize::from(capture.is_some()),
                 SourceKind::App => claims.get(id).map_or(0, Vec::len),
             };
             let bound_unit = bound_unit_for_source(source, snapshot, &connected_units);
@@ -159,48 +195,69 @@ impl AudioFlowGraph {
                 .map(|issue| issue.message.clone());
 
             let mut issues = Vec::new();
+            let mut issue = |kind, explanation: String| {
+                flow_issues.push(FlowIssue::new(
+                    FlowSelection::Source(id.clone()),
+                    &source.name,
+                    kind,
+                ));
+                issues.push(explanation);
+            };
             if live_inputs == 0 {
-                issues.push(match source.kind {
-                    SourceKind::Device => format!(
-                        "Capture device '{}' ({}) is disconnected.",
-                        source.name, source.node_name
+                match source.kind {
+                    SourceKind::Device => issue(
+                        FlowIssueKind::DisconnectedInput,
+                        format!(
+                            "Capture device '{}' ({}) is disconnected.",
+                            source.name, source.node_name
+                        ),
                     ),
-                    SourceKind::App => format!(
-                        "No active audio stream currently matches '{}'.",
-                        source.name
-                    ),
-                });
-            }
-            if source.muted {
-                if !source.group.is_empty() {
-                    issues.push(format!(
-                        "Source is muted (exclusivity group '{}').",
-                        source.group
-                    ));
-                } else {
-                    issues.push("Source is muted in OpenWave.".into());
+                    // A configured application may simply be closed or silent.
+                    SourceKind::App => {}
                 }
             }
+            if source.muted {
+                let explanation = if !source.group.is_empty() {
+                    format!("Source is muted (exclusivity group '{}').", source.group)
+                } else {
+                    "Source is muted in OpenWave.".into()
+                };
+                issue(FlowIssueKind::SourceMuted, explanation);
+            }
             if hardware_muted == Some(true) {
-                issues.push("Hardware unit is muted on the device.".into());
+                issue(
+                    FlowIssueKind::HardwareMuted,
+                    "Hardware unit is muted on the device.".into(),
+                );
+            }
+            if capture_muted {
+                issue(
+                    FlowIssueKind::InputMuted,
+                    "The system capture input is muted.".into(),
+                );
             }
             if source.level <= 0.0 {
-                issues.push("Source trim fader is at 0%.".into());
+                issue(
+                    FlowIssueKind::SourceTrimZero,
+                    "Source trim fader is at 0%.".into(),
+                );
             }
-            if let Some(error) = plugin_error {
-                issues.push(format!("Plugin worker error: {error}"));
+            if let Some(error) = &plugin_error {
+                issue(
+                    FlowIssueKind::PluginError,
+                    format!("Plugin worker error: {error}"),
+                );
+            }
+            if live_inputs == 0 && source.kind == SourceKind::App {
+                issues.push(format!(
+                    "No active audio stream currently matches '{}'.",
+                    source.name
+                ));
             }
 
-            let passing = live_inputs > 0
-                && !source.muted
-                && hardware_muted != Some(true)
-                && source.level > 0.0;
-            let status = if issues
-                .iter()
-                .any(|issue| issue.starts_with("Plugin worker"))
-            {
+            let status = if plugin_error.is_some() {
                 FlowStatus::Error
-            } else if source.muted || hardware_muted == Some(true) {
+            } else if source.muted || capture_muted || hardware_muted == Some(true) {
                 FlowStatus::Muted
             } else if live_inputs == 0 || source.level <= 0.0 {
                 FlowStatus::Idle
@@ -208,11 +265,6 @@ impl AudioFlowGraph {
                 FlowStatus::Active
             };
 
-            source_live.insert(id.clone(), live_inputs > 0);
-            source_passing.insert(id.clone(), passing);
-            if let Some(unit_id) = bound_unit {
-                source_units.insert(id.clone(), unit_id);
-            }
             sources.push(SourceFlow {
                 id: id.clone(),
                 name: source.name.clone(),
@@ -220,6 +272,7 @@ impl AudioFlowGraph {
                 group: source.group.clone(),
                 level: source.level,
                 muted: source.muted,
+                capture_muted,
                 hardware_muted,
                 bound_unit,
                 live_inputs,
@@ -256,12 +309,18 @@ impl AudioFlowGraph {
         let mut mix_active_sends: HashMap<MixId, usize> = HashMap::new();
         let mut output_double_monitored: HashSet<(MixId, String)> = HashSet::new();
 
-        for (source_id, source) in &snapshot.desired.sources {
-            let src_passing = source_passing.get(source_id).copied().unwrap_or(false);
-            let src_unit = source_units
-                .get(source_id)
-                .copied()
+        for source in &mut sources {
+            let source_id = &source.id;
+            let has_input = source.live_inputs > 0;
+            let src_passing = has_input
+                && !source.muted
+                && !source.capture_muted
+                && source.hardware_muted != Some(true)
+                && source.level > 0.0;
+            let src_unit = source
+                .bound_unit
                 .and_then(|unit_id| unit_by_id.get(&unit_id).copied());
+            let mut routed = false;
 
             for (mix_id, mix) in &snapshot.desired.mixes {
                 let key = format!("{source_id}.{mix_id}");
@@ -286,7 +345,9 @@ impl AudioFlowGraph {
                         muted: false,
                         ..LevelState::default()
                     });
-                let cell_passing = src_passing && !cell.muted && cell.volume > 0.0;
+                let enabled = !cell.muted && cell.volume > 0.0;
+                routed |= enabled;
+                let cell_passing = src_passing && enabled;
                 if cell_passing {
                     *mix_active_sends.entry(mix_id.clone()).or_insert(0) += 1;
                 }
@@ -320,18 +381,16 @@ impl AudioFlowGraph {
                 }
 
                 let mut reasons = Vec::new();
-                if !source_live.get(source_id).copied().unwrap_or(false) {
+                if !has_input {
                     reasons.push("Waiting for live input signal".into());
+                }
+                if source.capture_muted {
+                    reasons.push("The system capture input is muted".into());
                 }
                 if source.muted {
                     reasons.push("Source is muted".into());
                 }
-                if source_units
-                    .get(source_id)
-                    .and_then(|unit_id| unit_by_id.get(unit_id))
-                    .and_then(|unit| unit.effective_mute())
-                    == Some(true)
-                {
+                if source.hardware_muted == Some(true) {
                     reasons.push("Hardware device is muted".into());
                 }
                 if source.level <= 0.0 {
@@ -351,7 +410,11 @@ impl AudioFlowGraph {
 
                 let status = if double_monitoring {
                     FlowStatus::Warning
-                } else if cell.muted || source.muted {
+                } else if cell.muted
+                    || source.muted
+                    || source.capture_muted
+                    || source.hardware_muted == Some(true)
+                {
                     FlowStatus::Muted
                 } else if !cell_passing {
                     FlowStatus::Idle
@@ -374,6 +437,16 @@ impl AudioFlowGraph {
                     status,
                     explanation,
                 });
+            }
+            if has_input && !routed {
+                flow_issues.push(FlowIssue::new(
+                    FlowSelection::Source(source.id.clone()),
+                    &source.name,
+                    FlowIssueKind::SourceUnrouted,
+                ));
+                source.issues.push(
+                    "No enabled send with a positive level routes this channel to a mix.".into(),
+                );
             }
         }
 
@@ -402,9 +475,19 @@ impl AudioFlowGraph {
             let mut mix_issues = Vec::new();
             if master.muted {
                 mix_issues.push("Mix master is muted.".into());
+                flow_issues.push(FlowIssue::new(
+                    FlowSelection::Mix(mix_id.clone()),
+                    &mix.name,
+                    FlowIssueKind::MixMuted,
+                ));
             }
             if master.volume <= 0.0 {
                 mix_issues.push("Mix master volume is 0%.".into());
+                flow_issues.push(FlowIssue::new(
+                    FlowSelection::Mix(mix_id.clone()),
+                    &mix.name,
+                    FlowIssueKind::MixVolumeZero,
+                ));
             }
             if active_sends == 0 {
                 mix_issues.push("No active unmuted sources feed this mix.".into());
@@ -439,21 +522,47 @@ impl AudioFlowGraph {
                 let (resolved_node, label, mut status, mut explanation) = if let Some(output) =
                     assigned
                 {
+                    let (status, explanation) = if master.muted {
+                        (
+                            FlowStatus::Muted,
+                            format!(
+                                "Output '{}' is silent because '{}' master is muted.",
+                                output.name, mix.name
+                            ),
+                        )
+                    } else if master.volume <= 0.0 {
+                        (
+                            FlowStatus::Idle,
+                            format!(
+                                "Output '{}' is silent because '{}' master volume is 0%.",
+                                output.name, mix.name
+                            ),
+                        )
+                    } else if active_sends == 0 {
+                        (
+                            FlowStatus::Idle,
+                            format!(
+                                "Output '{}' is connected, but no active sources feed '{}'.",
+                                output.name, mix.name
+                            ),
+                        )
+                    } else {
+                        (
+                            FlowStatus::Active,
+                            if choice == "auto" {
+                                format!("Automatic selected '{}'", output.name)
+                            } else if smart_switch_active {
+                                format!("Smart Switch routed to '{}'", output.name)
+                            } else {
+                                format!("Monitoring on '{}'", output.name)
+                            },
+                        )
+                    };
                     (
                         Some(output.node_name.clone()),
                         output.name.clone(),
-                        if master.muted || active_sends == 0 {
-                            FlowStatus::Idle
-                        } else {
-                            FlowStatus::Active
-                        },
-                        if choice == "auto" {
-                            format!("Automatic selected '{}'", output.name)
-                        } else if smart_switch_active {
-                            format!("Smart Switch routed to '{}'", output.name)
-                        } else {
-                            format!("Monitoring on '{}'", output.name)
-                        },
+                        status,
+                        explanation,
                     )
                 } else {
                     match resolve_output_with_wave(
@@ -483,7 +592,7 @@ impl AudioFlowGraph {
                             format!("{choice} (disconnected)"),
                             FlowStatus::Warning,
                             format!(
-                                "Selected output '{choice}' is disconnected; mix stays silent without falling back."
+                                "Selected output '{choice}' is disconnected. This monitoring route is silent."
                             ),
                         ),
                         Ok(OutputDecision::Silent(SilentOutput::NoEligibleOutput)) => (
@@ -497,7 +606,7 @@ impl AudioFlowGraph {
                             format!("{choice} (ambiguous)"),
                             FlowStatus::Error,
                             format!(
-                                "Multiple outputs share name '{choice}'; routing stays silent to avoid ambiguity."
+                                "Multiple outputs share name '{choice}'. This monitoring route is silent."
                             ),
                         ),
                         Err(error) => (
@@ -512,12 +621,17 @@ impl AudioFlowGraph {
                     status = FlowStatus::Warning;
                     explanation
                         .push_str(" Double monitoring is active with hardware direct monitor.");
-                } else if status == FlowStatus::Active && master.muted {
-                    status = FlowStatus::Muted;
-                    explanation = format!(
-                        "Output '{}' is silent because '{}' master is muted.",
-                        label, mix.name
-                    );
+                    flow_issues.push(FlowIssue::new(
+                        FlowSelection::Output(mix_id.clone(), choice.clone()),
+                        &format!("{} → {label}", mix.name),
+                        FlowIssueKind::DoubleMonitoring,
+                    ));
+                } else if matches!(status, FlowStatus::Warning | FlowStatus::Error) {
+                    flow_issues.push(FlowIssue::new(
+                        FlowSelection::Output(mix_id.clone(), choice.clone()),
+                        &format!("{} → {choice}", mix.name),
+                        FlowIssueKind::OutputUnavailable,
+                    ));
                 }
                 outputs.push(OutputFlow {
                     mix: mix_id.clone(),
@@ -536,6 +650,7 @@ impl AudioFlowGraph {
             mixes,
             sends,
             outputs,
+            issues: flow_issues,
             double_monitoring_warnings,
         }
     }

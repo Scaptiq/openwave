@@ -10,7 +10,7 @@ Usage: smoke-install.sh --stage DIR [--output-dir DIR] [--driver FILE]
                         [--gtk-tests FILE] [--source-archive FILE --sha256 HEX]
                         [--plugin-worker FILE --plugin-fixture FILE]
                         [--wavecast-peer FILE]
-                        [--case full|soundboard-backup|plugin-editor|wavecast-ui]
+                        [--case full|audio-flow|soundboard-backup|plugin-editor|wavecast-ui]
 
 DIR is either an installed prefix or a DESTDIR containing usr/bin/openwave.
 Build the external driver beforehand (not during a concurrent source edit):
@@ -22,6 +22,8 @@ owns and reaps every child; no host X/audio/session socket is bound. Evidence,
 private state and logs remain in --output-dir (must be empty). The optional
 archive/digest pair ties installed supplied artwork/CSS/VERSION to the single
 prepared release source archive. No package publication or build occurs here.
+The audio-flow case exercises the installed Audio Flow UI as a configured
+PipeWire output disconnects and reconnects, and measures both fanout branches.
 The soundboard-backup case runs a separate installed media export/restore/cold
 playback acceptance; it does not claim the full routing/plugin/GTK suite.
 The plugin-editor case requires the worker and native gain fixture. It tests
@@ -52,7 +54,7 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
             *) echo "Unknown smoke argument: $1" >&2; usage >&2; exit 2;;
         esac
     done
-    case $smoke_case in full|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
+    case $smoke_case in full|audio-flow|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
     # SSH/job launchers can propagate SCHED_IDLE into every audio child. A
     # continuity failure under that policy is not a valid native-session test.
     while read -r field separator value rest; do
@@ -196,7 +198,7 @@ fi
 
 # The internal entry points are not a user-selectable host execution mode.
 [[ ${OPENWAVE_SMOKE_SANDBOX-} == 1 && $HOME == /work/home && $XDG_RUNTIME_DIR == /work/run && ! -e /dev/snd && ! -e /dev/bus/usb ]] || { echo 'Private sandbox guard failed.' >&2; exit 1; }
-case ${OPENWAVE_SMOKE_CASE-} in full|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
+case ${OPENWAVE_SMOKE_CASE-} in full|audio-flow|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
 if [[ $1 == --inside ]]; then
     # Activate only the accessibility bus required by the GTK checks. Importing
     # host service directories advertises unrelated services, including a
@@ -427,6 +429,48 @@ start_tone() {
     # A Pulse playback client is essential: the app must perform its real
     # sink-input move and not merely copy an unclaimed native stream.
     start tone_pid tone.log bash -o pipefail -c '/smoke-control tone | pacat --playback --raw --format=float32le --rate=48000 --channels=2 --client-name="Fixture Music" --stream-name="Fixture Music" --property="application.name=Fixture Music" --property="node.name=fixture_music" --device=fixture_output'
+}
+exercise_output_fanout() {
+    local fanout_status=0
+    /smoke-control ui click 'Personal output' 'toggle button'
+    /smoke-control ui dump > /work/evidence/accessibility-output-picker.txt
+    /smoke-control ui click 'Fixture Output' 'check box'
+    xdotool key Escape
+    assert_state '.outputs.personal == "fixture_output"'
+    /smoke-control wait-node openwave_loop_output_personal
+    /smoke-control ui click 'Personal output' 'toggle button'
+    /smoke-control ui click 'Fixture Secondary Output' 'check box'
+    xdotool key Escape
+    assert_state '.outputs.personal == ["fixture_output", "fixture_output_secondary"]'
+
+    # Observe the shared mix and both output fixtures over the same stage.
+    # Retain every recorder on failure to distinguish common starvation from
+    # a single fanout branch.
+    start fanout_mix_pid fanout-mix.log /smoke-control record openwave_personal_mix /work/evidence/fanout-mix.f32 0.00025
+    start fanout_secondary_pid fanout-secondary.log /smoke-control record fixture_output_secondary /work/evidence/fanout-secondary.f32 0.00025
+    /smoke-control record fixture_output /work/evidence/fanout-primary.f32 0.00025 || fanout_status=$?
+    finish fanout_mix_pid || fanout_status=1
+    finish fanout_secondary_pid || fanout_status=1
+    ((fanout_status == 0)) || return "$fanout_status"
+
+    if [[ $OPENWAVE_SMOKE_CASE == audio-flow ]]; then
+        /smoke-control audio-flow baseline
+        screenshot audio-flow-baseline
+    fi
+    pactl unload-module "$(cat /work/evidence/fixture-output-secondary-module.txt)"
+    /smoke-control record fixture_output /work/evidence/fanout-after-unplug.f32 0.00025
+    if [[ $OPENWAVE_SMOKE_CASE == audio-flow ]]; then
+        assert_state '.outputs.personal == ["fixture_output", "fixture_output_secondary"]'
+        /smoke-control audio-flow disconnected
+        screenshot audio-flow-disconnected
+    fi
+    /smoke-control fixture-output secondary > /work/evidence/fixture-output-secondary-module.txt
+    /smoke-control record fixture_output_secondary /work/evidence/fanout-after-replug.f32 0.00025
+    if [[ $OPENWAVE_SMOKE_CASE == audio-flow ]]; then
+        assert_state '.outputs.personal == ["fixture_output", "fixture_output_secondary"]'
+        /smoke-control audio-flow reconnected
+        screenshot audio-flow-reconnected
+    fi
 }
 start_watcher() {
     rm -f /work/tray-item.json /work/watcher-ready
@@ -662,6 +706,26 @@ assert_state '.sources[] | select(.id == "music") | .level == 0.625'
 /smoke-control action adjust-source-level "('music', -0.125)"
 /smoke-control action set-cell-level "('music', 'personal', 0.4)"
 assert_state '.sources[] | select(.id == "music") | .level == 0.5'
+if [[ $OPENWAVE_SMOKE_CASE == audio-flow ]]; then
+    start_tone
+    /smoke-control assert-routes
+    /smoke-control ui set 'Personal master volume' 0.5
+    assert_state '.volumes.personal.volume == 0.5'
+    exercise_output_fanout
+    /smoke-control tray /work/tray-item.json quit
+    wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
+    finish app_pid
+    stop tone_pid
+    cat > /work/evidence/result.txt <<'RESULT'
+PASS: installed Audio Flow follows a configured PipeWire output through unplug
+and replug. The issue selects the unavailable output and disappears when it
+returns. Continuous PCM passes on both outputs, on the primary alone during
+the disconnect, and on the recovered secondary.
+Scope: private device-free PipeWire and X11.
+RESULT
+    printf '%s\n' OPENWAVE_SMOKE_AUDIO_FLOW_PASSED
+    exit 0
+fi
 if [[ $OPENWAVE_SMOKE_CASE == plugin-editor ]]; then
     /smoke-control action apply-scene "'app-plugin'"
     assert_state '.sources[] | select(.id == "music") | .plugins[0].id == "gain"'
@@ -801,30 +865,7 @@ assert_state '.volumes.personal.volume == 0.5'
 /smoke-control record openwave_capture_personal /work/evidence/master-scaled.f32 0.00025
 /smoke-control identity openwave_capture_personal > /work/evidence/publication-after-master.json
 cmp /work/evidence/publication-before.json /work/evidence/publication-after-master.json
-/smoke-control ui click 'Personal output' 'toggle button'
-/smoke-control ui dump > /work/evidence/accessibility-output-picker.txt
-/smoke-control ui click 'Fixture Output' 'check box'
-xdotool key Escape
-assert_state '.outputs.personal == "fixture_output"'
-/smoke-control wait-node openwave_loop_output_personal
-/smoke-control ui click 'Personal output' 'toggle button'
-/smoke-control ui click 'Fixture Secondary Output' 'check box'
-xdotool key Escape
-assert_state '.outputs.personal == ["fixture_output", "fixture_output_secondary"]'
-# Observe the shared mix and both physical-output fixtures over the same stage.
-# Retain every recorder on failure to distinguish common starvation from a
-# single fanout branch; this adds diagnostic load, not a continuity workaround.
-start fanout_mix_pid fanout-mix.log /smoke-control record openwave_personal_mix /work/evidence/fanout-mix.f32 0.00025
-start fanout_secondary_pid fanout-secondary.log /smoke-control record fixture_output_secondary /work/evidence/fanout-secondary.f32 0.00025
-fanout_status=0
-/smoke-control record fixture_output /work/evidence/fanout-primary.f32 0.00025 || fanout_status=$?
-finish fanout_mix_pid || fanout_status=1
-finish fanout_secondary_pid || fanout_status=1
-((fanout_status == 0)) || exit "$fanout_status"
-pactl unload-module "$(cat /work/evidence/fixture-output-secondary-module.txt)"
-/smoke-control record fixture_output /work/evidence/fanout-after-unplug.f32 0.00025
-/smoke-control fixture-output secondary > /work/evidence/fixture-output-secondary-module.txt
-/smoke-control record fixture_output_secondary /work/evidence/fanout-after-replug.f32 0.00025
+exercise_output_fanout
 # Configure automatic output selection through the real accessible controls.
 # Secondary is preferred; primary must take over while it is disconnected.
 /smoke-control ui click 'Personal output' 'toggle button'
