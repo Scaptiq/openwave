@@ -155,6 +155,7 @@ struct AppUi {
     soundboard: RefCell<Option<Rc<crate::ui::soundboard::SoundboardWindow>>>,
     audio_flow: RefCell<Option<Rc<crate::ui::audio_flow::AudioFlowWindow>>>,
     obs: RefCell<Option<Rc<crate::ui::obs::ObsWindow>>>,
+    obs_startup_checked: Cell<bool>,
     registry: RefCell<Option<ActionRegistry>>,
     tray: RefCell<Option<Tray>>,
     tray_hold: RefCell<Option<gio::ApplicationHoldGuard>>,
@@ -323,6 +324,7 @@ impl AppUi {
                 soundboard: RefCell::new(None),
                 audio_flow: RefCell::new(None),
                 obs: RefCell::new(None),
+                obs_startup_checked: Cell::new(false),
                 registry: RefCell::new(None),
                 tray: RefCell::new(None),
                 tray_hold: RefCell::new(None),
@@ -400,10 +402,13 @@ impl AppUi {
                 return;
             };
             if ui.obs.borrow().is_none() {
-                let view = crate::ui::obs::ObsWindow::new(
+                let snapshot = ui.handle.snapshot();
+                let view = crate::ui::obs::ObsWindow::new_configured(
                     &ui.window,
-                    ui.handle.snapshot().desired.mixes.clone(),
+                    snapshot.desired.mixes.clone(),
                     ui.inspection_workers.clone(),
+                    snapshot.preferences.obs,
+                    ui.submit.clone(),
                 );
                 *ui.obs.borrow_mut() = Some(view);
             }
@@ -1040,6 +1045,7 @@ impl AppUi {
             tray.update(&snapshot);
         }
         *self.latest.borrow_mut() = snapshot.clone();
+        self.refresh_obs(&snapshot);
         if language_changed {
             self.scene_button.set_label(&tr("app-scenes"));
             self.audio_flow_button.set_label(&tr("app-audio-flow"));
@@ -1083,6 +1089,35 @@ impl AppUi {
                     }
                 }
             });
+        }
+    }
+    fn refresh_obs(&self, snapshot: &AppSnapshot) {
+        // Revision zero contains provisional defaults. Startup must wait until
+        // the controller has loaded the saved preferences, including when hidden.
+        if snapshot.revision == 0 || self.shutdown_requested.get() {
+            return;
+        }
+        if let Some(view) = self.obs.borrow().as_ref() {
+            view.set_preferences(&snapshot.preferences.obs);
+            view.set_mixes(&snapshot.desired.mixes);
+        }
+        if snapshot.lifecycle != Lifecycle::Running || self.obs_startup_checked.replace(true) {
+            return;
+        }
+        if !snapshot.preferences.obs.auto_connect {
+            return;
+        }
+        if self.obs.borrow().is_none() {
+            *self.obs.borrow_mut() = Some(crate::ui::obs::ObsWindow::new_configured(
+                &self.window,
+                snapshot.desired.mixes.clone(),
+                self.inspection_workers.clone(),
+                snapshot.preferences.obs,
+                self.submit.clone(),
+            ));
+        }
+        if let Some(view) = self.obs.borrow().as_ref() {
+            view.auto_start();
         }
     }
     /// Replace the presentation only. The controller, its workers and routing are untouched.
@@ -1884,6 +1919,32 @@ mod tests {
                 "app.uninstall"
             ]
         );
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn obs_startup_waits_for_loaded_preferences_and_checks_only_once() {
+        let (rig, ui) = fixture();
+        // A provisional snapshot must neither create a service nor consume the
+        // one startup attempt. This also covers a hidden main window.
+        ui.obs_startup_checked.set(false);
+        let mut snapshot = (*rig.snapshot()).clone();
+        snapshot.revision = 0;
+        snapshot.lifecycle = Lifecycle::Running;
+        Arc::make_mut(&mut snapshot.preferences).obs.auto_connect = true;
+        ui.refresh_obs(&snapshot);
+        assert!(!ui.obs_startup_checked.get());
+        assert!(ui.obs.borrow().is_none());
+        snapshot.revision = 1;
+        Arc::make_mut(&mut snapshot.preferences).obs.auto_connect = false;
+        ui.refresh_obs(&snapshot);
+        assert!(ui.obs_startup_checked.get());
+        assert!(ui.obs.borrow().is_none());
+        // A later preference refresh is not another startup attempt. Explicit
+        // connection remains with the OBS window and its authenticated worker.
+        Arc::make_mut(&mut snapshot.preferences).obs.auto_connect = true;
+        ui.refresh_obs(&snapshot);
+        assert!(ui.obs.borrow().is_none());
     }
 
     #[test]

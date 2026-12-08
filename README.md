@@ -112,12 +112,13 @@ cargo build --locked --workspace --bins
 - GTK **4.14+**, libadwaita **1.5+**, and Adwaita icons.
 - Supported release target: **x86-64 Linux**. Native package, CI, Nix and experimental Flatpak release inputs use this target.
 - libusb 1.0 and ALSA utilities (`aplay`, `amixer`).
+- libsecret **0.18+**. Optional automatic OBS login uses an unlocked desktop Secret Service keyring; passwords never enter OpenWave's configuration or backups.
 - PipeWire tools: `pipewire`, `pw-cat`, `pw-cli`, `pw-dump`, `pw-link`, `pw-loopback` and `pw-top`.
 - WirePlumber/`wpctl` and PulseAudio client tools/`pactl`.
 - SWH LADSPA plugins: `swh-plugins` on Arch/Debian/Void; `ladspa-swh-plugins` on Fedora/openSUSE.
 - Polkit/`pkexec` for native first-run USB setup.
-- Source builds additionally need Rust **1.98.1**, a C compiler/linker, `pkg-config`, Make, and GTK4/libadwaita/libusb development headers. OpenWave has no Python runtime dependency.
-- GTK-free maintenance/release-source preparation still requires GLib/GIO and libusb development metadata (`libglib2.0-dev` and `libusb-1.0-0-dev` on Debian/Ubuntu).
+- Source builds additionally need Rust **1.98.1**, a C compiler/linker, `pkg-config`, Make, and GTK4/libadwaita/libusb/libsecret development headers. OpenWave has no Python runtime dependency.
+- GTK-free maintenance/release-source preparation still requires GLib/GIO, libusb and libsecret development metadata (`libglib2.0-dev`, `libusb-1.0-0-dev` and `libsecret-1-dev` on Debian/Ubuntu).
 
 ### Nix
 
@@ -191,8 +192,18 @@ mix, scene and device names retain their original text.
 
 Open **Application menu → OBS Studio**. In OBS Studio 28 or later, enable
 **Tools → WebSocket Server Settings**, then enter its port and password in
-OpenWave. The connection is local, and the password is retained only for that
-connection.
+OpenWave. The connection is local. Optionally enable **Connect automatically
+when OpenWave starts** before connecting: after successful authentication,
+OpenWave saves the password in the desktop keyring. Startup reads an unlocked
+keyring without prompting and waits for OBS when it is not running yet.
+Turning this option off stops future automatic login; use your keyring manager
+to remove the stored password if desired.
+
+**Save audio changes automatically** retains up to 30 distinct audio states in
+`$XDG_STATE_HOME/openwave/obs-backups/automatic/<port>` (normally under
+`~/.local/state`). Choose an entry in **Saved audio history** to preview and
+explicitly restore it. **Save snapshot now** checks the current state immediately.
+These archives contain audio settings and device names, without credentials.
 
 Choose **Save audio backup** to export the current audio state. **Preview audio
 backup** compares a saved setup with the current sources. Review the current
@@ -205,8 +216,8 @@ connection after a change reports an uncertain result and retains that backup.
 This increment covers existing audio sources: level, mute, all six audio tracks,
 balance, sync offset, monitoring and PulseAudio device assignments. Video,
 filters and scene visibility are preserved. Missing or replaced sources block
-restoration. Automatic startup connection/backups, source recreation and wider
-scene/filter audio restoration remain work toward complete Wave Link parity.
+restoration. Pre-update snapshots, source recreation and wider scene/filter
+audio restoration remain work toward complete Wave Link parity.
 
 The disposable OBS acceptance uses its own profile, network and audio server:
 

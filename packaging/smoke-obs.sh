@@ -6,13 +6,13 @@ umask 077
 
 if [[ ${1-} != --inside ]]; then
     driver_hint=${CARGO_TARGET_DIR:-target}/debug/examples/obs-audio-smoke
-    gtk_tests= output_hint=
+    gtk_tests= output_hint= keyring_hint=
     while (($#)); do
         case $1 in
-            --help) echo 'Usage: bash packaging/smoke-obs.sh [--driver FILE] [--gtk-tests FILE] [--output-dir NEW_DIRECTORY]'; exit 0;;
-            --driver|--gtk-tests|--output-dir)
+            --help) echo 'Usage: bash packaging/smoke-obs.sh [--driver FILE] [--gtk-tests FILE] [--output-dir NEW_DIRECTORY] [--keyring-fixture-root DIRECTORY]'; exit 0;;
+            --driver|--gtk-tests|--output-dir|--keyring-fixture-root)
                 (($# >= 2)) || { echo "Missing argument for $1" >&2; exit 1; }
-                case $1 in --driver) driver_hint=$2;; --gtk-tests) gtk_tests=$2;; --output-dir) output_hint=$2;; esac
+                case $1 in --driver) driver_hint=$2;; --gtk-tests) gtk_tests=$2;; --output-dir) output_hint=$2;; --keyring-fixture-root) keyring_hint=$2;; esac
                 shift 2;;
             --*) echo "Unknown OBS smoke option: $1" >&2; exit 1;;
             *) driver_hint=$1; shift;;
@@ -24,6 +24,11 @@ if [[ ${1-} != --inside ]]; then
     if [[ -n $gtk_tests ]]; then
         gtk_tests=$(realpath -- "$gtk_tests")
         [[ -x $gtk_tests && -f $gtk_tests ]] || { echo 'Missing native GTK test executable.' >&2; exit 1; }
+    fi
+    keyring_root=
+    if [[ -n $keyring_hint ]]; then
+        keyring_root=$(realpath -e -- "$keyring_hint")
+        [[ -x $keyring_root/usr/bin/gnome-keyring-daemon && -d $keyring_root/usr/lib ]] || { echo 'Missing explicitly supplied private keyring fixture.' >&2; exit 1; }
     fi
     script=$(realpath -- "${BASH_SOURCE[0]}")
     for tool in bwrap obs Xvfb xdotool dbus-run-session dbus-uuidgen python3 pipewire pipewire-pulse wireplumber pactl timeout; do
@@ -57,6 +62,7 @@ if [[ ${1-} != --inside ]]; then
         --setenv XDG_RUNTIME_DIR /work/run --setenv XDG_DATA_DIRS /usr/local/share:/usr/share
         --setenv OPENWAVE_OBS_DISPOSABLE 1 --setenv LC_ALL C --setenv DISPLAY :99 --setenv GSK_RENDERER cairo --chdir /work)
     if [[ -n $gtk_tests ]]; then args+=(--ro-bind "$gtk_tests" /gtk-tests); fi
+    if [[ -n $keyring_root ]]; then args+=(--ro-bind "$keyring_root" /keyring-fixture); fi
     echo "Disposable OBS evidence: $output"
     # No host fallback. The PID/network/device namespaces own every child and
     # cannot connect to another OBS instance or the user's audio/session bus.
@@ -226,6 +232,25 @@ websocket = {'first_load': False, 'server_enabled': True, 'alerts_enabled': Fals
              'server_password': os.environ['OPENWAVE_OBS_PASSWORD']}
 (root / 'plugin_config/obs-websocket/config.json').write_text(json.dumps(websocket))
 PY
+
+if [[ -x /keyring-fixture/usr/bin/gnome-keyring-daemon ]]; then
+    mkdir -m700 /work/run/keyring
+    # Private wallet password enters only stdin, never argv, environment or log.
+    wallet_password=$(cat /proc/sys/kernel/random/uuid)
+    timeout --signal=TERM --kill-after=5 150 env LD_LIBRARY_PATH=/keyring-fixture/usr/lib \
+        /keyring-fixture/usr/bin/gnome-keyring-daemon --foreground --components=secrets \
+        --control-directory=/work/run/keyring --unlock \
+        > /work/logs/keyring.log 2>&1 <<<"$wallet_password" &
+    keyring_pid=$!
+    pids+=("$keyring_pid")
+    unset wallet_password
+    keyring_ready() {
+        gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+            --method org.freedesktop.DBus.NameHasOwner org.freedesktop.secrets | grep -q true
+    }
+    wait_for keyring_ready
+    export OPENWAVE_OBS_PRIVATE_KEYRING=1
+fi
 
 start obs_pid obs.log obs --multi --only-bundled-plugins --disable-missing-files-check --profile 'OpenWave Disposable' --collection "$OPENWAVE_OBS_COLLECTION" --websocket_port "$OPENWAVE_OBS_PORT"
 timeout --signal=TERM --kill-after=5 110 /obs-audio-smoke | tee /work/logs/driver.log

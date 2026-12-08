@@ -14,12 +14,15 @@ rename-icon: openwave
 copy-icon: true
 finish-args:
   - --share=ipc
+  # The OBS connection uses host loopback; saved login uses Secret Service.
+  - --share=network
   - --socket=wayland
   - --socket=fallback-x11
   - --device=all
   - --filesystem=xdg-run/pipewire-0
   - --socket=pulseaudio
   - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=org.freedesktop.secrets
   - --env=LADSPA_PATH=/app/lib/ladspa
 
 modules:

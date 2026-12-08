@@ -20,7 +20,7 @@
         in {
           inherit pkgs toolchain;
           rustPlatform = pkgs.makeRustPlatform { cargo = toolchain; rustc = toolchain; };
-          libraries = with pkgs; [ gtk4 libadwaita libusb1 pipewire ];
+          libraries = with pkgs; [ gtk4 libadwaita libusb1 libsecret pipewire ];
           runtimeTools = with pkgs; [ alsa-utils pipewire wireplumber pulseaudio ffmpeg ];
           smokeTools = with pkgs; [
             bubblewrap xorg-server xauth dbus xdotool imagemagick

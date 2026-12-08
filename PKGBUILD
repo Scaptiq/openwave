@@ -8,7 +8,7 @@ pkgdesc="Linux control application for Elgato Wave hardware and PipeWire mixing"
 arch=('x86_64')
 url="https://github.com/rikkichy/openwave"
 license=('MIT')
-depends=('gtk4>=4.14' 'libadwaita>=1.5' 'adwaita-icon-theme' 'libusb' 'pipewire' 'wireplumber' 'alsa-utils' 'libpulse' 'ffmpeg' 'swh-plugins' 'polkit')
+depends=('gtk4>=4.14' 'libadwaita>=1.5' 'adwaita-icon-theme' 'libusb' 'libsecret>=0.18' 'pipewire' 'wireplumber' 'alsa-utils' 'libpulse' 'ffmpeg' 'swh-plugins' 'polkit')
 makedepends=('make' 'pkgconf' 'rust>=1.98.1' 'clang')
 source=("openwave-$pkgver.tar.gz")
 sha256sums=('SKIP')

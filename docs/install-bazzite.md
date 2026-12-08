@@ -7,16 +7,16 @@ Run OpenWave on the **host** so it uses the host's PipeWire session, ALSA cards 
 Check runtime and build dependencies on the host; image contents differ:
 
 ```sh
-rpm -q gtk4 libadwaita adwaita-icon-theme libusb1 \
+rpm -q gtk4 libadwaita adwaita-icon-theme libusb1 libsecret \
   pipewire pipewire-utils wireplumber alsa-utils pulseaudio-utils \
   ladspa-swh-plugins polkit git make gcc pkgconf-pkg-config \
-  gtk4-devel libadwaita-devel libusb1-devel
+  gtk4-devel libadwaita-devel libusb1-devel libsecret-devel
 ```
 
 GTK **4.14+** and libadwaita **1.5+** are required. Use your image's supported package-layering procedure for missing packages. For example, if the development libraries and DSP plugins are missing:
 
 ```sh
-rpm-ostree install gtk4-devel libadwaita-devel libusb1-devel ladspa-swh-plugins
+rpm-ostree install gtk4-devel libadwaita-devel libusb1-devel libsecret-devel ladspa-swh-plugins
 ```
 
 Reboot into the updated deployment when required. On images that do not support `rpm-ostree install`, follow the image vendor's procedure instead. Do not use `dnf` against the immutable host. `install.sh` rejects Atomic/bootc hosts; it is not a layering tool.

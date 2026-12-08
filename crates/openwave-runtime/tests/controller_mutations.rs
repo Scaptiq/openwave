@@ -1036,6 +1036,42 @@ fn language_preference_persists_without_routing_or_renaming_user_data() {
 }
 
 #[test]
+fn obs_preferences_persist_without_dispatching_audio_or_usb_commands() {
+    let mut f = Rig::new(json!({}), json!({}), None);
+    f.barrier("obs-ready");
+    let before = f.handle.snapshot();
+    f.drain();
+    let obs = ObsPreferences {
+        port: 14455,
+        auto_connect: true,
+        automatic_backups: false,
+    };
+    f.apply(AppCommand::SetPreferences {
+        changes: PreferencesEdit {
+            obs: Some(obs),
+            ..Default::default()
+        },
+    });
+    f.barrier("obs-saved");
+    let after = f.handle.snapshot();
+    assert_eq!(after.preferences.obs, obs);
+    assert!(std::sync::Arc::ptr_eq(&before.desired, &after.desired));
+    assert_eq!(after.captures, before.captures);
+    assert!(
+        f.drain().is_empty(),
+        "OBS preferences must not dispatch audio/USB work"
+    );
+    let raw = std::fs::read_to_string(f.root.path().join("ui-state.json")).unwrap();
+    let persisted: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        persisted["obs"],
+        json!({"port":14455,"auto_connect":true,"automatic_backups":false})
+    );
+    let reloaded = Rig::new(json!({}), json!({}), Some(("ui-state.json", &raw)));
+    assert_eq!(reloaded.handle.snapshot().preferences.obs, obs);
+}
+
+#[test]
 fn mixer_layout_preference_persists_across_reload() {
     let mut f = Rig::new(json!({}), json!({}), None);
     assert_eq!(

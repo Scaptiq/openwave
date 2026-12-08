@@ -7,11 +7,11 @@ hardware behavior or acoustic equivalence.
 
 ## Current status
 
-The latest normal-scheduling installed release passes all 43 isolated GTK cases and
+The latest normal-scheduling installed release passes all 45 isolated GTK cases and
 the complete PCM/routing/recovery smoke. Earlier VM dropouts were traced to
 SCHED_IDLE/nice +16 inherited from SSH; the test launcher now uses normal
 scheduling without changing the quantum or PCM criteria. See the final
-2026-12-07 validation section for retained evidence and scope.
+2026-12-08 validation sections for retained evidence and scope.
 
 The current source additionally includes self-contained Soundboard media backups,
 fixed portal background shortcuts and a read-only MK.2 USB capture-tap display.
@@ -19,7 +19,7 @@ The complete Linux workspace and focused portal/MK.2 GTK regressions pass. The
 new release also passes the full installed smoke, and an additional real WAV/PNG
 test restores and decodes media after deleting every original and cache. Large-
 archive work now runs on an owned worker, with snapshot witnesses, publication
-approval and shutdown drain. Pinned Rust 1.98.1 workspace checks and all 667
+approval and shutdown drain. Pinned Rust 1.98.1 workspace checks and all 699
 regular tests pass, including the slow-worker and cancellation regressions.
 
 System/English/German preference, embedded Fluent catalogs and live translation
@@ -35,7 +35,11 @@ with live PulseAudio device relinking and explicit confirmation. The actual
 disposable OBS and GTK-to-worker-to-OBS tests pass. See the latest OBS acceptance
 section for scope and retained evidence.
 
-Major remaining work includes localization, complete OBS automatic backup and
+The current release adds opt-in OBS keyring login, idle connection monitoring
+and a private automatic audio history. Workspace, private-keyring, real OBS/GTK
+and complete installed release acceptance pass; evidence is recorded below.
+
+Major remaining work includes localization, complete OBS pre-update backup and
 source/scene restoration,
 network mix transport, Stream Deck/MyInstants integration, native plugin editors,
 hardware VST reinsertion/monitor-point selection and physical MK.2 validation.
@@ -866,7 +870,7 @@ adds capabilities beyond the initial baseline:
 | Audio Flow | Interactive signal tracing and routing/mute/double-monitoring explanations are implemented. Core tests and the isolated GTK interaction case pass under Linux. Physical-device explanation accuracy and wider graph/topology acceptance remain required. |
 | Wave Cast | Bidirectional network transport of five mixes and remote configuration. A separate paid Elgato component; equivalent functionality remains an explicit gap. |
 | Backup/restore | Automatic and manual complete configuration snapshots, including upgrade recovery. Scenes alone are insufficient. |
-| OBS integration | Manual audio backup, preview and verified restoration through OBS WebSocket now cover existing audio sources and PulseAudio device relinking. Real isolated OBS and GTK acceptance pass. Automatic startup connection/backups, source recreation and wider scene/filter audio restoration remain open. |
+| OBS integration | Audio backup, preview and verified restoration through OBS WebSocket cover existing audio sources and PulseAudio device relinking. Opt-in keyring startup and private automatic history are implemented. Source recreation, pre-update hooks and wider scene/filter audio restoration remain open. See the latest acceptance section for validation scope. |
 | Monitor selection and layout | Explicit listening-mix/output controls and Matrix/CompactVertical/CompactHorizontal layouts are implemented. Core, Linux controller and isolated GTK layout tests pass; broader visual/device acceptance remains required. |
 | Routing isolation and output defaults | The controller refuses an implicit default-output fallback when a mix has no eligible output (`no_output_still_publishes_and_missing_explicit_output_never_falls_back`). Current installed acceptance must prove a mix with no outputs stays silent, a fresh setup routes the default output only through Personal Mix, and MK.2 stereo mixes do not become one-sided or leak across mixes after driver update/reconnect. Wave Link 3.5 documents these as fixed Windows/macOS regressions. |
 | Localization | System/selected language handling across the advertised 14 languages. Missing. |
@@ -1632,12 +1636,12 @@ so the driver waits for the unique collection identity before any mutation.
 Removed sources are checked only after OBS has rendered and pruned their scene
 references, rather than treating a RemoveInput acknowledgement as retirement.
 
-This remains a manual existing-source feature. Startup secret storage and
+At this milestone this remained a manual existing-source feature. Startup secret storage and
 automatic connection/backups, pre-update OBS snapshots, recreation of missing
 sources and broader scene/filter audio restoration are still required for full
 Wave Link parity. Physical MK.2, network transport, other language coverage,
 Stream Deck/MyInstants and native plugin editor work also remain open.
-Idle OBS connection closure is currently discovered by the next operation;
+At this milestone idle OBS connection closure was discovered by the next operation;
 continuous liveness reporting and prompt idle close-handshake handling remain
 part of the next connection-lifecycle increment.
 
@@ -1648,3 +1652,94 @@ unchanged strict PCM, Soundboard/VST3, routing, Smart Switch, unplug/replug,
 private-server recovery and GUI lifecycle checks pass. The live-OBS GTK case
 runs separately in the OBS fixture and is explicitly excluded from the generic
 device-free smoke; neither run's case count implies coverage of the other.
+
+## Automatic OBS audio history and keyring startup — 2026-12-08
+
+The OBS window now has opt-in automatic login, automatic audio history, explicit
+history selection and a manual snapshot action, in English and German with the
+same native dark appearance. Merely opening the window starts no connection.
+Automatic startup waits for loaded controller preferences, runs once, and never
+presents a hidden settings window. Port and nonsecret switches live in
+`ui-state.json`; neither configuration backups nor OBS archives contain passwords.
+
+An explicit connection enables future automatic login only after authentication,
+a consistent audio read and successful native Secret Service persistence. Native
+libsecret negotiates encrypted sessions; plaintext fallback, ambiguous entries
+and foreign identities are refused. Lookup never unlocks or prompts. Each saved
+connection attempt reads the exact localhost/port credential afresh and releases
+it after authentication. Explicit save may request a keyring unlock; cancellation
+and deadlines remain owned by the worker, and an uncertain write is never retried.
+Turning automatic login off leaves the item available in the user's keyring
+manager. Source/native/Nix/Flatpak dependency and access declarations include
+libsecret; this is not a new acceptance claim for each distribution or Flatpak.
+
+The owned worker answers idle Ping/Close frames and notices closure without a
+manual operation. Valid event bursts are consumed in bounded batches; invalid
+messages and unsolicited responses still invalidate the stream. Saved sessions
+can wait five seconds between read-only reconnect attempts. Authentication
+rejection is terminal. A partial or unknown restore never initiates an automatic
+reconnect or repeats a mutation.
+
+Connected states and debounced configuration/input/scene events produce private
+audio snapshots, with a 30-second fallback check. Two consistent OBS reads still
+apply. Disabling automatic backups during capture prevents publication. State
+dedupe ignores capture time, producer metadata, labels and input ordering, while
+tracking input identity, collection, device binding and every observed audio field.
+History is partitioned by port under
+`$XDG_STATE_HOME/openwave/obs-backups/automatic/<port>` and retains 30 entries.
+A single locked owner, 0700 directories, 0600 files, atomic manifests and content/
+inode witnesses constrain publication and retention to verified owned archives.
+Manual exports, recovery before-images, foreign files and unreferenced orphans
+are never adopted or pruned by filename.
+
+Selecting history only requests a preview. Restore still requires explicit
+confirmation and all existing identity, freshness, device-choice and before-image
+checks. Automatic results cannot complete an unrelated queued manual operation;
+connection loss and operation errors invalidate the corresponding preview on
+both worker and UI. The explicit `BeforeUpdate` archive reason always creates a
+fresh entry, but no real updater hook invokes it yet. Startup after an upgrade
+is not mislabeled as a pre-update snapshot. Missing source recreation and wider
+scene/filter audio restoration remain unfinished.
+
+Pinned Rust 1.98.1 workspace/all-target checks, all 699 regular tests across 67
+suites, the actual private-keyring roundtrip and both focused GTK cases pass.
+The 68 ordinary skipped cases include display/disposable-root/optional-provider
+gates; they are not counted as passed. Keyring tests exercise no activation,
+locked/ambiguous/foreign refusal, plaintext-session refusal, cancellation and
+deadlines, then an explicitly supplied real isolated GNOME Keyring for store,
+update, empty password, provider restart, port-specific deletion and diagnostic
+password-canary checks. No personal wallet is opened or registered.
+
+Actual OBS 33.0.3 / obs-websocket 5.7.6 acceptance passes at
+`target/evidence/obs-disposable.hnfUcX`, console `target/obs-real-gtk.log`.
+The extended GTK case proves connected/change history, selected-history preview,
+actual device identities, manual snapshot completion, confirmed verified restore
+and preview-invalidating joined shutdown. With the optional explicitly supplied
+keyring fixture, a successful UI save acknowledgement is followed by a fresh
+hidden view that connects exactly once using the saved credential and loads
+history without changing OBS. See its `evidence/gtk-keyring-startup-result.txt`.
+The fixture mounts extracted signed provider packages read-only and owns a
+private unlocked wallet inside its existing network/PID/device/bus namespaces.
+Its unlock material enters stdin only. Native chooser interaction, physical
+OBS recording, a second installed OBS 28 build and real MK.2 hardware remain
+outside this acceptance.
+
+Current EN/DE native dark captures (`target/evidence/obs-ui/obs-automatic-*.png`)
+were inspected together; the connection opt-in and history actions fit without
+overflow. Production retains its scrollable window; the captures use 700×900 to
+show the full settings surface.
+
+The optimized pinned-toolchain release also passes the complete installed smoke
+at `target/evidence/obs-release.mGMS06`, console `target/obs-installed-smoke.log`.
+All 45 ordinary isolated GTK cases pass; the actual OBS case remains a separate
+run. Strict PCM checks cover Soundboard playback/gain/stop/shuffle/undo/redo,
+EQ and VST processing/bypass, routing/master gain/mute/groups/scenes, fanout,
+Smart Switch removal/reconnect, private-server recovery and GUI lifecycle.
+The final restored signal matches the unchanged expected 0.000250 per channel.
+No compiler runs concurrently with the PCM fixture; scheduling is normal and
+48 kHz/quantum 256 thresholds are unchanged. The additional installed
+configuration export→restore→fresh Soundboard playback acceptance is still open,
+even though media roundtrip/decode and ordinary installed playback pass.
+This fixture uses device-free panel/routing mode. Native first-run/Polkit, host
+service integration, package-manager installation and a real installed Flatpak
+remain separate acceptance gates.

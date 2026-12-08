@@ -30,6 +30,9 @@ const MAX_PASSWORD_BYTES: usize = 4096;
 const MAX_CHALLENGE_BYTES: usize = 4096;
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
 const RETRY_TICK: Duration = Duration::from_millis(5);
+const IDLE_BUDGET: Duration = Duration::from_millis(100);
+const MAX_IDLE_MESSAGES: usize = 32;
+const MAX_IDLE_EVENT_BYTES: usize = 64 * 1024;
 
 /// A definitive OBS rejection has a status code. Transport failures do not.
 /// After request bytes have been written, losing the result leaves its outcome
@@ -163,6 +166,8 @@ pub struct ObsClient {
     failed: bool,
     request_nonce: String,
     next_request: u64,
+    observing_changes: bool,
+    changes: bool,
 }
 
 impl ObsClient {
@@ -238,6 +243,8 @@ impl ObsClient {
             failed: false,
             request_nonce: uuid::Uuid::new_v4().simple().to_string(),
             next_request: 0,
+            observing_changes: false,
+            changes: false,
         };
         let mut auxiliary = 0;
         let hello = client.receive_json(deadline, &mut auxiliary)?;
@@ -268,6 +275,180 @@ impl ObsClient {
             ));
         }
         Ok(client)
+    }
+
+    /// Subscribe only to low-rate configuration, scene and input changes. The
+    /// Identified acknowledgement must be consumed before another request.
+    /// https://github.com/obsproject/obs-websocket/blob/master/docs/generated/protocol.md
+    pub fn observe_changes(&mut self, enabled: bool) -> Result<()> {
+        self.check()?;
+        if self.observing_changes == enabled {
+            return Ok(());
+        }
+        let result = (|| {
+            let deadline = Instant::now() + self.limits.request;
+            // Config | Scenes | Inputs, without volume meters or active-state
+            // notifications. No event names, settings or payloads are retained.
+            let subscriptions = if enabled {
+                (1 << 1) | (1 << 2) | (1 << 3)
+            } else {
+                0
+            };
+            self.send_json(
+                json!({"op":3,"d":{"eventSubscriptions":subscriptions}}),
+                deadline,
+            )?;
+            self.observing_changes = enabled;
+            self.changes = false;
+            let mut auxiliary = 0;
+            loop {
+                let message = self.receive_json(deadline, &mut auxiliary)?;
+                match opcode(&message)? {
+                    5 => {
+                        count_auxiliary(&mut auxiliary)?;
+                        self.note_change();
+                    }
+                    2 if message["d"]["negotiatedRpcVersion"] == 1 => return Ok(()),
+                    _ => return Err(protocol_error("OBS did not confirm the event subscription")),
+                }
+            }
+        })();
+        if result.is_err() {
+            self.invalidate();
+        }
+        result
+    }
+
+    pub fn take_changes(&mut self) -> bool {
+        std::mem::take(&mut self.changes)
+    }
+
+    fn note_change(&mut self) {
+        self.changes |= self.observing_changes;
+    }
+
+    /// Drive control frames without waiting for an application response. The
+    /// worker calls this only while it has no outstanding request. WouldBlock
+    /// preserves tungstenite's partial frame/message state for the next poll.
+    pub fn poll_idle(&mut self) -> Result<()> {
+        let result = self.poll_idle_inner();
+        if result.is_err() {
+            self.invalidate();
+        }
+        result
+    }
+
+    fn poll_idle_inner(&mut self) -> Result<()> {
+        self.check()?;
+        let deadline = Instant::now() + IDLE_BUDGET;
+        self.socket.get_mut().deadline = deadline;
+        let mut messages = 0;
+        loop {
+            check_progress(&self.cancelled, deadline)?;
+            // Ping and Close responses are queued by read(). Flush that queue
+            // before reading again; never write a duplicate control frame.
+            match self.socket.flush() {
+                Ok(()) => {}
+                Err(error) if would_block(&error) => return Ok(()),
+                Err(_) => {
+                    check_progress(&self.cancelled, deadline)?;
+                    return Err(protocol_error("OBS closed the WebSocket connection"));
+                }
+            }
+            match self.socket.read() {
+                Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => {}
+                Ok(Message::Text(text)) => {
+                    if text.len() > MAX_IDLE_EVENT_BYTES {
+                        return Err(protocol_error("OBS idle event exceeds its size limit"));
+                    }
+                    let message: Value = serde_json::from_str(text.as_str())
+                        .map_err(|_| protocol_error("OBS sent invalid idle JSON"))?;
+                    // Tolerate a bounded event burst, but a response without a request
+                    // cannot become a later operation's response.
+                    if opcode(&message)? != 5 {
+                        return Err(protocol_error("OBS sent an unexpected idle message"));
+                    }
+                    self.note_change();
+                }
+                Ok(Message::Close(frame)) => {
+                    let authentication_failed = frame
+                        .as_ref()
+                        .is_some_and(|frame| u16::from(frame.code) == 4009);
+                    self.finish_idle_close(deadline)?;
+                    return Err(if authentication_failed {
+                        OperationError::new(
+                            ErrorCode::Identity,
+                            "OBS authentication failed; check the password",
+                        )
+                    } else {
+                        protocol_error("OBS closed the WebSocket connection")
+                    });
+                }
+                Ok(_) => {
+                    return Err(protocol_error(
+                        "OBS sent an unsupported idle WebSocket message",
+                    ));
+                }
+                Err(error) if would_block(&error) => return Ok(()),
+                Err(_) => {
+                    check_progress(&self.cancelled, deadline)?;
+                    return Err(protocol_error(
+                        "OBS idle connection failed or exceeded its message limit",
+                    ));
+                }
+            }
+            messages += 1;
+            if messages >= MAX_IDLE_MESSAGES {
+                // Large imports and a slow desktop-keyring interaction can
+                // leave a legitimate event backlog. Yield this bounded batch
+                // to the worker; keep later frames queued for its next poll.
+                return Ok(());
+            }
+        }
+    }
+
+    fn finish_idle_close(&mut self, deadline: Instant) -> Result<()> {
+        // Acknowledge the peer's Close promptly. Waiting for the peer's TCP
+        // closure is bounded independently of normal request deadlines.
+        loop {
+            if self.cancelled.load(Ordering::Acquire) {
+                return Err(cancelled());
+            }
+            if Instant::now() >= deadline {
+                return Ok(());
+            }
+            match self.socket.flush() {
+                Ok(()) => {}
+                Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => return Ok(()),
+                Err(error) if would_block(&error) => {
+                    thread::sleep(
+                        RETRY_TICK.min(deadline.saturating_duration_since(Instant::now())),
+                    );
+                    continue;
+                }
+                Err(_) => {
+                    if self.cancelled.load(Ordering::Acquire) {
+                        return Err(cancelled());
+                    }
+                    return Ok(());
+                }
+            }
+            match self.socket.read() {
+                Err(error) if would_block(&error) => {
+                    thread::sleep(
+                        RETRY_TICK.min(deadline.saturating_duration_since(Instant::now())),
+                    );
+                }
+                // There is no outstanding application response. After Close,
+                // any further result terminates this connection regardless.
+                _ => {
+                    if self.cancelled.load(Ordering::Acquire) {
+                        return Err(cancelled());
+                    }
+                    return Ok(());
+                }
+            }
+        }
     }
 
     fn invalidate(&mut self) {
@@ -320,9 +501,10 @@ impl ObsClient {
                 Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => count_auxiliary(auxiliary)?,
                 Ok(Message::Close(frame)) => {
                     return Err(match frame.map(|frame| u16::from(frame.code)) {
-                        Some(4009) => {
-                            protocol_error("OBS authentication failed; check the password")
-                        }
+                        Some(4009) => OperationError::new(
+                            ErrorCode::Identity,
+                            "OBS authentication failed; check the password",
+                        ),
                         Some(4010) => OperationError::new(
                             ErrorCode::Unsupported,
                             "OBS rejected WebSocket RPC version 1",
@@ -380,6 +562,7 @@ impl ObsClient {
                 if let Err(error) = count_auxiliary(&mut auxiliary) {
                     return Err(self.transport_failure(error, before));
                 }
+                self.note_change();
                 continue;
             }
             let response = &message["d"];
@@ -576,6 +759,56 @@ mod tests {
     }
     fn flag() -> Arc<AtomicBool> {
         Arc::new(AtomicBool::new(false))
+    }
+
+    #[test]
+    fn subscription_acknowledgement_and_dirty_events_never_become_request_responses() {
+        let (ready, waiting) = mpsc::channel();
+        let (release, proceed) = mpsc::channel();
+        let (port, server) = fixture(move |mut server| {
+            identify(&mut server);
+            assert_eq!(
+                read_json(&mut server),
+                json!({"op":3,"d":{"eventSubscriptions":14}})
+            );
+            send_json(
+                &mut server,
+                json!({"op":5,"d":{"eventType":"InputMuteStateChanged","eventIntent":8,"eventData":{"private":"discarded"}}}),
+            );
+            send_json(&mut server, json!({"op":2,"d":{"negotiatedRpcVersion":1}}));
+            let request = read_json(&mut server);
+            assert_eq!(request["d"]["requestType"], "GetVersion");
+            send_json(
+                &mut server,
+                json!({"op":5,"d":{"eventType":"InputSettingsChanged","eventIntent":8}}),
+            );
+            send_json(
+                &mut server,
+                response(&request, 100, json!({"fixture":true})),
+            );
+            assert_eq!(
+                read_json(&mut server),
+                json!({"op":3,"d":{"eventSubscriptions":0}})
+            );
+            send_json(&mut server, json!({"op":2,"d":{"negotiatedRpcVersion":1}}));
+            ready.send(()).unwrap();
+            let _ = proceed.recv_timeout(Duration::from_secs(1));
+        });
+        let mut client = connect(port, flag());
+        client.observe_changes(true).unwrap();
+        assert!(client.take_changes());
+        assert!(!client.take_changes());
+        client.observe_changes(true).unwrap(); // Coalesces without another frame.
+        assert_eq!(
+            client.request("GetVersion", json!({})).unwrap(),
+            json!({"fixture":true})
+        );
+        assert!(client.take_changes());
+        client.observe_changes(false).unwrap();
+        assert!(!client.take_changes());
+        waiting.recv_timeout(Duration::from_secs(1)).unwrap();
+        let _ = release.send(());
+        server.join().unwrap();
     }
     fn connect(port: u16, cancelled: Arc<AtomicBool>) -> ObsClient {
         ObsClient::connect_with_limits(
@@ -838,6 +1071,7 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.message.contains("authentication failed"));
+        assert_eq!(error.code, ErrorCode::Identity);
         assert!(!error.message.contains("sensitive reflected text"));
         assert!(!error.message.contains("never log this password"));
         server.join().unwrap();
@@ -882,5 +1116,285 @@ mod tests {
             assert_eq!(error.code, ErrorCode::Unavailable);
             server.join().unwrap();
         }
+    }
+
+    fn idle_until<T>(client: &mut ObsClient, received: &mpsc::Receiver<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            client.poll_idle().unwrap();
+            if let Ok(value) = received.try_recv() {
+                return value;
+            }
+            assert!(Instant::now() < deadline, "idle socket fixture deadline");
+            thread::sleep(RETRY_TICK);
+        }
+    }
+
+    #[test]
+    fn idle_ping_is_answered_and_never_duplicates_the_next_request() {
+        let (ready, waiting) = mpsc::channel();
+        let (pong, received) = mpsc::channel();
+        let (port, server) = fixture(move |mut server| {
+            identify(&mut server);
+            server.send(Message::Ping(vec![11, 22, 33].into())).unwrap();
+            ready.send(()).unwrap();
+            assert!(
+                matches!(server.read().unwrap(), Message::Pong(bytes) if bytes.as_ref() == [11, 22, 33])
+            );
+            pong.send(()).unwrap();
+            let request = read_json(&mut server);
+            assert_eq!(request["d"]["requestType"], "SetInputMute");
+            send_json(&mut server, response(&request, 100, json!({})));
+            // No second application request may be written by polling/flushing.
+            assert!(server.read().is_err());
+        });
+        let mut client = connect(port, flag());
+        waiting.recv_timeout(Duration::from_secs(1)).unwrap();
+        // Idle polling must replace an old operation's expired deadline.
+        client.socket.get_mut().deadline = Instant::now() - Duration::from_secs(1);
+        idle_until(&mut client, &received);
+        client
+            .request(
+                "SetInputMute",
+                json!({"inputName":"fixture","inputMuted":true}),
+            )
+            .unwrap();
+        drop(client);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn idle_peer_close_is_acknowledged_and_never_exposes_its_reason() {
+        let (acknowledged, received) = mpsc::channel();
+        let (port, server) = fixture(move |mut server| {
+            identify(&mut server);
+            server
+                .close(Some(CloseFrame {
+                    code: CloseCode::Away,
+                    reason: "private server detail".into(),
+                }))
+                .unwrap();
+            assert!(matches!(server.read().unwrap(), Message::Close(_)));
+            acknowledged.send(()).unwrap();
+        });
+        let mut client = connect(port, flag());
+        let started = Instant::now();
+        let error = loop {
+            if let Err(error) = client.poll_idle() {
+                break error;
+            }
+            assert!(started.elapsed() < Duration::from_secs(1));
+            thread::sleep(RETRY_TICK);
+        };
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert!(!error.message.contains("private server detail"));
+        assert!(!error.message.contains("outcome unknown"));
+        received.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(client.check().is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn cancelling_idle_poll_closes_its_owned_socket() {
+        let (ready, waiting) = mpsc::channel();
+        let (port, server) = fixture(move |mut server| {
+            identify(&mut server);
+            ready.send(()).unwrap();
+            assert!(server.read().is_err());
+        });
+        let stopping = flag();
+        let mut client = connect(port, stopping.clone());
+        waiting.recv_timeout(Duration::from_secs(1)).unwrap();
+        stopping.store(true, Ordering::Release);
+        assert_eq!(client.poll_idle().unwrap_err().code, ErrorCode::Cancelled);
+        assert!(client.failed);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn partial_idle_frames_and_fragmented_events_survive_would_block() {
+        let (stage, reached) = mpsc::channel();
+        let (release, proceed) = mpsc::channel();
+        let (pong, received) = mpsc::channel();
+        let (port, server) = fixture(move |mut server| {
+            identify(&mut server);
+            let prefix = br#"{"op":5,"d":{"eventType":"#;
+            let suffix = br#""fixture"}}"#;
+            let mut first = vec![0x01, prefix.len() as u8]; // Non-final Text.
+            first.extend_from_slice(prefix);
+            server.get_mut().write_all(&first[..1]).unwrap();
+            stage.send(1).unwrap();
+            proceed.recv_timeout(Duration::from_secs(1)).unwrap();
+            server.get_mut().write_all(&first[1..3]).unwrap();
+            stage.send(2).unwrap();
+            proceed.recv_timeout(Duration::from_secs(1)).unwrap();
+            let mut rest = first[3..].to_vec();
+            rest.extend_from_slice(&[0x89, 1, 7]); // Ping inside fragmented Text.
+            rest.extend_from_slice(&[0x80, suffix.len() as u8]); // Final continuation.
+            rest.extend_from_slice(suffix);
+            server.get_mut().write_all(&rest).unwrap();
+            stage.send(3).unwrap();
+            assert!(
+                matches!(server.read().unwrap(), Message::Pong(bytes) if bytes.as_ref() == [7])
+            );
+            pong.send(()).unwrap();
+            let request = read_json(&mut server);
+            send_json(
+                &mut server,
+                response(&request, 100, json!({"still_aligned":true})),
+            );
+        });
+        let mut client = connect(port, flag());
+        for expected in [1, 2] {
+            assert_eq!(
+                reached.recv_timeout(Duration::from_secs(1)).unwrap(),
+                expected
+            );
+            let started = Instant::now();
+            client.poll_idle().unwrap();
+            assert!(started.elapsed() < Duration::from_millis(250));
+            assert!(client.check().is_ok());
+            release.send(()).unwrap();
+        }
+        assert_eq!(reached.recv_timeout(Duration::from_secs(1)).unwrap(), 3);
+        idle_until(&mut client, &received);
+        assert_eq!(
+            client.request("GetVersion", json!({})).unwrap()["still_aligned"],
+            true
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn invalid_unsolicited_idle_messages_poison_the_connection_without_a_request() {
+        for kind in 0..5 {
+            let (ready, waiting) = mpsc::channel();
+            let (release, proceed) = mpsc::channel();
+            let (port, server) = fixture(move |mut server| {
+                identify(&mut server);
+                let messages = match kind {
+                    0 => vec![Message::Text(
+                        json!({"op":7,"d":{"requestId":"not outstanding"}})
+                            .to_string()
+                            .into(),
+                    )],
+                    1 => vec![Message::Text("not JSON".into())],
+                    2 => vec![Message::Binary(vec![1, 2, 3].into())],
+                    3 => vec![Message::Text("x".repeat(MAX_IDLE_EVENT_BYTES + 1).into())],
+                    _ => {
+                        let mut events: Vec<_> = (0..=MAX_IDLE_MESSAGES)
+                            .map(|_| Message::Text(json!({"op":5,"d":{}}).to_string().into()))
+                            .collect();
+                        events.push(Message::Text(
+                            json!({"op":7,"d":{"requestId":"not outstanding"}})
+                                .to_string()
+                                .into(),
+                        ));
+                        events
+                    }
+                };
+                // Queue a single burst so the idle limit is independent of
+                // thread scheduling and TCP packet boundaries.
+                for message in messages {
+                    server.write(message).unwrap();
+                }
+                server.flush().unwrap();
+                ready.send(()).unwrap();
+                let _ = proceed.recv_timeout(Duration::from_secs(1));
+            });
+            let mut client = connect(port, flag());
+            waiting.recv_timeout(Duration::from_secs(1)).unwrap();
+            let started = Instant::now();
+            // A flushed TCP message can still arrive in multiple reads. In
+            // particular the oversized text may end in a later idle poll.
+            let error = loop {
+                if let Err(error) = client.poll_idle() {
+                    break error;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(1),
+                    "invalid idle data must close the session (case {kind})"
+                );
+                thread::sleep(Duration::from_millis(1));
+            };
+            assert_eq!(error.code, ErrorCode::Unavailable);
+            assert!(!error.message.contains("outcome unknown"));
+            assert!(started.elapsed() < Duration::from_millis(250));
+            assert!(client.request("SetInputMute", json!({})).is_err());
+            let _ = release.send(());
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn legitimate_idle_event_backlogs_yield_bounded_batches_and_keep_the_next_rpc_aligned() {
+        let (ready, waiting) = mpsc::channel();
+        let (drained, received) = mpsc::channel();
+        let (release, proceed) = mpsc::channel();
+        let (port, server) = fixture(move |mut server| {
+            identify(&mut server);
+            assert_eq!(
+                read_json(&mut server),
+                json!({"op":3,"d":{"eventSubscriptions":14}})
+            );
+            send_json(&mut server, json!({"op":2,"d":{"negotiatedRpcVersion":1}}));
+            for index in 0..(MAX_IDLE_MESSAGES * 3 + 1) {
+                server
+                    .write(Message::Text(
+                        json!({"op":5,"d":{
+                            "eventType":"InputMuteStateChanged", "eventIntent":8,
+                            "eventData":{"inputName":format!("fixture-{index}"),"inputMuted":true}
+                        }})
+                        .to_string()
+                        .into(),
+                    ))
+                    .unwrap();
+            }
+            // This pong is an observable barrier after the entire event burst.
+            server
+                .write(Message::Ping(b"backlog-drained".to_vec().into()))
+                .unwrap();
+            server.flush().unwrap();
+            ready.send(()).unwrap();
+            assert!(
+                matches!(server.read().unwrap(), Message::Pong(bytes) if bytes.as_ref() == b"backlog-drained")
+            );
+            drained.send(()).unwrap();
+            let request = read_json(&mut server);
+            assert_eq!(request["d"]["requestType"], "GetVersion");
+            send_json(
+                &mut server,
+                response(&request, 100, json!({"fixture":true})),
+            );
+            let _ = proceed.recv_timeout(Duration::from_secs(1));
+        });
+        let mut client = connect(port, flag());
+        client.observe_changes(true).unwrap();
+        waiting.recv_timeout(Duration::from_secs(1)).unwrap();
+        let started = Instant::now();
+        let mut dirty_batches = 0;
+        while received.try_recv().is_err() {
+            let poll_started = Instant::now();
+            client
+                .poll_idle()
+                .expect("valid event batches keep the session healthy");
+            assert!(poll_started.elapsed() < Duration::from_millis(250));
+            if client.take_changes() {
+                dirty_batches += 1;
+            }
+            assert!(started.elapsed() < Duration::from_secs(1));
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            dirty_batches >= 4,
+            "97 events need at least four bounded idle batches"
+        );
+        assert_eq!(
+            client.request("GetVersion", json!({})).unwrap(),
+            json!({"fixture":true})
+        );
+        assert!(!client.take_changes());
+        let _ = release.send(());
+        server.join().unwrap();
     }
 }

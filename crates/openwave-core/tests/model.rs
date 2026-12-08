@@ -2,6 +2,29 @@ use openwave_core::model::*;
 use serde_json::json;
 
 #[test]
+fn obs_connection_preferences_default_safely_and_never_admit_password_fields() {
+    let legacy = Preferences::from_value(json!({"custom":"preserve"})).unwrap();
+    assert_eq!(legacy.obs, ObsPreferences::default());
+    assert!(!legacy.obs.auto_connect);
+    for port in [1, 4455, 65535] {
+        let preferences = Preferences::from_value(json!({"obs":{"port":port,"auto_connect":true,"automatic_backups":false},"custom":"preserve"})).unwrap();
+        assert_eq!(preferences.obs.port, port);
+        let saved = serde_json::to_value(&preferences).unwrap();
+        assert_eq!(saved["custom"], "preserve");
+        assert_eq!(Preferences::from_value(saved).unwrap(), preferences);
+    }
+    for invalid in [
+        json!({"port":0}),
+        json!({"port":65536}),
+        json!({"port":"4455"}),
+        json!({"auto_connect":"true"}),
+        json!({"password":"must never be saved here"}),
+    ] {
+        assert!(Preferences::from_value(json!({"obs":invalid})).is_err());
+    }
+}
+
+#[test]
 fn language_preference_is_typed_roundtrips_and_preserves_extension_fields() {
     let defaults = Preferences::from_value(json!({"custom":"keep"})).unwrap();
     assert_eq!(defaults.language, LanguagePreference::System);

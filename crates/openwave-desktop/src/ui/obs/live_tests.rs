@@ -113,10 +113,17 @@ fn same_audio(saved: &ObsAudioArchive, current: &ObsAudioArchive) -> bool {
 fn recovery_files(directory: &Path) -> BTreeSet<PathBuf> {
     match fs::read_dir(directory) {
         Ok(entries) => entries
-            .map(|entry| {
+            .filter_map(|entry| {
                 let entry = entry.expect("private recovery entry");
+                if !entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("before-restore-")
+                {
+                    return None;
+                }
                 assert!(entry.file_type().unwrap().is_file());
-                entry.path()
+                Some(entry.path())
             })
             .collect(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
@@ -164,7 +171,25 @@ fn live_obs_connection_export_preview_and_confirmed_restore() {
         .build();
     parent.present();
     let workers = Rc::new(RefCell::new(Vec::new()));
-    let view = ObsWindow::new(&parent, mixes.clone(), workers.clone());
+    let private_keyring = std::env::var("OPENWAVE_OBS_PRIVATE_KEYRING").as_deref() == Ok("1");
+    let submitted_preferences = Rc::new(RefCell::new(Vec::new()));
+    let observed_preferences = submitted_preferences.clone();
+    let view = ObsWindow::new_configured(
+        &parent,
+        mixes.clone(),
+        workers.clone(),
+        ObsPreferences {
+            port,
+            auto_connect: false,
+            automatic_backups: true,
+        },
+        Rc::new(move |command| match command {
+            AppCommand::SetPreferences { changes } => {
+                observed_preferences.borrow_mut().push(changes.obs.unwrap())
+            }
+            _ => panic!("OBS settings only submit preferences"),
+        }),
+    );
     let windows = Windows {
         view: view.clone(),
         parent,
@@ -178,6 +203,13 @@ fn live_obs_connection_export_preview_and_confirmed_restore() {
     view.window.present();
     wait(&view, "window mapping", || view.window.is_mapped());
     view.port.set_value(port.into());
+    if private_keyring {
+        view.auto_connect.set_active(true);
+        assert!(
+            submitted_preferences.borrow().is_empty(),
+            "startup opt-in waits for secure persistence"
+        );
+    }
     view.password.set_text(&password);
     view.connect.emit_clicked();
     assert!(
@@ -195,6 +227,37 @@ fn live_obs_connection_export_preview_and_confirmed_restore() {
     assert!(view.export.is_sensitive() && view.inspect.is_sensitive());
     assert!(!view.status.text().contains(&password));
     assert!(view.status.text().contains(&collection));
+    if private_keyring {
+        wait(&view, "verified keyring acknowledgement", || {
+            submitted_preferences
+                .borrow()
+                .iter()
+                .any(|preferences| preferences.auto_connect)
+        });
+        assert!(view.preferences.get().auto_connect);
+        assert!(view.auto_connect.is_active());
+    } else {
+        assert!(
+            submitted_preferences.borrow().is_empty(),
+            "manual connection never persists a credential opt-in"
+        );
+    }
+    wait(&view, "connected automatic archive", || {
+        !view.history_entries.borrow().is_empty()
+    });
+    let connected_history = view.history_entries.borrow()[0].clone();
+    assert_eq!(connected_history.reason, Reason::Connected);
+    assert_eq!(connected_history.scene_collection, collection);
+    assert_eq!(
+        fs::metadata(&connected_history.path).unwrap().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        view.history.selected(),
+        0,
+        "history requires an explicit selection"
+    );
+    assert!(!view.history_preview.is_sensitive());
 
     let export = evidence.join("gtk-audio-backup.json");
     assert!(!export.exists(), "fresh private evidence filename");
@@ -214,6 +277,7 @@ fn live_obs_connection_export_preview_and_confirmed_restore() {
     );
     assert_eq!(fs::metadata(&export).unwrap().mode() & 0o777, 0o600);
     let target = saved.inputs.first().unwrap().clone();
+    let export_status = view.status.text().to_string();
     probe
         .request(
             "SetInputMute",
@@ -229,6 +293,54 @@ fn live_obs_connection_export_preview_and_confirmed_restore() {
             .unwrap()
             .muted,
         !target.muted
+    );
+    wait(&view, "debounced external audio snapshot", || {
+        view.history_entries
+            .borrow()
+            .iter()
+            .any(|entry| entry.id != connected_history.id)
+    });
+    assert_eq!(
+        view.status.text(),
+        export_status,
+        "automatic history must retain the manual export result"
+    );
+    assert!(!view.busy.get());
+    let changed_history = view
+        .history_entries
+        .borrow()
+        .iter()
+        .find(|entry| entry.id != connected_history.id)
+        .unwrap()
+        .clone();
+    assert_eq!(changed_history.reason, Reason::Changed);
+    assert!(same_audio(
+        &mutated,
+        &audio::read_archive(&changed_history.path).unwrap()
+    ));
+    let connected_index = view
+        .history_entries
+        .borrow()
+        .iter()
+        .position(|entry| entry.id == connected_history.id)
+        .unwrap();
+    view.history.set_selected(connected_index as u32 + 1);
+    assert!(view.history_preview.is_sensitive());
+    view.history_preview.emit_clicked();
+    wait(&view, "selected automatic history preview", || {
+        !view.busy.get() && view.preview.borrow().is_some()
+    });
+    assert!(same_audio(
+        &saved,
+        &view.preview.borrow().as_ref().unwrap().archive
+    ));
+    assert!(
+        view.mappings().is_some(),
+        "available device IDs are resolved for history previews"
+    );
+    assert!(
+        same_audio(&mutated, &audio::capture(&mut probe).unwrap()),
+        "history preview never mutates OBS"
     );
     let recovery_directory = Path::new("/work/state/openwave/obs-backups");
     let previous_recovery = recovery_files(recovery_directory);
@@ -334,7 +446,24 @@ fn live_obs_connection_export_preview_and_confirmed_restore() {
         mixes,
         "OBS operations never rewrite OpenWave mix definitions"
     );
-    view.shutdown();
+    // A private automatic snapshot may deduplicate; its explicit completion
+    // still has to release only this manual operation's busy state.
+    view.snapshot.emit_clicked();
+    wait(&view, "explicit automatic snapshot completion", || {
+        !view.busy.get() && !view.snapshot_pending.get()
+    });
+    let connected_index = view
+        .history_entries
+        .borrow()
+        .iter()
+        .position(|entry| entry.id == connected_history.id)
+        .unwrap();
+    view.history.set_selected(connected_index as u32 + 1);
+    view.history_preview.emit_clicked();
+    wait(&view, "preview before disconnect", || {
+        !view.busy.get() && view.preview.borrow().is_some()
+    });
+    view.disconnect.emit_clicked();
     wait(&view, "session shutdown", || {
         !view.connected.get() && workers.borrow().iter().all(JoinHandle::is_finished)
     });
@@ -344,10 +473,73 @@ fn live_obs_connection_export_preview_and_confirmed_restore() {
             .expect("owned OBS worker completed without panic");
     }
     assert!(workers.borrow().is_empty());
+    assert!(
+        view.preview.borrow().is_none(),
+        "disconnect invalidates any retained restore preview"
+    );
+    assert!(!view.restore.is_sensitive() && !view.export.is_sensitive());
     assert_eq!(*view.mixes.borrow(), mixes);
+    if private_keyring {
+        let persisted = *submitted_preferences
+            .borrow()
+            .iter()
+            .rev()
+            .find(|preferences| preferences.auto_connect)
+            .expect("acknowledged private startup preference");
+        assert_eq!(persisted.port, port);
+        let startup_parent = adw::Window::new();
+        let startup_workers = Rc::new(RefCell::new(Vec::new()));
+        let startup_view = ObsWindow::new_configured(
+            &startup_parent,
+            mixes.clone(),
+            startup_workers.clone(),
+            persisted,
+            Rc::new(|_| {}),
+        );
+        let startup_windows = Windows {
+            view: startup_view.clone(),
+            parent: startup_parent,
+            workers: startup_workers.clone(),
+        };
+        assert!(startup_view.password.text().is_empty());
+        assert!(!startup_view.window.is_visible());
+        startup_view.auto_start();
+        startup_view.auto_start();
+        wait(
+            &startup_view,
+            "saved keyring startup connection and history",
+            || {
+                startup_view.connected.get()
+                    && !startup_view.busy.get()
+                    && !startup_view.history_entries.borrow().is_empty()
+            },
+        );
+        assert_eq!(
+            startup_workers.borrow().len(),
+            1,
+            "startup runs once per application lifecycle"
+        );
+        assert!(
+            !startup_view.window.is_visible(),
+            "background startup never presents the settings window"
+        );
+        assert!(startup_view.password.text().is_empty());
+        assert!(!startup_view.status.text().contains(&password));
+        assert!(
+            same_audio(&saved, &audio::capture(&mut probe).unwrap()),
+            "startup is read-only"
+        );
+        startup_view.shutdown();
+        wait(&startup_view, "saved startup session joined", || {
+            !startup_view.connected.get()
+                && startup_workers.borrow().iter().all(JoinHandle::is_finished)
+        });
+        drop(startup_windows);
+        fs::write(evidence.join("gtk-keyring-startup-result.txt"), "PASS: explicit UI opt-in acknowledged only after native private keyring persistence; a fresh hidden GTK view connected once with the saved credential and loaded automatic history without changing OBS.\n").unwrap();
+    }
     fs::write(
         evidence.join("gtk-result.txt"),
-        "PASS: actual OBS GTK connect, owned worker export/preview, explicit native confirmation, verified audio restoration, private before-image and joined shutdown. Native file chooser interaction and physical audio recording are outside this test.\n",
+        "PASS: actual OBS GTK connect, automatic connected/change snapshots, explicit history selection and device mapping, owned worker export/preview, explicit native confirmation, verified audio restoration, private before-image, manual snapshot completion and preview-invalidating joined shutdown. Native file chooser interaction and physical audio recording are outside this test.\n",
     ).unwrap();
     println!(
         "OPENWAVE_OBS_GTK_LIVE_PASSED {} audio inputs",

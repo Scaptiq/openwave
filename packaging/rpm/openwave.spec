@@ -16,6 +16,7 @@ BuildRequires:  pkgconf-pkg-config
 BuildRequires:  gtk4-devel >= 4.14
 BuildRequires:  libadwaita-devel >= 1.5
 BuildRequires:  libusb1-devel
+BuildRequires:  libsecret-devel >= 0.18
 BuildRequires:  pipewire-devel >= 0.3.65
 BuildRequires:  desktop-file-utils
 BuildRequires:  libappstream-glib
@@ -26,6 +27,7 @@ Requires:       libadwaita >= 1.5
 Requires:       adwaita-icon-theme
 Requires:       polkit
 Requires:       libusb1
+Requires:       libsecret >= 0.18
 Requires:       pipewire
 Requires:       pipewire-utils
 Requires:       wireplumber

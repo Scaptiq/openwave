@@ -895,6 +895,10 @@ impl Controller {
                 if let Some(language) = changes.language {
                     preferences.language = language;
                 }
+                if let Some(obs) = changes.obs {
+                    obs.validate()?;
+                    preferences.obs = obs;
+                }
                 self.store.preferences.replace(preferences)?;
                 self.view.preferences = Arc::new(self.store.preferences.value().clone());
                 self.dirty = true;

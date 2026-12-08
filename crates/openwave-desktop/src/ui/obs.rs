@@ -1,8 +1,15 @@
 //! OBS presentation only. The session, disk IO and RPC run on an owned worker.
 use crate::i18n::{tr, tr_args};
 use adw::prelude::*;
-use openwave_core::model::{Mixes, OperationError};
-use openwave_runtime::obs::{self, Command, Event, audio::RestorePreview};
+use openwave_core::model::{Mixes, ObsPreferences, OperationError, PreferencesEdit};
+use openwave_runtime::{
+    controller::AppCommand,
+    obs::{
+        self, Command, Credentials, Event, LaunchOptions,
+        audio::RestorePreview,
+        history::{Entry, Reason},
+    },
+};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -12,24 +19,40 @@ use std::{
 };
 
 #[cfg(test)]
+mod automatic_tests;
+#[cfg(test)]
 mod live_tests;
 
 pub(crate) struct ObsWindow {
     pub window: adw::Window,
     port: adw::SpinRow,
     password: adw::PasswordEntryRow,
+    auto_connect: adw::SwitchRow,
+    automatic_backups: adw::SwitchRow,
     connect: gtk::Button,
     disconnect: gtk::Button,
     export: gtk::Button,
     inspect: gtk::Button,
     restore: gtk::Button,
     status: gtk::Label,
+    automatic_status: gtk::Label,
+    history: adw::ComboRow,
+    history_preview: gtk::Button,
+    snapshot: gtk::Button,
+    history_entries: RefCell<Vec<Entry>>,
     preview_box: gtk::Box,
     connected: Cell<bool>,
     busy: Cell<bool>,
+    snapshot_pending: Cell<bool>,
+    preserve_status: Cell<bool>,
     chooser_open: Cell<bool>,
     closing: Cell<bool>,
     generation: Cell<u64>,
+    session_port: Cell<Option<u16>>,
+    startup_started: Cell<bool>,
+    rendering_preferences: Cell<bool>,
+    preferences: Cell<ObsPreferences>,
+    submit: Option<crate::Submit>,
     handle: RefCell<Option<obs::Handle>>,
     preview: RefCell<Option<Arc<RestorePreview>>>,
     devices: RefCell<BTreeMap<String, (Vec<Option<String>>, adw::ComboRow)>>,
@@ -38,10 +61,38 @@ pub(crate) struct ObsWindow {
 }
 
 impl ObsWindow {
+    #[cfg(test)]
     pub fn new(
         parent: &impl IsA<gtk::Window>,
         mixes: Mixes,
         workers: Rc<RefCell<Vec<JoinHandle<()>>>>,
+    ) -> Rc<Self> {
+        Self::build(
+            parent,
+            mixes,
+            workers,
+            ObsPreferences {
+                automatic_backups: false,
+                ..ObsPreferences::default()
+            },
+            None,
+        )
+    }
+    pub fn new_configured(
+        parent: &impl IsA<gtk::Window>,
+        mixes: Mixes,
+        workers: Rc<RefCell<Vec<JoinHandle<()>>>>,
+        preferences: ObsPreferences,
+        submit: crate::Submit,
+    ) -> Rc<Self> {
+        Self::build(parent, mixes, workers, preferences, Some(submit))
+    }
+    fn build(
+        parent: &impl IsA<gtk::Window>,
+        mixes: Mixes,
+        workers: Rc<RefCell<Vec<JoinHandle<()>>>>,
+        preferences: ObsPreferences,
+        submit: Option<crate::Submit>,
     ) -> Rc<Self> {
         let window = adw::Window::builder()
             .title("OBS Studio — OpenWave")
@@ -78,8 +129,16 @@ impl ObsWindow {
             .title(tr("obs-password"))
             .build();
         password.set_widget_name("obs-password");
+        let auto_connect = adw::SwitchRow::builder()
+            .title(tr("obs-auto-connect"))
+            .subtitle(tr("obs-keyring-hint"))
+            .active(preferences.auto_connect)
+            .build();
+        auto_connect.set_widget_name("obs-auto-connect");
+        port.set_value(preferences.port.into());
         connection.add(&port);
         connection.add(&password);
+        connection.add(&auto_connect);
         body.append(&connection);
         let connect = gtk::Button::with_label(&tr("obs-connect"));
         connect.add_css_class("suggested-action");
@@ -112,6 +171,33 @@ impl ObsWindow {
         body.append(&backups);
         backup_buttons.set_halign(gtk::Align::Start);
         body.append(&backup_buttons);
+        let automatic_backups = adw::SwitchRow::builder()
+            .title(tr("obs-automatic-backups"))
+            .active(preferences.automatic_backups)
+            .build();
+        automatic_backups.set_widget_name("obs-automatic-backups");
+        backups.add(&automatic_backups);
+        let history = adw::ComboRow::builder()
+            .title(tr("obs-history"))
+            .model(&gtk::StringList::new(&[&tr("obs-history-empty")]))
+            .build();
+        history.set_widget_name("obs-history");
+        backups.add(&history);
+        let history_buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let history_preview = gtk::Button::with_label(&tr("obs-history-preview"));
+        history_preview.set_widget_name("obs-history-preview");
+        let snapshot = gtk::Button::with_label(&tr("obs-snapshot"));
+        snapshot.set_widget_name("obs-snapshot");
+        history_buttons.append(&history_preview);
+        history_buttons.append(&snapshot);
+        body.append(&history_buttons);
+        let automatic_status = gtk::Label::builder()
+            .wrap(true)
+            .xalign(0.0)
+            .selectable(true)
+            .build();
+        automatic_status.set_widget_name("obs-automatic-status");
+        body.append(&automatic_status);
         let preview_box = gtk::Box::new(gtk::Orientation::Vertical, 12);
         body.append(&preview_box);
         let restore = gtk::Button::with_label(&tr("obs-restore"));
@@ -130,18 +216,32 @@ impl ObsWindow {
             window,
             port,
             password,
+            auto_connect,
+            automatic_backups,
             connect,
             disconnect,
             export,
             inspect,
             restore,
             status,
+            automatic_status,
+            history,
+            history_preview,
+            snapshot,
+            history_entries: RefCell::new(Vec::new()),
             preview_box,
             connected: Cell::new(false),
             busy: Cell::new(false),
+            snapshot_pending: Cell::new(false),
+            preserve_status: Cell::new(false),
             chooser_open: Cell::new(false),
             closing: Cell::new(false),
             generation: Cell::new(0),
+            session_port: Cell::new(None),
+            startup_started: Cell::new(false),
+            rendering_preferences: Cell::new(false),
+            preferences: Cell::new(preferences),
+            submit,
             handle: RefCell::new(None),
             preview: RefCell::new(None),
             devices: RefCell::new(BTreeMap::new()),
@@ -187,11 +287,164 @@ impl ObsWindow {
             }
             glib::Propagation::Proceed
         });
+        let weak = Rc::downgrade(&view);
+        view.auto_connect.connect_active_notify(move |row| {
+            let Some(view) = weak
+                .upgrade()
+                .filter(|view| !view.rendering_preferences.get())
+            else {
+                return;
+            };
+            if row.is_active() {
+                // Opting in is a request to save the next verified password.
+                // Startup is enabled only after the keyring acknowledges it.
+                view.automatic_status
+                    .set_label(&tr("obs-keyring-connect-first"));
+            } else {
+                let mut preferences = view.preferences.get();
+                preferences.auto_connect = false;
+                view.save_preferences(preferences);
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.port.connect_value_notify(move |row| {
+            let Some(view) = weak
+                .upgrade()
+                .filter(|view| !view.rendering_preferences.get())
+            else {
+                return;
+            };
+            let mut preferences = view.preferences.get();
+            let port = row.value() as u16;
+            if preferences.port != port {
+                preferences.port = port;
+                // Credentials belong to one port. A newly selected server
+                // needs its own successful explicit keyring acknowledgement.
+                preferences.auto_connect = false;
+                view.rendering_preferences.set(true);
+                view.auto_connect.set_active(false);
+                view.rendering_preferences.set(false);
+                view.save_preferences(preferences);
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.automatic_backups.connect_active_notify(move |row| {
+            let Some(view) = weak
+                .upgrade()
+                .filter(|view| !view.rendering_preferences.get())
+            else {
+                return;
+            };
+            let mut preferences = view.preferences.get();
+            preferences.automatic_backups = row.is_active();
+            view.save_preferences(preferences);
+            view.configure();
+        });
+        let weak = Rc::downgrade(&view);
+        view.history.connect_selected_notify(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.buttons();
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.history_preview.connect_clicked(move |_| {
+            if let Some(view) = weak
+                .upgrade()
+                .filter(|view| view.connected.get() && !view.busy.get())
+            {
+                let selected = view.selected_history().map(|entry| entry.id.clone());
+                if let Some(id) = selected {
+                    view.send(
+                        Command::InspectAutomatic {
+                            id,
+                            mixes: view.mixes.borrow().clone(),
+                        },
+                        &tr("obs-inspecting"),
+                    );
+                }
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.snapshot.connect_clicked(move |_| {
+            let Some(view) = weak
+                .upgrade()
+                .filter(|view| view.connected.get() && !view.busy.get())
+            else {
+                return;
+            };
+            let result = view
+                .handle
+                .borrow()
+                .as_ref()
+                .ok_or_else(|| OperationError::unavailable(tr("obs-disconnected")))
+                .and_then(|handle| {
+                    handle.submit(Command::Snapshot {
+                        reason: Reason::Changed,
+                    })
+                });
+            match result {
+                Ok(()) => {
+                    view.snapshot_pending.set(true);
+                    view.busy.set(true);
+                    view.automatic_status.set_label(&tr("obs-history-working"));
+                    view.buttons();
+                }
+                Err(error) => view.automatic_failure(&error),
+            }
+        });
         view.buttons();
         view
     }
     pub fn set_mixes(&self, mixes: &Mixes) {
-        *self.mixes.borrow_mut() = mixes.clone();
+        if *self.mixes.borrow() != *mixes {
+            *self.mixes.borrow_mut() = mixes.clone();
+            self.configure();
+        }
+    }
+    pub fn set_preferences(&self, preferences: &ObsPreferences) {
+        if self.preferences.replace(*preferences) == *preferences {
+            return;
+        }
+        self.rendering_preferences.set(true);
+        if self.handle.borrow().is_none() {
+            self.port.set_value(preferences.port.into());
+            self.auto_connect.set_active(preferences.auto_connect);
+        }
+        self.automatic_backups
+            .set_active(preferences.automatic_backups);
+        self.rendering_preferences.set(false);
+        self.configure();
+        self.buttons();
+    }
+    fn save_preferences(&self, preferences: ObsPreferences) {
+        if self.preferences.replace(preferences) != preferences {
+            if let Some(submit) = &self.submit {
+                submit(AppCommand::SetPreferences {
+                    changes: PreferencesEdit {
+                        obs: Some(preferences),
+                        ..PreferencesEdit::default()
+                    },
+                });
+            }
+        }
+    }
+    fn configure(&self) {
+        if let Some(handle) = self.handle.borrow().as_ref() {
+            if let Err(error) = handle.configure(
+                self.automatic_backups.is_active(),
+                self.mixes.borrow().clone(),
+            ) {
+                self.automatic_failure(&error);
+            }
+        }
+    }
+    pub fn auto_start(self: &Rc<Self>) {
+        if self.submit.is_some()
+            && self.preferences.get().auto_connect
+            && !self.startup_started.replace(true)
+        {
+            self.start(Credentials::Keyring);
+        }
     }
     pub fn shutdown(&self) {
         if let Some(handle) = self.handle.borrow().as_ref() {
@@ -199,13 +452,33 @@ impl ObsWindow {
         }
     }
     fn connect(self: &Rc<Self>) {
-        if self.busy.get() || self.connected.get() {
+        if self.busy.get() || self.connected.get() || self.handle.borrow().is_some() {
             return;
         }
-        self.shutdown();
         let password = self.password.text().to_string();
         self.password.set_text("");
-        let result = obs::launch(self.port.value() as u16, password);
+        self.start(Credentials::Password(password));
+    }
+    fn start(self: &Rc<Self>, credentials: Credentials) {
+        if self.handle.borrow().is_some() || self.busy.get() || self.connected.get() {
+            return;
+        }
+        let port = self.port.value() as u16;
+        let result = if self.submit.is_some() {
+            obs::launch_configured(LaunchOptions {
+                port,
+                remember: matches!(&credentials, Credentials::Password(_))
+                    && self.auto_connect.is_active(),
+                credentials,
+                automatic_backups: self.automatic_backups.is_active(),
+                mixes: self.mixes.borrow().clone(),
+            })
+        } else {
+            match credentials {
+                Credentials::Password(password) => obs::launch(port, password),
+                Credentials::Keyring => return,
+            }
+        };
         match result {
             Ok((handle, events, worker)) => {
                 let mut workers = self.workers.borrow_mut();
@@ -222,12 +495,17 @@ impl ObsWindow {
                 workers.push(worker);
                 drop(workers);
                 *self.handle.borrow_mut() = Some(handle);
+                self.session_port.set(Some(port));
                 self.generation.set(self.generation.get().wrapping_add(1));
                 let generation = self.generation.get();
                 self.busy.set(true);
+                self.snapshot_pending.set(false);
+                self.preserve_status.set(false);
                 self.connected.set(false);
                 *self.preview.borrow_mut() = None;
                 self.clear_preview();
+                self.show_history(Vec::new());
+                self.automatic_status.set_label("");
                 self.status.set_label(&tr("obs-connecting"));
                 self.buttons();
                 let weak = Rc::downgrade(self);
@@ -265,10 +543,11 @@ impl ObsWindow {
         match result {
             Ok(()) => {
                 self.busy.set(true);
+                self.preserve_status.set(false);
                 self.status.set_label(status);
                 self.buttons();
             }
-            Err(error) => self.failure(&error),
+            Err(error) => self.operation_failure(&error),
         }
     }
     fn choose(self: &Rc<Self>, saving: bool) {
@@ -326,12 +605,14 @@ impl ObsWindow {
                             }),
                         );
                     }
-                    None => view.failure(&OperationError::invalid(tr("obs-local-file"))),
+                    None => view.operation_failure(&OperationError::invalid(tr("obs-local-file"))),
                 },
                 Err(error)
                     if error.matches(gtk::DialogError::Dismissed)
                         || error.matches(gio::IOErrorEnum::Cancelled) => {}
-                Err(error) => view.failure(&OperationError::unavailable(error.to_string())),
+                Err(error) => {
+                    view.operation_failure(&OperationError::unavailable(error.to_string()))
+                }
             }
         });
     }
@@ -340,6 +621,43 @@ impl ObsWindow {
             self.preview_box.remove(&child);
         }
         self.devices.borrow_mut().clear();
+    }
+    fn selected_history(&self) -> Option<Entry> {
+        let index = self.history.selected().checked_sub(1)? as usize;
+        self.history_entries.borrow().get(index).cloned()
+    }
+    fn show_history(&self, entries: Vec<Entry>) {
+        let selected = self.selected_history().map(|entry| entry.id);
+        let selection = selected
+            .as_ref()
+            .and_then(|id| entries.iter().position(|entry| &entry.id == id))
+            .map_or(0, |index| index as u32 + 1);
+        let labels: Vec<String> = std::iter::once(tr(if entries.is_empty() {
+            "obs-history-empty"
+        } else {
+            "obs-history-choose"
+        }))
+        .chain(entries.iter().map(|entry| {
+            let time = i64::try_from(entry.created_unix_seconds)
+                .ok()
+                .and_then(|seconds| glib::DateTime::from_unix_local(seconds).ok())
+                .and_then(|date| date.format("%Y-%m-%d %H:%M:%S").ok())
+                .map(|date| date.to_string())
+                .unwrap_or_else(|| entry.created_unix_seconds.to_string());
+            tr_args(
+                "obs-history-entry",
+                &[
+                    ("time", &time),
+                    ("collection", &entry.scene_collection),
+                    ("count", &entry.input_count.to_string()),
+                ],
+            )
+        }))
+        .collect();
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        *self.history_entries.borrow_mut() = entries;
+        self.history.set_model(Some(&gtk::StringList::new(&labels)));
+        self.history.set_selected(selection);
     }
     fn show_preview(self: &Rc<Self>, preview: Arc<RestorePreview>) {
         self.clear_preview();
@@ -523,7 +841,7 @@ impl ObsWindow {
                     },
                     &tr("obs-restoring"),
                 ),
-                Err(error) => view.failure(&error),
+                Err(error) => view.operation_failure(&error),
             }
         });
         dialog.present(Some(&self.window));
@@ -533,18 +851,23 @@ impl ObsWindow {
             Event::Connected(archive) => {
                 self.connected.set(true);
                 self.busy.set(false);
-                self.export.grab_focus();
-                self.status.set_label(&tr_args(
-                    "obs-connected",
-                    &[
-                        ("version", &archive.obs_version),
-                        ("collection", &archive.scene_collection),
-                        ("count", &archive.inputs.len().to_string()),
-                    ],
-                ));
+                if self.window.is_visible() {
+                    self.export.grab_focus();
+                }
+                if !self.preserve_status.get() {
+                    self.status.set_label(&tr_args(
+                        "obs-connected",
+                        &[
+                            ("version", &archive.obs_version),
+                            ("collection", &archive.scene_collection),
+                            ("count", &archive.inputs.len().to_string()),
+                        ],
+                    ));
+                }
             }
             Event::Exported(path) => {
                 self.busy.set(false);
+                self.preserve_status.set(true);
                 self.status.set_label(&tr_args(
                     "obs-exported",
                     &[("path", &path.display().to_string())],
@@ -552,11 +875,13 @@ impl ObsWindow {
             }
             Event::Preview(preview) => {
                 self.busy.set(false);
+                self.preserve_status.set(false);
                 self.show_preview(preview);
                 self.status.set_label(&tr("obs-preview-ready"));
             }
             Event::Restored(report) => {
                 self.busy.set(false);
+                self.preserve_status.set(true);
                 *self.preview.borrow_mut() = None;
                 self.clear_preview();
                 self.status.set_label(&format!(
@@ -578,11 +903,65 @@ impl ObsWindow {
                     self.closing.set(false);
                 }
             }
+            Event::CredentialsSaved { port } => {
+                if self.session_port.get() == Some(port) && self.auto_connect.is_active() {
+                    let mut preferences = self.preferences.get();
+                    preferences.port = port;
+                    preferences.auto_connect = true;
+                    self.save_preferences(preferences);
+                    self.automatic_status.set_label(&tr("obs-keyring-saved"));
+                }
+            }
+            Event::CredentialSaveFailed(error) => {
+                self.rendering_preferences.set(true);
+                self.auto_connect.set_active(false);
+                self.rendering_preferences.set(false);
+                let mut preferences = self.preferences.get();
+                preferences.auto_connect = false;
+                self.save_preferences(preferences);
+                self.automatic_status
+                    .set_label(&format!("{}\n{error}", tr("obs-keyring-failed")));
+            }
+            Event::History(entries) => self.show_history(entries),
+            Event::SnapshotSaved => {
+                if self.snapshot_pending.replace(false) {
+                    self.busy.set(false);
+                }
+                self.automatic_status.set_label(&tr("obs-history-saved"));
+            }
+            Event::AutomaticFailed(error) => self.automatic_failure(&error),
+            Event::OperationFailed(error) => {
+                if self.snapshot_pending.replace(false) {
+                    self.busy.set(false);
+                    *self.preview.borrow_mut() = None;
+                    self.clear_preview();
+                    self.automatic_failure(&error);
+                } else {
+                    self.operation_failure(&error);
+                }
+            }
+            Event::Waiting(error) => {
+                self.connected.set(false);
+                self.busy.set(false);
+                self.snapshot_pending.set(false);
+                *self.preview.borrow_mut() = None;
+                self.clear_preview();
+                self.automatic_status
+                    .set_label(&format!("{}\n{error}", tr("obs-reconnecting")));
+                if !self.preserve_status.get() {
+                    self.status.set_label(&tr("obs-reconnecting"));
+                }
+            }
             Event::Failed(error) => self.failure(&error),
             Event::Disconnected => {
                 self.connected.set(false);
                 self.handle.borrow_mut().take();
-                if self.busy.replace(false) {
+                self.session_port.set(None);
+                self.busy.set(false);
+                self.snapshot_pending.set(false);
+                *self.preview.borrow_mut() = None;
+                self.clear_preview();
+                if !self.preserve_status.get() {
                     self.status.set_label(&tr("obs-disconnected"));
                 }
                 if self.closing.replace(false) {
@@ -594,17 +973,37 @@ impl ObsWindow {
     }
     fn failure(&self, error: &OperationError) {
         self.busy.set(false);
+        self.snapshot_pending.set(false);
         self.connected.set(false);
-        self.status.set_label(&error.to_string());
+        *self.preview.borrow_mut() = None;
+        self.clear_preview();
+        if !self.preserve_status.get() {
+            self.status.set_label(&error.to_string());
+            self.preserve_status.set(true);
+        } else {
+            self.automatic_status.set_label(&error.to_string());
+        }
         self.buttons();
     }
+    fn operation_failure(&self, error: &OperationError) {
+        self.busy.set(false);
+        self.snapshot_pending.set(false);
+        *self.preview.borrow_mut() = None;
+        self.clear_preview();
+        self.status.set_label(&error.to_string());
+        self.preserve_status.set(true);
+        self.buttons();
+    }
+    fn automatic_failure(&self, error: &OperationError) {
+        self.automatic_status
+            .set_label(&format!("{}\n{error}", tr("obs-automatic-failed")));
+    }
     fn buttons(&self) {
-        self.port
-            .set_sensitive(!self.connected.get() && !self.busy.get());
-        self.password
-            .set_sensitive(!self.connected.get() && !self.busy.get());
-        self.connect
-            .set_sensitive(!self.connected.get() && !self.busy.get());
+        let active = self.handle.borrow().is_some() || self.connected.get() || self.busy.get();
+        self.port.set_sensitive(!active);
+        self.password.set_sensitive(!active);
+        self.auto_connect.set_sensitive(!active);
+        self.connect.set_sensitive(!active);
         self.disconnect
             .set_sensitive(self.handle.borrow().is_some());
         self.disconnect.set_label(&tr(if self.busy.get() {
@@ -616,6 +1015,13 @@ impl ObsWindow {
             .set_sensitive(self.connected.get() && !self.busy.get());
         self.inspect
             .set_sensitive(self.connected.get() && !self.busy.get());
+        self.history_preview.set_sensitive(
+            self.connected.get() && !self.busy.get() && self.selected_history().is_some(),
+        );
+        self.snapshot
+            .set_sensitive(self.connected.get() && !self.busy.get());
+        self.history
+            .set_sensitive(!self.busy.get() && !self.history_entries.borrow().is_empty());
         self.restore.set_sensitive(self.can_restore());
         for (name, (_, row)) in self.devices.borrow().iter() {
             row.set_sensitive(
@@ -634,6 +1040,33 @@ impl Drop for ObsWindow {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+#[cfg(test)]
+fn capture_test_window(window: &adw::Window, destination: &std::path::Path) {
+    use std::time::{Duration, Instant};
+    let paintable = gtk::WidgetPaintable::new(Some(window));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let node = loop {
+        while glib::MainContext::default().pending() {
+            glib::MainContext::default().iteration(false);
+        }
+        let snapshot = gtk::Snapshot::new();
+        paintable.snapshot(&snapshot, window.width().into(), window.height().into());
+        if window.is_mapped() {
+            if let Some(node) = snapshot.to_node() {
+                break node;
+            }
+        }
+        assert!(Instant::now() < deadline, "OBS screenshot mapping deadline");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    window
+        .renderer()
+        .expect("mapped OBS window renderer")
+        .render_texture(&node, None)
+        .save_to_png(destination)
+        .expect("OBS window screenshot");
 }
 
 fn audio_summary(input: &openwave_core::obs_backup::ObsAudioInput) -> String {
@@ -818,25 +1251,10 @@ mod tests {
                 view.export.grab_focus();
                 let directory = PathBuf::from(directory);
                 std::fs::create_dir_all(&directory).unwrap();
-                let paintable = gtk::WidgetPaintable::new(Some(&view.window));
-                let node = RefCell::new(None);
-                wait(|| {
-                    let snapshot = gtk::Snapshot::new();
-                    paintable.snapshot(
-                        &snapshot,
-                        view.window.width().into(),
-                        view.window.height().into(),
-                    );
-                    *node.borrow_mut() = snapshot.to_node();
-                    node.borrow().is_some()
-                });
-                let node = node.into_inner().unwrap();
-                view.window
-                    .renderer()
-                    .unwrap()
-                    .render_texture(&node, None)
-                    .save_to_png(directory.join(format!("obs-preview-{}.png", language.tag())))
-                    .unwrap();
+                capture_test_window(
+                    &view.window,
+                    &directory.join(format!("obs-preview-{}.png", language.tag())),
+                );
             }
             let mut invalid = (*preview).clone();
             invalid.inputs[0].issue = Some("Input replaced".into());

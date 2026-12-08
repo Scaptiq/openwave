@@ -649,6 +649,8 @@ pub struct Preferences {
     pub layout: MixerLayout,
     #[serde(default)]
     pub language: LanguagePreference,
+    #[serde(default)]
+    pub obs: ObsPreferences,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -663,6 +665,7 @@ impl Default for Preferences {
             tray_icon_color: "white".into(),
             layout: MixerLayout::Matrix,
             language: LanguagePreference::System,
+            obs: ObsPreferences::default(),
             extra: Map::new(),
         }
     }
@@ -701,6 +704,10 @@ impl Preferences {
         if let Some(value) = map.remove("language") {
             prefs.language = serde_json::from_value(value)?;
         }
+        if let Some(value) = map.remove("obs") {
+            prefs.obs = serde_json::from_value(value)?;
+            prefs.obs.validate()?;
+        }
         prefs.extra = map;
         Ok(prefs)
     }
@@ -714,6 +721,36 @@ pub struct PreferencesEdit {
     pub tray_icon_color: Option<String>,
     pub layout: Option<MixerLayout>,
     pub language: Option<LanguagePreference>,
+    pub obs: Option<ObsPreferences>,
+}
+
+/// Connection preferences contain no credentials. Passwords belong to the
+/// desktop keyring and are loaded only by the separately owned OBS worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ObsPreferences {
+    pub port: u16,
+    pub auto_connect: bool,
+    pub automatic_backups: bool,
+}
+impl Default for ObsPreferences {
+    fn default() -> Self {
+        Self {
+            port: 4455,
+            auto_connect: false,
+            automatic_backups: true,
+        }
+    }
+}
+impl ObsPreferences {
+    pub fn validate(self) -> Result<()> {
+        if self.port == 0 {
+            return Err(OperationError::invalid(
+                "OBS port must be between 1 and 65535",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Application UI language only; protocol identifiers and saved user names are never localized.
