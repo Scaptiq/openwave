@@ -10,7 +10,7 @@ Usage: smoke-install.sh --stage DIR [--output-dir DIR] [--driver FILE]
                         [--gtk-tests FILE] [--source-archive FILE --sha256 HEX]
                         [--plugin-worker FILE --plugin-fixture FILE]
                         [--wavecast-peer FILE]
-                        [--case full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|plugin-editor|wavecast-ui]
+                        [--case full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|plugin-editor|wavecast-ui|streamcontroller-mixes]
 
 DIR is either an installed prefix or a DESTDIR containing usr/bin/openwave.
 Build the external driver beforehand (not during a concurrent source edit):
@@ -41,6 +41,8 @@ The wavecast-ui case requires --wavecast-peer (the wavecast-peer-smoke example)
 and Python 3. It tests the installed GTK controls and measures bidirectional PCM
 between two private audio graphs over authenticated loopback QUIC. The peer also
 edits the installed mixer with an explicit permission grant from the GTK app.
+The streamcontroller-mixes case checks the installed public mix actions and
+measures their effect on two independent published stereo mixes. It needs no deck.
 
 Requires bubblewrap with user/PID namespaces, Xvfb, D-Bus/AT-SPI activation,
 xdotool, ImageMagick import, jq, PipeWire/Pulse clients (including pacat), and the
@@ -62,7 +64,7 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
             *) echo "Unknown smoke argument: $1" >&2; usage >&2; exit 2;;
         esac
     done
-    case $smoke_case in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
+    case $smoke_case in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|plugin-editor|wavecast-ui|streamcontroller-mixes) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
     # SSH/job launchers can propagate SCHED_IDLE into every audio child. A
     # continuity failure under that policy is not a valid native-session test.
     while read -r field separator value rest; do
@@ -207,7 +209,7 @@ fi
 
 # The internal entry points are not a user-selectable host execution mode.
 [[ ${OPENWAVE_SMOKE_SANDBOX-} == 1 && $HOME == /work/home && $XDG_RUNTIME_DIR == /work/run && ! -e /dev/snd && ! -e /dev/bus/usb ]] || { echo 'Private sandbox guard failed.' >&2; exit 1; }
-case ${OPENWAVE_SMOKE_CASE-} in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
+case ${OPENWAVE_SMOKE_CASE-} in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|plugin-editor|wavecast-ui|streamcontroller-mixes) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
 if [[ $1 == --inside ]]; then
     # Activate only the accessibility bus required by the GTK checks. Importing
     # host service directories advertises unrelated services, including a
@@ -875,6 +877,81 @@ RESULT
 fi
 if [[ $OPENWAVE_SMOKE_CASE == wavecast-ui ]]; then
     run_wavecast_ui
+    exit 0
+fi
+if [[ $OPENWAVE_SMOKE_CASE == streamcontroller-mixes ]]; then
+    check_streamcontroller_mixes() {
+        local state_file=$1 level=$2 muted=$3
+        /smoke-control state control-mixes > "$state_file" &&
+            jq -e --argjson level "$level" --argjson muted "$muted" '
+                keys == ["mixes"] and (.mixes | sort_by(.id)) == [
+                    {id:"chat", name:"Chat", level:1, muted:false},
+                    {id:"personal", name:"Personal", level:1, muted:false},
+                    {id:"record", name:"Record", level:$level, muted:$muted}
+                ]
+            ' "$state_file" >/dev/null
+    }
+    measure_streamcontroller_mixes() {
+        local phase=$1 record_peak=$2 personal_pid status=0
+        start personal_pid "streamcontroller-$phase-personal.log" /smoke-control record \
+            openwave_capture_personal "/work/evidence/streamcontroller-$phase-personal.f32" 0.002
+        /smoke-control record openwave_capture_record \
+            "/work/evidence/streamcontroller-$phase-record.f32" "$record_peak" || status=$?
+        finish personal_pid || status=1
+        ((status == 0))
+    }
+
+    streamcontroller_route_state='
+        .smart_switch.listening_mix == "personal" and
+        .outputs.personal == "none" and .outputs.record == "none" and
+        .cells["music.personal"] == {volume:0.4, muted:false} and
+        .cells["music.record"] == {volume:0.5, muted:false} and
+        any(.sources[]; .id == "music" and .level == 0.5 and .muted == false)
+    '
+    /smoke-control action set-source-level "('music', 0.5)"
+    /smoke-control action set-cell-level "('music', 'record', 0.5)"
+    assert_state "$streamcontroller_route_state"
+    start_tone
+    /smoke-control assert-routes
+    /smoke-control wait-node openwave_capture_record
+    for mix in personal record; do
+        /smoke-control identity "openwave_capture_$mix" > "/work/evidence/streamcontroller-$mix-before.json"
+    done
+
+    # At unity master the 0.25 tone is scaled by cubed input and send levels.
+    # Use the non-default mix as the action target and keep Personal audible.
+    wait_command check_streamcontroller_mixes /work/evidence/streamcontroller-baseline.json 1 false
+    measure_streamcontroller_mixes baseline 0.00390625
+    /smoke-control action adjust-mix-level "('record', -0.5)"
+    wait_command check_streamcontroller_mixes /work/evidence/streamcontroller-adjusted.json 0.5 false
+    measure_streamcontroller_mixes adjusted 0.00048828125
+    /smoke-control action toggle-mix-mute "'record'"
+    wait_command check_streamcontroller_mixes /work/evidence/streamcontroller-muted.json 0.5 true
+    /smoke-control action adjust-mix-level "('record', 0.25)"
+    wait_command check_streamcontroller_mixes /work/evidence/streamcontroller-muted-adjusted.json 0.75 true
+    measure_streamcontroller_mixes muted 0
+    /smoke-control action toggle-mix-mute "'record'"
+    wait_command check_streamcontroller_mixes /work/evidence/streamcontroller-unmuted.json 0.75 false
+    measure_streamcontroller_mixes unmuted 0.00164794921875
+    assert_state "$streamcontroller_route_state"
+
+    for mix in personal record; do
+        /smoke-control identity "openwave_capture_$mix" > "/work/evidence/streamcontroller-$mix-after.json"
+        cmp "/work/evidence/streamcontroller-$mix-before.json" "/work/evidence/streamcontroller-$mix-after.json"
+    done
+    /smoke-control tray /work/tray-item.json quit
+    wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
+    finish app_pid
+    stop tone_pid
+    cat > /work/evidence/result.txt <<'RESULT'
+PASS: installed public mix actions change the Record master independently.
+Stereo PCM follows Record gain, mute and unmute. The Personal mix stays audible
+at the same level, both capture publications keep their identity, and public
+mix state reports the new gain even while muted.
+Scope: private Gio session bus and PipeWire with a real playback fixture.
+Physical deck input is outside this run.
+RESULT
+    printf '%s\n' OPENWAVE_SMOKE_STREAMCONTROLLER_MIXES_PASSED
     exit 0
 fi
 /smoke-control action set-source-level "('music', 0.5)"

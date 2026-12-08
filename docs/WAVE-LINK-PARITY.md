@@ -2313,3 +2313,21 @@ restored all five stores and the original audio and artwork byte-for-byte. The
 test confirmed that the recovery archive still held the newer Music level.
 The separate manual export and restore path also passed uninterrupted PCM
 during export and cold playback after restore.
+
+## StreamController mix master controls — 2026-12-08
+
+The **Mix Level & Mute** add-on action binds a key or dial to a stable mix ID.
+A press toggles the mix's master mute and a turn adjusts its master level by
+two percentage points. The displayed mix name and level come from OpenWave.
+The binding survives a rename, and the same commands can control mixes other
+than the current listening mix. The controller applies each change to that
+mix's current master and preserves its other settings.
+[Wave Link's Stream Deck Mix Level action](https://www.elgato.com/se/en/explorer/products/wave/wave-link-plugin-for-stream-deck/)
+
+The five native Gio transport tests and all 45 controller mutation tests
+passed. The installed CachyOS `--case streamcontroller-mixes` run at
+`target/evidence/streamcontroller-mixes-installed.R6Mz8k` measured independent
+stereo PCM in Personal and Record across four states. Record followed the
+adjusted gain, muted to silence and resumed at the gain set while muted.
+Personal held the same level, and the two capture publications kept their
+identities. The run used synthetic audio and a private Gio session bus.

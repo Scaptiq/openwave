@@ -74,6 +74,8 @@ impl ActionRegistry {
                 <(String, u64, i32)>::static_variant_type(),
             ),
             ("toggle-source-mute", String::static_variant_type()),
+            ("adjust-mix-level", <(String, f64)>::static_variant_type()),
+            ("toggle-mix-mute", String::static_variant_type()),
             (
                 "set-cell-level",
                 <(String, String, f64)>::static_variant_type(),
@@ -109,6 +111,12 @@ impl ActionRegistry {
             app,
             "control-sources",
             r#"{"sources":[]}"#.to_variant(),
+            &handle,
+        );
+        read_action(
+            app,
+            "control-mixes",
+            r#"{"mixes":[]}"#.to_variant(),
             &handle,
         );
         read_action(
@@ -222,6 +230,7 @@ fn read_action(
         let result = match name {
             "snapshot" => snapshot.action_snapshot(),
             "control-sources" => snapshot.action_control_sources(),
+            "control-mixes" => snapshot.action_control_mixes(),
             "control-devices" => snapshot.action_control_devices(),
             "soundboard" => snapshot.action_soundboard(),
             "scenes" => snapshot.action_scenes(),
@@ -357,6 +366,19 @@ fn command(name: &str, value: &Variant) -> Result<AppCommand> {
                 delta,
             }
         }
+        "adjust-mix-level" => {
+            let (mix, delta): (String, f64) = parameter(value)?;
+            if !(-1.0..=1.0).contains(&delta) {
+                return Err(OperationError::invalid("Mix level delta must be in -1..1"));
+            }
+            AppCommand::AdjustMixLevel {
+                mix: MixId::new(mix)?,
+                delta,
+            }
+        }
+        "toggle-mix-mute" => AppCommand::ToggleMixMute {
+            mix: MixId::new(parameter::<String>(value)?)?,
+        },
         "adjust-headphone-level" => {
             let (device, incarnation, delta_db): (String, u64, f64) = parameter(value)?;
             AppCommand::AdjustHeadphoneLevel {
@@ -410,6 +432,26 @@ fn command(name: &str, value: &Variant) -> Result<AppCommand> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mix_level_and_mute_actions_require_typed_stable_mix_ids() {
+        assert!(matches!(
+            command("adjust-mix-level", &("record", -0.02_f64).to_variant()).unwrap(),
+            AppCommand::AdjustMixLevel { mix, delta } if mix.as_str() == "record" && delta == -0.02
+        ));
+        assert!(matches!(
+            command("toggle-mix-mute", &"record".to_variant()).unwrap(),
+            AppCommand::ToggleMixMute { mix } if mix.as_str() == "record"
+        ));
+        for invalid in [f64::NAN, f64::INFINITY, -1.01, 1.01] {
+            assert!(command("adjust-mix-level", &("record", invalid).to_variant()).is_err());
+        }
+        assert!(command("adjust-mix-level", &("record", 1_i32).to_variant()).is_err());
+        assert!(command("adjust-mix-level", &("", 0.02_f64).to_variant()).is_err());
+        assert!(command("toggle-mix-mute", &"Record Mix".to_variant()).is_err());
+        assert!(command("toggle-mix-mute", &42_u32.to_variant()).is_err());
+    }
+
     #[test]
     fn soundboard_actions_validate_types_paths_and_levels() {
         assert!(matches!(

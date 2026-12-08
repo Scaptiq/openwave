@@ -191,9 +191,9 @@ mix, scene and device names retain their original text.
 ### Stream Deck on Linux
 
 The [OpenWave add-on for StreamController](integrations/streamcontroller/README.md)
-binds Stream Deck keys to source mute, scenes and Soundboard playback. A dial
-can adjust an input's level. Controls follow the selected input even when it
-is renamed and show the state reported by OpenWave.
+binds Stream Deck keys to source mute, mix mute, scenes and Soundboard playback.
+A dial adjusts the selected input or mix master. Each control follows its
+target after a rename and shows the state reported by OpenWave.
 
 ### Wave Cast between OpenWave mixers
 

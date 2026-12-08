@@ -2,6 +2,29 @@ use openwave_core::model::*;
 use serde_json::json;
 
 #[test]
+fn mix_controls_publish_only_current_mix_targets_with_effective_master_state() {
+    let mut snapshot = AppSnapshot::default();
+    let desired = std::sync::Arc::make_mut(&mut snapshot.desired);
+    desired.mixes = default_mixes();
+    desired.matrix = MatrixState::from_value(json!({
+        "volumes": {
+            "record": {"volume":0.375,"muted":true,"future":"local only"},
+            "retired": {"volume":0.25,"muted":true}
+        }
+    }))
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&snapshot.action_control_mixes().unwrap())
+            .unwrap(),
+        json!({"mixes": [
+            {"id":"personal","name":"Personal Mix","level":1.0,"muted":false},
+            {"id":"chat","name":"Chat Mix","level":1.0,"muted":false},
+            {"id":"record","name":"Record Mix","level":0.375,"muted":true}
+        ]})
+    );
+}
+
+#[test]
 fn obs_connection_preferences_default_safely_and_never_admit_password_fields() {
     let legacy = Preferences::from_value(json!({"custom":"preserve"})).unwrap();
     assert_eq!(legacy.obs, ObsPreferences::default());

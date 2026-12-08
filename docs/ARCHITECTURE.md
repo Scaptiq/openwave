@@ -162,6 +162,8 @@ The session-bus name is `com.github.openwave`, object path `/com/github/openwave
 | `toggle-source-mute` | `s` | Source ID |
 | `set-cell-level` | `(ssd)` | Source ID, mix ID, send from 0 to 1 |
 | `toggle-cell-mute` | `(ss)` | Source ID, mix ID |
+| `adjust-mix-level` | `(sd)` | Mix ID and signed master-level delta from −1 to 1 |
+| `toggle-mix-mute` | `s` | Mix ID |
 | `apply-scene` | `s` | Scene ID; ordered best-effort recall |
 | `save-scene` | `s` | Display name for the saved scene |
 | `delete-scene` | `s` | Scene ID |
@@ -179,6 +181,11 @@ The session-bus name is `com.github.openwave`, object path `/com/github/openwave
 | `set-soundboard-output` | `s` | Existing app source ID; empty string clears selection |
 | `set-soundboard-volume` | `d` | Master soundboard gain from 0 to 1 |
 | `set-soundboard-multiple` | `b` | Allow different sounds to play together |
+
+The parameterless read action `control-mixes` exposes JSON state (`s`). Activate
+it before reading. It reports each mix's stable ID, name, master level and mute
+state, including mixes other than the current listening mix. Relative master
+changes apply to the stored master and clamp to the range 0 to 1.
 
 The parameterless read action `soundboard` exposes JSON state (`s`). Activate
 it before reading. It reports availability/errors, sound IDs/names/categories,

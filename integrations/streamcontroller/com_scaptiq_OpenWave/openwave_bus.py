@@ -15,8 +15,8 @@ INTERFACE = "org.gtk.Actions"
 TIMEOUT_MS = 1500
 UPDATE_SECONDS = 1.0
 MAX_PENDING = 16
-TOPICS = ("control-sources", "control-devices", "scenes", "soundboard")
-KEY_ACTIONS = ("toggle-source-mute", "apply-scene", "play-sound", "stop-sound")
+TOPICS = ("control-sources", "control-mixes", "control-devices", "scenes", "soundboard")
+KEY_ACTIONS = ("toggle-source-mute", "toggle-mix-mute", "apply-scene", "play-sound", "stop-sound")
 
 
 @dataclass(frozen=True)
@@ -42,6 +42,8 @@ def decode_targets(topic, value):
         }
     if topic == "control-sources":
         records = value.get("sources")
+    elif topic == "control-mixes":
+        records = value.get("mixes")
     elif topic == "control-devices":
         records = value.get("devices")
     else:
@@ -64,7 +66,7 @@ def decode_targets(topic, value):
         sid, name = record.get("id"), record.get("name")
         if not isinstance(sid, str) or not sid or not isinstance(name, str):
             continue
-        if topic == "control-sources":
+        if topic in ("control-sources", "control-mixes"):
             level, muted = record.get("level"), record.get("muted")
             if (type(level) not in (int, float) or not 0 <= level <= 1
                     or type(muted) is not bool):
@@ -148,7 +150,7 @@ class OpenWaveBus:
         monitor = action == "adjust-monitor-mix"
         device_action = headphone or monitor
         limit = 200 if monitor else 60.0 if headphone else 1.0
-        if device_action or action == "adjust-source-level":
+        if device_action or action in ("adjust-source-level", "adjust-mix-level"):
             if type(delta) not in (int, float) or not 0 < abs(delta) <= limit:
                 return False
         elif action not in KEY_ACTIONS or delta is not None:

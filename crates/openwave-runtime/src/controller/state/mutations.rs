@@ -737,6 +737,28 @@ impl Controller {
                 master.muted = muted;
                 self.commit_matrix(matrix)?;
             }
+            AppCommand::AdjustMixLevel { mix, delta } => {
+                self.require_mix(&mix)?;
+                if !(-1.0..=1.0).contains(&delta) {
+                    return Err(OperationError::invalid("Mix level delta must be in -1..1"));
+                }
+                let (current, muted) = self.store.matrix.value().master(&mix);
+                let level = (current + delta).clamp(0.0, 1.0);
+                if level != current {
+                    self.execute(id, AppCommand::SetMaster { mix, level, muted })?;
+                }
+            }
+            AppCommand::ToggleMixMute { mix } => {
+                let (level, muted) = self.store.matrix.value().master(&mix);
+                self.execute(
+                    id,
+                    AppCommand::SetMaster {
+                        mix,
+                        level,
+                        muted: !muted,
+                    },
+                )?;
+            }
             AppCommand::SetFx {
                 source,
                 settings,

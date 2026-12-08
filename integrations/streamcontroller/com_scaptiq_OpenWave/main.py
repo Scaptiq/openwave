@@ -142,22 +142,33 @@ class DeckAction(ActionCore):
         self._submit(self.action)
 
 
-class Source(DeckAction):
+class LevelMute(DeckAction):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for key, verb, event, delta in (
+            ("increase", "Raise", Input.Dial.Events.TURN_CW, 0.02),
+            ("decrease", "Lower", Input.Dial.Events.TURN_CCW, -0.02),
+        ):
+            self.add_event_assigner(EventAssigner(
+                id=key, ui_label=f"{verb} {self.target_label.lower()} level", default_event=event,
+                callback=lambda _data, delta=delta: self._submit(self.level_action, delta),
+            ))
+
+
+class Source(LevelMute):
     topic = "control-sources"
     target_label = "Source"
     press_label = "Toggle mute"
     action = "toggle-source-mute"
+    level_action = "adjust-source-level"
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        for key, label, event, delta in (
-            ("increase", "Raise source level", Input.Dial.Events.TURN_CW, 0.02),
-            ("decrease", "Lower source level", Input.Dial.Events.TURN_CCW, -0.02),
-        ):
-            self.add_event_assigner(EventAssigner(
-                id=key, ui_label=label, default_event=event,
-                callback=lambda _data, delta=delta: self._submit("adjust-source-level", delta),
-            ))
+
+class Mix(LevelMute):
+    topic = "control-mixes"
+    target_label = "Mix"
+    press_label = "Toggle mix mute"
+    action = "toggle-mix-mute"
+    level_action = "adjust-mix-level"
 
 
 class DeviceDial(DeckAction):
@@ -234,6 +245,7 @@ class OpenWavePlugin(PluginBase):
         self.bus = OpenWaveBus()
         for action, title in (
             (Source, "Source Level & Mute"),
+            (Mix, "Mix Level & Mute"),
             (Headphones, "Wave XLR MK.2 Headphone Level"),
             (MonitorBlend, "Wave XLR MK.2 Mic/PC Blend"),
             (Scene, "Recall Scene"),

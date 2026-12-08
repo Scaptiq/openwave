@@ -497,6 +497,116 @@ fn relative_source_turns_accumulate_against_latest_accepted_level() {
 }
 
 #[test]
+fn deck_mix_controls_apply_ordered_edits_to_the_exact_mix() {
+    let mut rig = Rig::new(
+        grouped(),
+        json!({
+            "a.record": {"volume":0.75,"muted":false},
+            "outputs":{"personal":"auto","record":"none"},
+            "volumes":{
+                "personal":{"volume":0.25,"muted":true},
+                "record":{"volume":0.5,"muted":true,"future":"keep"}
+            }
+        }),
+        None,
+    );
+    let record = mid("record");
+    let personal = mid("personal");
+    let chat = mid("chat");
+    let before = rig.handle.snapshot();
+    assert_eq!(
+        before.desired.matrix.smart_switch().unwrap().listening_mix,
+        personal
+    );
+    rig.apply(AppCommand::AdjustMixLevel {
+        mix: chat.clone(),
+        delta: 1.0,
+    });
+    assert!(
+        !rig.handle
+            .snapshot()
+            .desired
+            .matrix
+            .volumes
+            .contains_key(&chat)
+    );
+    let turn = |delta| AppCommand::AdjustMixLevel {
+        mix: record.clone(),
+        delta,
+    };
+    let toggle = || AppCommand::ToggleMixMute {
+        mix: record.clone(),
+    };
+    let requests = [
+        rig.submit(turn(0.25)),
+        rig.submit(toggle()),
+        rig.submit(turn(-0.125)),
+    ];
+    for id in requests {
+        assert!(matches!(rig.result(id), CommandOutcome::Applied { .. }));
+    }
+
+    let edited = rig.handle.snapshot();
+    let matrix = &edited.desired.matrix;
+    assert_eq!(matrix.master(&record), (0.625, false));
+    assert_eq!(matrix.volumes[&record].extra["future"], "keep");
+    assert_eq!(matrix.master(&personal), (0.25, true));
+    assert_eq!(matrix.cells, before.desired.matrix.cells);
+    assert_eq!(matrix.outputs, before.desired.matrix.outputs);
+    assert_eq!(
+        matrix.smart_switch().unwrap(),
+        before.desired.matrix.smart_switch().unwrap()
+    );
+    assert_eq!(edited.desired.sources, before.desired.sources);
+
+    rig.apply(AppCommand::EditMix {
+        mix: record.clone(),
+        changes: MixEdit {
+            name: Some("Renamed Record".into()),
+            ..MixEdit::default()
+        },
+    });
+    rig.apply(turn(1.0));
+    let json: Value =
+        serde_json::from_str(&rig.handle.snapshot().action_control_mixes().unwrap()).unwrap();
+    assert!(json["mixes"].as_array().unwrap().contains(&json!({
+        "id":"record","name":"Renamed Record","level":1.0,"muted":false
+    })));
+    rig.apply(toggle());
+    rig.apply(turn(-0.875));
+    rig.apply(turn(-0.25));
+    for invalid in [f64::NAN, f64::INFINITY, -1.01, 1.01] {
+        let id = rig.submit(turn(invalid));
+        assert!(matches!(rig.result(id), CommandOutcome::Rejected(_)));
+    }
+    assert_eq!(
+        rig.handle.snapshot().desired.matrix.master(&record),
+        (0.0, true)
+    );
+    let persisted = MatrixState::from_value(
+        serde_json::from_slice(&std::fs::read(rig.root.path().join("mixes.json")).unwrap())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(persisted.master(&record), (0.0, true));
+
+    rig.apply(AppCommand::RemoveMix {
+        mix: record.clone(),
+    });
+    let replacement = Mix::new("Renamed Record".into());
+    let replacement_id = replacement.id.clone();
+    rig.apply(AppCommand::AddMix { mix: replacement });
+    for stale in [turn(1.0), toggle()] {
+        let id = rig.submit(stale);
+        assert!(matches!(rig.result(id), CommandOutcome::Rejected(_)));
+    }
+    let after = rig.handle.snapshot();
+    assert!(!after.desired.matrix.volumes.contains_key(&record));
+    assert_eq!(after.desired.matrix.master(&replacement_id), (1.0, false));
+    assert_eq!(after.desired.matrix.master(&personal), (0.25, true));
+}
+
+#[test]
 fn same_hardware_value_reconciles_stale_rows_and_peers_without_origin_echo() {
     let f = Rig::new(grouped(), json!({}), None);
     let a = unit(1, "A", false);

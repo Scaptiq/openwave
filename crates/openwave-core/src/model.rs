@@ -354,6 +354,11 @@ impl MatrixState {
             .cloned()
             .unwrap_or_default()
     }
+    pub fn master(&self, mix: &MixId) -> (f64, bool) {
+        self.volumes
+            .get(mix)
+            .map_or((1.0, false), |master| (master.volume, master.muted))
+    }
     pub fn output(&self, mix: &MixId) -> &str {
         self.outputs
             .get(mix)
@@ -1241,6 +1246,23 @@ impl AppSnapshot {
         }).collect();
         Ok(serde_json::to_string(
             &serde_json::json!({"sources": sources}),
+        )?)
+    }
+
+    pub fn action_control_mixes(&self) -> Result<String> {
+        let mixes: Vec<_> = self
+            .desired
+            .mixes
+            .values()
+            .map(|mix| {
+                let (level, muted) = self.desired.matrix.master(&mix.id);
+                serde_json::json!({
+                    "id": mix.id, "name": mix.name, "level": level, "muted": muted,
+                })
+            })
+            .collect();
+        Ok(serde_json::to_string(
+            &serde_json::json!({ "mixes": mixes }),
         )?)
     }
 

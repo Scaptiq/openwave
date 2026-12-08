@@ -216,6 +216,13 @@ pub enum AppCommand {
         level: f64,
         muted: bool,
     },
+    AdjustMixLevel {
+        mix: MixId,
+        delta: f64,
+    },
+    ToggleMixMute {
+        mix: MixId,
+    },
     SetFx {
         source: SourceId,
         settings: FxSettings,

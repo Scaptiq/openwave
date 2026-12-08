@@ -30,6 +30,11 @@ class DeckTransportTests(unittest.TestCase):
         self.state = {}
         self.source = {"id": "music", "name": "Music", "level": 0.5, "muted": False}
         self.add_read_action("control-sources", lambda: {"sources": [self.source]})
+        self.mixes = [
+            {"id": "personal", "name": "Personal Mix", "level": 0.98, "muted": False},
+            {"id": "record", "name": "Record Mix", "level": 0.4, "muted": False},
+        ]
+        self.add_read_action("control-mixes", lambda: {"mixes": self.mixes})
         self.devices = [
             {"id": f"wave_xlr_mk2:{serial}", "name": f"Wave XLR MK.2 — {serial}",
              "incarnation": incarnation, "headphone_db": level}
@@ -50,6 +55,8 @@ class DeckTransportTests(unittest.TestCase):
         for action, signature in (
             ("toggle-source-mute", "s"),
             ("adjust-source-level", "(sd)"),
+            ("toggle-mix-mute", "s"),
+            ("adjust-mix-level", "(sd)"),
             ("adjust-headphone-level", "(std)"),
             ("adjust-monitor-mix", "(sti)"),
             ("apply-scene", "s"),
@@ -90,6 +97,15 @@ class DeckTransportTests(unittest.TestCase):
             self.source["muted"] = not self.source["muted"]
         if name == "adjust-source-level":
             self.source["level"] = self.source["level"] + value[1]
+        if name == "toggle-mix-mute":
+            for mix in self.mixes:
+                if mix["id"] == value:
+                    mix["muted"] = not mix["muted"]
+        if name == "adjust-mix-level":
+            target, delta = value
+            for mix in self.mixes:
+                if mix["id"] == target:
+                    mix["level"] = max(0, min(1, mix["level"] + delta))
         if name == "adjust-headphone-level":
             device, incarnation, delta = value
             for record in self.devices:
@@ -126,6 +142,38 @@ class DeckTransportTests(unittest.TestCase):
         self.wait(lambda: self.client.view("soundboard")[1] is not None)
         self.assertEqual(self.client.view("scenes")[1]["gaming"].name, "Gaming")
         self.assertTrue(self.client.view("soundboard")[1]["s1"].playable)
+
+    def test_mix_master_dial_and_mute_target_only_the_bound_mix(self):
+        target = "personal"
+
+        def selected_mix():
+            online, mixes = self.client.view("control-mixes")
+            return (mixes or {}).get(target) if online else None
+
+        self.wait(lambda: selected_mix() is not None)
+        self.assertEqual(selected_mix().status, "98%")
+        self.assertFalse(self.client.submit("adjust-mix-level", target, 1.01))
+        self.assertFalse(self.client.submit("toggle-mix-mute", target, 0.02))
+        self.assertTrue(self.client.submit("adjust-mix-level", target, 0.02))
+        self.assertTrue(self.client.submit("adjust-mix-level", target, 0.02))
+        self.assertTrue(self.client.submit("adjust-mix-level", target, -0.02))
+        self.assertTrue(self.client.submit("toggle-mix-mute", target))
+        self.wait(lambda: selected_mix().status == "Muted" and len(self.requests) == 3)
+        self.assertEqual(self.requests, [
+            ("adjust-mix-level", (target, 0.04)),
+            ("adjust-mix-level", (target, -0.02)),
+            ("toggle-mix-mute", target),
+        ])
+        self.assertEqual(self.mixes[0]["level"], 0.98)
+        self.assertEqual(self.mixes[1]["level"], 0.4)
+        self.assertFalse(self.mixes[1]["muted"])
+        self.assertEqual(self.source["level"], 0.5)
+        self.assertFalse(self.source["muted"])
+
+        self.mixes[0]["name"] = "Listening Mix"
+        self.assertTrue(self.client.submit("toggle-mix-mute", target))
+        self.wait(lambda: selected_mix().name == "Listening Mix" and selected_mix().status == "98%")
+        self.assertEqual(self.requests[-1], ("toggle-mix-mute", target))
 
     def test_offline_commands_are_not_replayed(self):
         self.wait(lambda: self.source_status() == "50%")

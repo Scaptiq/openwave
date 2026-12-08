@@ -91,7 +91,7 @@ fn activate(path: &str, action: &str, parameter: Option<&str>) -> Result {
 fn state(action: &str) -> Result<Value> {
     if !matches!(
         action,
-        "snapshot" | "scenes" | "levels" | "soundboard" | "control-sources"
+        "snapshot" | "scenes" | "levels" | "soundboard" | "control-sources" | "control-mixes"
     ) {
         return Err("Expected a JSON read action".into());
     }
