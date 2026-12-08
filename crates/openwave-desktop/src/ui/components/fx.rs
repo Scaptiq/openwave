@@ -1,3 +1,4 @@
+use crate::i18n::tr;
 use gtk::{glib, prelude::*};
 use openwave_core::effects::FxSettings;
 use std::{
@@ -38,7 +39,7 @@ impl FxControls {
             .build();
         scroll.set_child(Some(&body));
         popover.set_child(Some(&scroll));
-        let calibration = gtk::Button::with_label("Auto-calibrate microphone");
+        let calibration = gtk::Button::with_label(&tr("fx-calibrate"));
         calibration.set_visible(can_calibrate);
         calibration.add_css_class("flat");
         let popup = popover.downgrade();
@@ -51,13 +52,13 @@ impl FxControls {
             glib::idle_add_local_once(move || calibrate());
         });
         body.append(&calibration);
-        let plugins = gtk::Button::with_label("VST3 plugins…");
+        let plugins = gtk::Button::with_label(&tr("vst3-open"));
         body.append(&plugins);
         let changed: Rc<dyn Fn(FxSettings)> = Rc::new(changed);
         let updating = Rc::new(Cell::new(false));
         let value = Rc::new(RefCell::new(FxSettings::default()));
-        let lowcut = gtk::DropDown::from_strings(&["Off", "80 Hz", "120 Hz"]);
-        fx_row(&body, "Low cut", &lowcut);
+        let lowcut = gtk::DropDown::from_strings(&[&tr("fx-off"), "80 Hz", "120 Hz"]);
+        fx_row(&body, "fx-low-cut", &lowcut);
         let (guard, settings, callback) = (updating.clone(), value.clone(), changed.clone());
         lowcut.connect_selected_notify(move |dropdown| {
             if !guard.get() {
@@ -71,7 +72,7 @@ impl FxControls {
             }
         });
         let mut switches = Vec::new();
-        for (index, title) in [(0, "Gate"), (1, "Comp"), (2, "Mono")] {
+        for index in 0..3 {
             let switch = gtk::Switch::builder()
                 .halign(gtk::Align::Start)
                 .valign(gtk::Align::Center)
@@ -88,16 +89,16 @@ impl FxControls {
                     callback(value);
                 }
             });
-            switches.push((title, switch));
+            switches.push(switch);
         }
-        let gate = switches[0].1.clone();
-        let comp = switches[1].1.clone();
-        let mono = switches[2].1.clone();
+        let gate = switches[0].clone();
+        let comp = switches[1].clone();
+        let mono = switches[2].clone();
         let clipguard = gtk::Switch::builder()
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Center)
             .build();
-        fx_row(&body, "Clip Guard", &clipguard);
+        fx_row(&body, "fx-clip-guard", &clipguard);
         let (guard, settings, callback) = (updating.clone(), value.clone(), changed.clone());
         clipguard.connect_active_notify(move |switch| {
             if !guard.get() {
@@ -107,21 +108,21 @@ impl FxControls {
         });
         let mut scales = Vec::new();
         for (index, title, low, high, step) in [
-            (0, "Gate dB", -70.0, -20.0, 1.0),
-            (1, "Comp dB", -30.0, 0.0, 1.0),
-            (2, "Ratio", 1.0, 10.0, 0.5),
-            (3, "Attack ms", 1.0, 200.0, 1.0),
-            (4, "Release ms", 10.0, 1000.0, 10.0),
-            (5, "Makeup dB", -24.0, 24.0, 0.5),
-            (6, "Low dB", -12.0, 12.0, 1.0),
-            (7, "Mid dB", -12.0, 12.0, 1.0),
-            (8, "High dB", -12.0, 12.0, 1.0),
+            (0, "fx-gate-db", -70.0, -20.0, 1.0),
+            (1, "fx-comp-db", -30.0, 0.0, 1.0),
+            (2, "fx-ratio", 1.0, 10.0, 0.5),
+            (3, "fx-attack-ms", 1.0, 200.0, 1.0),
+            (4, "fx-release-ms", 10.0, 1000.0, 10.0),
+            (5, "fx-makeup-db", -24.0, 24.0, 0.5),
+            (6, "fx-low-db", -12.0, 12.0, 1.0),
+            (7, "fx-mid-db", -12.0, 12.0, 1.0),
+            (8, "fx-high-db", -12.0, 12.0, 1.0),
         ] {
             if index == 0 {
-                fx_row(&body, "Gate", &gate);
+                fx_row(&body, "fx-gate", &gate);
             }
             if index == 1 {
-                fx_row(&body, "Comp", &comp);
+                fx_row(&body, "fx-comp", &comp);
             }
             let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, low, high, step);
             scale.set_digits(if matches!(index, 2 | 5) { 1 } else { 0 });
@@ -175,8 +176,8 @@ impl FxControls {
             }
         });
         let delay = gtk::SpinButton::with_range(0.0, 500.0, 5.0);
-        fx_row(&body, "Delay ms", &delay);
-        fx_row(&body, "Mono", &mono);
+        fx_row(&body, "fx-delay-ms", &delay);
+        fx_row(&body, "fx-mono", &mono);
         let (guard, settings) = (updating.clone(), value.clone());
         delay.connect_value_changed(move |delay| {
             if !guard.get() {
@@ -241,15 +242,21 @@ impl FxControls {
     }
 }
 
-fn fx_row(body: &gtk::Box, title: &str, control: &impl IsA<gtk::Widget>) {
+fn fx_row(body: &gtk::Box, title_id: &str, control: &impl IsA<gtk::Widget>) {
+    let title = tr(title_id);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let label = gtk::Label::builder()
-        .label(title)
+        .label(&title)
         .xalign(0.0)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .width_chars(9)
-        .max_width_chars(9)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .width_chars(10)
+        .max_width_chars(14)
+        .tooltip_text(&title)
         .build();
+    control
+        .upcast_ref::<gtk::Widget>()
+        .update_property(&[gtk::accessible::Property::Label(&title)]);
     row.append(&label);
     row.append(control);
     body.append(&row);

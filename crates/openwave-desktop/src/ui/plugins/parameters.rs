@@ -5,24 +5,25 @@ pub(super) fn present(editor: &Rc<Editor>, entry: PluginEntry, report: Parameter
     let Some(parent) = editor.dialog.upgrade() else {
         return;
     };
+    let fallback_name = tr("vst3-parameters");
     let name = if entry.name.is_empty() {
-        "Plugin parameters"
+        &fallback_name
     } else {
         &entry.name
     };
     let (dialog, navigation) = navigation_dialog(name, 560, 560);
     let (page, header, body) = page(name);
     cancel(&header, &dialog);
-    let done = action(&header, "Keep changes");
+    let done = action(&header, &tr("vst3-parameters-keep"));
     let values = Rc::new(RefCell::new(entry.parameters.clone()));
     let hint = gtk::Label::builder()
-        .label("Changes stay in the draft until you apply the plugin chain.")
+        .label(tr("vst3-parameters-description"))
         .wrap(true)
         .xalign(0.0)
         .build();
     body.append(&hint);
     if report.parameters.is_empty() {
-        body.append(&gtk::Label::new(Some("This plugin exposes no parameters.")));
+        body.append(&gtk::Label::new(Some(&tr("vst3-parameters-empty"))));
     }
     for parameter in report.parameters {
         let group = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -38,7 +39,7 @@ pub(super) fn present(editor: &Rc<Editor>, entry: PluginEntry, report: Parameter
                 .display
                 .unwrap_or_else(|| format!("{:.1}%", parameter.value * 100.0));
             let value = gtk::Label::builder()
-                .label(format!("{text} · Read only"))
+                .label(tr_args("vst3-parameters-read-only", &[("detail", &text)]))
                 .xalign(0.0)
                 .wrap(true)
                 .build();
@@ -63,7 +64,10 @@ pub(super) fn present(editor: &Rc<Editor>, entry: PluginEntry, report: Parameter
             // Do not pretend the unit string reveals the plugin's private mapping.
             if let Some(display) = parameter.display {
                 let initial = gtk::Label::builder()
-                    .label(format!("Value when opened: {display}"))
+                    .label(tr_args(
+                        "vst3-parameters-value-when-opened",
+                        &[("detail", &display)],
+                    ))
                     .xalign(0.0)
                     .wrap(true)
                     .build();
@@ -76,10 +80,15 @@ pub(super) fn present(editor: &Rc<Editor>, entry: PluginEntry, report: Parameter
                     steps,
                     1.0,
                     (parameter.value * steps).round(),
-                    "Choice position",
+                    "vst3-parameters-choice-position",
                 )
             } else {
-                (100.0, 0.1, parameter.value * 100.0, "Control position (%)")
+                (
+                    100.0,
+                    0.1,
+                    parameter.value * 100.0,
+                    "vst3-parameters-control-position",
+                )
             };
             let control = gtk::SpinButton::with_range(0.0, maximum, increment);
             control.set_digits(if parameter.step_count > 0 { 0 } else { 2 });
@@ -87,7 +96,7 @@ pub(super) fn present(editor: &Rc<Editor>, entry: PluginEntry, report: Parameter
             control.update_property(&[gtk::accessible::Property::Label(&parameter.name)]);
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
             let label = gtk::Label::builder()
-                .label(caption)
+                .label(tr(caption))
                 .xalign(0.0)
                 .hexpand(true)
                 .build();
@@ -110,14 +119,16 @@ pub(super) fn present(editor: &Rc<Editor>, entry: PluginEntry, report: Parameter
             let mut draft = editor.draft.borrow_mut();
             if let Some(current) = draft.iter_mut().find(|current| **current == entry) {
                 current.parameters = values.borrow().clone();
-                editor.status.set_text("Parameter changes are in the draft. Apply to use them.");
+                editor.status.set_text(&tr("vst3-parameters-edited"));
             } else {
-                editor.status.set_text("This plugin changed while editing; parameter changes were not applied. Open its parameters again.");
+                editor.status.set_text(&tr("vst3-parameters-edit-stale"));
             }
             drop(draft);
             editor.update_actions();
         }
-        if let Some(dialog) = dialog_weak.upgrade() { dialog.close(); }
+        if let Some(dialog) = dialog_weak.upgrade() {
+            dialog.close();
+        }
     });
     navigation.push(&page);
     dialog.present(Some(&parent));
@@ -132,6 +143,8 @@ mod tests {
     #[ignore = "requires the isolated installed GTK test runner"]
     fn parameter_controls_keep_native_choices_and_do_not_write_read_only_values() {
         adw::init().unwrap();
+        let previous = crate::i18n::current();
+        crate::i18n::set_language(openwave_core::model::UiLanguage::German);
         let window = adw::Window::new();
         window.set_default_size(900, 700);
         window.present();
@@ -170,6 +183,21 @@ mod tests {
         })).unwrap();
         present(&editor, entry.clone(), report);
         let dialog = window.visible_dialog().unwrap();
+        let labels: Vec<_> = descendants::<gtk::Label>(&dialog)
+            .iter()
+            .map(|label| label.label())
+            .collect();
+        for expected in [
+            "Gain",
+            "Meter",
+            "Wert beim Öffnen: -12 dB",
+            "Ready · Schreibgeschützt",
+        ] {
+            assert!(
+                labels.iter().any(|label| label.as_str() == expected),
+                "missing {expected}"
+            );
+        }
         let spins = descendants::<gtk::SpinButton>(&dialog);
         assert_eq!(
             spins.len(),
@@ -221,7 +249,7 @@ mod tests {
         );
         descendants::<gtk::Button>(&dialog)
             .into_iter()
-            .find(|button| button.label().as_deref() == Some("Keep changes"))
+            .find(|button| button.label().as_deref() == Some("Änderungen übernehmen"))
             .unwrap()
             .emit_clicked();
         let draft = editor.draft.borrow();
@@ -230,5 +258,6 @@ mod tests {
         assert!(!draft[0].parameters.contains_key(&9));
         drop(draft);
         window.close();
+        crate::i18n::set_language(previous);
     }
 }

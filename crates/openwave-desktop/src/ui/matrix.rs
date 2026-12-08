@@ -1062,13 +1062,13 @@ impl MatrixState {
         let fx_button = gtk::MenuButton::builder()
             .label("FX")
             .valign(gtk::Align::Center)
-            .tooltip_text("Effects: low cut, gate, compressor, EQ, delay")
+            .tooltip_text(tr("vst3-fx-tooltip"))
             .build();
         fx_button.add_css_class("flat");
         let label_button = |button: &gtk::MenuButton, title: &gtk::Label| {
-            button.update_property(&[gtk::accessible::Property::Label(&format!(
-                "Effects: {}",
-                title.label()
+            button.update_property(&[gtk::accessible::Property::Label(&tr_args(
+                "vst3-fx-accessible",
+                &[("name", title.label().as_str())],
             ))]);
         };
         label_button(&fx_button, title);

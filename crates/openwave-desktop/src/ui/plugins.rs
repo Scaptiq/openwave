@@ -1,5 +1,8 @@
-use super::components::editor::{action, cancel, navigation_dialog, page};
-use crate::Submit;
+use super::components::editor::{action, navigation_dialog, page};
+use crate::{
+    Submit,
+    i18n::{tr, tr_args},
+};
 use adw::prelude::*;
 use openwave_core::{
     model::{Source, SourceId},
@@ -41,30 +44,46 @@ struct Editor {
     closed: Cell<bool>,
 }
 
+fn cancel(header: &adw::HeaderBar, dialog: &adw::Dialog) {
+    let button = gtk::Button::with_label(&tr("vst3-cancel"));
+    let weak = dialog.downgrade();
+    button.connect_clicked(move |_| {
+        if let Some(dialog) = weak.upgrade() {
+            dialog.close();
+        }
+    });
+    header.pack_start(&button);
+}
+
 pub(super) fn present(parent: &gtk::Window, source: Source, submit: Submit) {
-    let (dialog, navigation) = navigation_dialog(&format!("{} — Plugins", source.name), 600, 540);
-    let (page, header, body) = page("VST3 plugins");
+    let (dialog, navigation) = navigation_dialog(
+        &tr_args("vst3-dialog-title", &[("name", &source.name)]),
+        600,
+        540,
+    );
+    let (page, header, body) = page(&tr("vst3-heading"));
     cancel(&header, &dialog);
-    let apply = action(&header, "Apply");
-    let hint = gtk::Label::builder().label("Plugins run from top to bottom, after the built-in effects. Every mix receives the same processed input.")
-        .wrap(true).xalign(0.0).build();
+    let apply = action(&header, &tr("vst3-apply"));
+    let hint = gtk::Label::builder()
+        .label(tr("vst3-chain-description"))
+        .wrap(true)
+        .xalign(0.0)
+        .build();
     body.append(&hint);
     let rows = gtk::Box::new(gtk::Orientation::Vertical, 8);
     body.append(&rows);
-    let browse = gtk::Button::with_label("Add VST3 bundle…");
+    let browse = gtk::Button::with_label(&tr("vst3-add-bundle"));
     body.append(&browse);
-    let paste = gtk::Button::with_label("Paste copied plugin");
+    let paste = gtk::Button::with_label(&tr("vst3-paste"));
     body.append(&paste);
     let status = gtk::Label::builder().wrap(true).xalign(0.0).build();
     status.add_css_class("dim-label");
     body.append(&status);
     let picker = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let choices = gtk::DropDown::from_strings(&[]);
-    choices.update_property(&[gtk::accessible::Property::Label(
-        "Plugin in selected bundle",
-    )]);
+    choices.update_property(&[gtk::accessible::Property::Label(&tr("vst3-bundle-plugin"))]);
     picker.append(&choices);
-    let add = gtk::Button::with_label("Add selected plugin");
+    let add = gtk::Button::with_label(&tr("vst3-add-selected"));
     picker.append(&add);
     picker.set_visible(false);
     body.append(&picker);
@@ -94,22 +113,21 @@ pub(super) fn present(parent: &gtk::Window, source: Source, submit: Submit) {
             return;
         }
         let Some(mut entry) = COPIED_PLUGIN.with(|copied| copied.borrow().clone()) else {
-            state.status.set_text("Copy a plugin from any input first.");
+            state.status.set_text(&tr("vst3-copy-first"));
             return;
         };
         entry.id = SourceId::generate().to_string();
         let mut next = state.draft.borrow().clone();
         next.push(entry);
         if let Err(error) = openwave_core::plugins::validate_chain(&next) {
-            state
-                .status
-                .set_text(&format!("Could not paste plugin: {error}"));
+            state.status.set_text(&tr_args(
+                "vst3-paste-failed",
+                &[("detail", &error.to_string())],
+            ));
             return;
         }
         *state.draft.borrow_mut() = next;
-        state
-            .status
-            .set_text("Plugin pasted into the draft. Apply to use it.");
+        state.status.set_text(&tr("vst3-pasted"));
         state.render();
     });
     let weak = Rc::downgrade(&state);
@@ -134,7 +152,7 @@ pub(super) fn present(parent: &gtk::Window, source: Source, submit: Submit) {
             return;
         };
         let chooser = gtk::FileDialog::builder()
-            .title("Choose a Linux VST3 bundle (.vst3)")
+            .title(tr("vst3-bundle-chooser"))
             .build();
         let weak = Rc::downgrade(&state);
         chooser.select_folder(Some(&parent), gio::Cancellable::NONE, move |result| {
@@ -144,7 +162,7 @@ pub(super) fn present(parent: &gtk::Window, source: Source, submit: Submit) {
             if let Ok(file) = result {
                 match file.path() {
                     Some(path) => state.inspect(path),
-                    None => state.status.set_text("Choose a local VST3 bundle."),
+                    None => state.status.set_text(&tr("vst3-local-bundle")),
                 }
             }
         });
@@ -173,9 +191,7 @@ pub(super) fn present(parent: &gtk::Window, source: Source, submit: Submit) {
         });
         drop(inspected);
         state.picker.set_visible(false);
-        state
-            .status
-            .set_text("Added to the draft. Apply to use this chain.");
+        state.status.set_text(&tr("vst3-added"));
         state.render();
     });
     // Keep the editor alive with its dialog; editor holds only a weak dialog.
@@ -198,7 +214,7 @@ impl Editor {
         let draft = self.draft.borrow();
         if draft.is_empty() {
             let empty = gtk::Label::builder()
-                .label("No plugins. This input uses only its built-in effects.")
+                .label(tr("vst3-empty"))
                 .wrap(true)
                 .xalign(0.0)
                 .build();
@@ -229,7 +245,7 @@ impl Editor {
                 .placeholder_text(&name)
                 .hexpand(true)
                 .build();
-            title.update_property(&[gtk::accessible::Property::Label("Effect name")]);
+            title.update_property(&[gtk::accessible::Property::Label(&tr("vst3-effect-name"))]);
             title.set_tooltip_text(Some(&entry.module.to_string_lossy()));
             let (weak, id) = (Rc::downgrade(self), entry.id.clone());
             title.connect_changed(move |widget| {
@@ -242,15 +258,11 @@ impl Editor {
                     {
                         entry.name = widget.text().to_string();
                     }
-                    if widget.text().len() > 1024 {
-                        state
-                            .status
-                            .set_text("Effect name is too long. Shorten it before applying.");
+                    state.status.set_text(&tr(if widget.text().len() > 1024 {
+                        "vst3-name-too-long"
                     } else {
-                        state
-                            .status
-                            .set_text("Name changes are in the draft. Apply to keep them.");
-                    }
+                        "vst3-name-edited"
+                    }));
                     state.update_actions();
                 }
             });
@@ -259,8 +271,11 @@ impl Editor {
                 .active(!entry.bypassed)
                 .valign(gtk::Align::Center)
                 .build();
-            enabled.set_tooltip_text(Some("Enable plugin"));
-            enabled.update_property(&[gtk::accessible::Property::Label(&format!("Enable {name}"))]);
+            enabled.set_tooltip_text(Some(&tr("vst3-enable")));
+            enabled.update_property(&[gtk::accessible::Property::Label(&tr_args(
+                "vst3-enable-accessible",
+                &[("name", &name)],
+            ))]);
             let (weak, id) = (Rc::downgrade(self), entry.id.clone());
             enabled.connect_active_notify(move |widget| {
                 if let Some(state) = weak.upgrade() {
@@ -278,9 +293,10 @@ impl Editor {
             row.append(&enabled);
             let parameters = gtk::Button::from_icon_name("preferences-system-symbolic");
             parameters.add_css_class("flat");
-            parameters.set_tooltip_text(Some("Plugin parameters"));
-            parameters.update_property(&[gtk::accessible::Property::Label(&format!(
-                "Parameters: {name}"
+            parameters.set_tooltip_text(Some(&tr("vst3-parameters")));
+            parameters.update_property(&[gtk::accessible::Property::Label(&tr_args(
+                "vst3-parameters-accessible",
+                &[("name", &name)],
             ))]);
             let (weak, id) = (Rc::downgrade(self), entry.id.clone());
             parameters.connect_clicked(move |_| {
@@ -292,8 +308,9 @@ impl Editor {
             if !entry.bypassed {
                 let native = gtk::Button::from_icon_name("window-new-symbolic");
                 native.add_css_class("flat");
-                native.update_property(&[gtk::accessible::Property::Label(&format!(
-                    "Open live editor: {name}"
+                native.update_property(&[gtk::accessible::Property::Label(&tr_args(
+                    "vst3-native-editor-accessible",
+                    &[("name", &name)],
                 ))]);
                 let (weak, id) = (Rc::downgrade(self), entry.id.clone());
                 native.connect_clicked(move |button| {
@@ -314,9 +331,10 @@ impl Editor {
             }
             let copy = gtk::Button::from_icon_name("edit-copy-symbolic");
             copy.add_css_class("flat");
-            copy.set_tooltip_text(Some("Copy plugin"));
-            copy.update_property(&[gtk::accessible::Property::Label(&format!(
-                "Copy plugin: {name}"
+            copy.set_tooltip_text(Some(&tr("vst3-copy")));
+            copy.update_property(&[gtk::accessible::Property::Label(&tr_args(
+                "vst3-copy-accessible",
+                &[("name", &name)],
             ))]);
             let (weak, id) = (Rc::downgrade(self), entry.id.clone());
             copy.connect_clicked(move |_| {
@@ -326,27 +344,42 @@ impl Editor {
                     return;
                 };
                 if let Err(error) = entry.validate() {
-                    state
-                        .status
-                        .set_text(&format!("Could not copy plugin: {error}"));
+                    state.status.set_text(&tr_args(
+                        "vst3-copy-failed",
+                        &[("detail", &error.to_string())],
+                    ));
                     return;
                 }
                 COPIED_PLUGIN.with(|copied| *copied.borrow_mut() = Some(entry.clone()));
-                state.status.set_text(
-                    "Plugin copied. Paste it into this input or another input's plugin chain.",
-                );
+                state.status.set_text(&tr("vst3-copied"));
             });
             row.append(&copy);
-            for (icon, label, delta) in [
-                ("go-up-symbolic", "Move plugin up", -1isize),
-                ("go-down-symbolic", "Move plugin down", 1),
-                ("user-trash-symbolic", "Remove plugin", 0),
+            for (icon, label, accessible, delta) in [
+                (
+                    "go-up-symbolic",
+                    "vst3-move-up",
+                    "vst3-move-up-accessible",
+                    -1isize,
+                ),
+                (
+                    "go-down-symbolic",
+                    "vst3-move-down",
+                    "vst3-move-down-accessible",
+                    1,
+                ),
+                (
+                    "user-trash-symbolic",
+                    "vst3-remove",
+                    "vst3-remove-accessible",
+                    0,
+                ),
             ] {
                 let button = gtk::Button::from_icon_name(icon);
                 button.add_css_class("flat");
-                button.set_tooltip_text(Some(label));
-                button.update_property(&[gtk::accessible::Property::Label(&format!(
-                    "{label}: {name}"
+                button.set_tooltip_text(Some(&tr(label)));
+                button.update_property(&[gtk::accessible::Property::Label(&tr_args(
+                    accessible,
+                    &[("name", &name)],
                 ))]);
                 button.set_sensitive(
                     delta == 0
@@ -393,11 +426,11 @@ impl Editor {
             .set_sensitive(!busy && self.draft.borrow().len() < 32);
         for button in self.native_editors.borrow().iter() {
             button.set_sensitive(!busy && !changed);
-            button.set_tooltip_text(Some(if changed {
-                "Apply the chain before opening a live editor"
+            button.set_tooltip_text(Some(&tr(if changed {
+                "vst3-native-editor-apply-first"
             } else {
-                "Open native editor. Changes are saved when the editor closes."
-            }));
+                "vst3-native-editor-tooltip"
+            })));
         }
     }
     fn inspect(self: &Rc<Self>, path: std::path::PathBuf) {
@@ -407,7 +440,7 @@ impl Editor {
         let cancelled = Arc::new(AtomicBool::new(false));
         *self.cancel.borrow_mut() = Some(cancelled.clone());
         self.picker.set_visible(false);
-        self.status.set_text("Checking plugin…");
+        self.status.set_text(&tr("vst3-checking"));
         self.update_actions();
         let (send, receive) = async_channel::bounded(1);
         std::thread::spawn(move || {
@@ -419,19 +452,28 @@ impl Editor {
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
             let result = receive.recv().await;
-            let Some(state) = weak.upgrade().filter(|state| !state.closed.get()) else { return };
+            let Some(state) = weak.upgrade().filter(|state| !state.closed.get()) else {
+                return;
+            };
             state.cancel.borrow_mut().take();
             match result {
                 Ok(Ok(module)) => {
-                    let names: Vec<_> = module.classes.iter().map(|class| class.name.as_str()).collect();
+                    let names: Vec<_> = module
+                        .classes
+                        .iter()
+                        .map(|class| class.name.as_str())
+                        .collect();
                     state.choices.set_model(Some(&gtk::StringList::new(&names)));
                     state.choices.set_selected(0);
                     *state.inspected.borrow_mut() = Some(module);
                     state.picker.set_visible(true);
-                    state.status.set_text("Choose the plugin to add. Audio compatibility is checked when the chain starts.");
+                    state.status.set_text(&tr("vst3-choose-plugin"));
                 }
-                Ok(Err(error)) => state.status.set_text(&format!("Could not inspect this bundle: {error}. Choose another Linux VST3 bundle.")),
-                Err(_) => state.status.set_text("Plugin inspection stopped. Try selecting the bundle again."),
+                Ok(Err(error)) => state.status.set_text(&tr_args(
+                    "vst3-inspection-failed",
+                    &[("detail", &error.to_string())],
+                )),
+                Err(_) => state.status.set_text(&tr("vst3-inspection-stopped")),
             }
             state.update_actions();
         });
@@ -452,7 +494,7 @@ impl Editor {
         };
         let cancelled = Arc::new(AtomicBool::new(false));
         *self.cancel.borrow_mut() = Some(cancelled.clone());
-        self.status.set_text("Reading plugin parameters…");
+        self.status.set_text(&tr("vst3-reading-parameters"));
         self.update_actions();
         let (send, receive) = async_channel::bounded(1);
         let inspected = entry.clone();
@@ -475,15 +517,12 @@ impl Editor {
                     state.status.set_text("");
                     parameters::present(&state, entry, report);
                 }
-                Ok(Ok(_)) => state
-                    .status
-                    .set_text("This plugin changed while loading. Open its parameters again."),
-                Ok(Err(error)) => state
-                    .status
-                    .set_text(&format!("Could not read parameters: {error}")),
-                Err(_) => state
-                    .status
-                    .set_text("Parameter inspection stopped. Try again."),
+                Ok(Ok(_)) => state.status.set_text(&tr("vst3-parameters-stale")),
+                Ok(Err(error)) => state.status.set_text(&tr_args(
+                    "vst3-parameters-failed",
+                    &[("detail", &error.to_string())],
+                )),
+                Err(_) => state.status.set_text(&tr("vst3-parameters-stopped")),
             }
             state.update_actions();
         });
