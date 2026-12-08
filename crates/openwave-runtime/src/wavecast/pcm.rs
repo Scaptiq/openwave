@@ -142,12 +142,16 @@ impl Playback {
 
     /// Pace against the bytes PipeWire actually consumes. A skipped timer
     /// wakeup must not permanently shrink the local playback lead.
-    pub(super) fn needs_block(&mut self) -> Result<bool> {
+    pub(super) fn needs_block(&mut self) -> Result<(bool, Option<u64>)> {
         self.flush_pending()?;
-        Ok(self.offset == PCM_BYTES
-            && rustix::io::ioctl_fionread(&self.input).map_err(std::io::Error::from)?
-                + PCM_BYTES as u64
-                <= PLAYBACK_LEAD_BYTES)
+        if self.offset != PCM_BYTES {
+            return Ok((false, None));
+        }
+        let queued_bytes = rustix::io::ioctl_fionread(&self.input).map_err(std::io::Error::from)?;
+        Ok((
+            queued_bytes + PCM_BYTES as u64 <= PLAYBACK_LEAD_BYTES,
+            Some(queued_bytes),
+        ))
     }
 
     /// Return false if the final write is still pending. Its exact position is

@@ -1,4 +1,5 @@
 //! Network audio between explicitly configured OpenWave peers.
+mod diagnostics;
 pub mod identity;
 mod pcm;
 pub mod remote;
@@ -270,6 +271,7 @@ async fn run_audio_inner(
         return Err(route_changed());
     }
     let raw = crate::audio::pw_cat_raw_supported()?;
+    let mut diagnostics = diagnostics::PcmDiagnostics::from_env();
     let mut capture = ports
         .outbound
         .iter()
@@ -297,7 +299,10 @@ async fn run_audio_inner(
     loop {
         tokio::select! {
             biased;
-            _ = tick.tick() => {
+            deadline = tick.tick() => {
+                let wake_lag = diagnostics.as_ref().map(|_| {
+                    tokio::time::Instant::now().saturating_duration_since(deadline)
+                });
                 if cancelled() {
                     return Ok(stats);
                 }
@@ -326,6 +331,9 @@ async fn run_audio_inner(
                         let Some(samples) = input.next()? else { break };
                         let number = sequence[slot];
                         sequence[slot] = number.wrapping_add(1);
+                        if let Some(diagnostics) = &mut diagnostics {
+                            diagnostics.capture(slot, number, &samples);
+                        }
                         if unobserved_since.is_some() {
                             continue;
                         }
@@ -337,9 +345,17 @@ async fn run_audio_inner(
                 }
                 for (slot, output) in playback.iter_mut().enumerate() {
                     let observing = unobserved_since.is_none();
-                    for _ in 0..pcm::PLAYBACK_LEAD_BLOCKS {
-                        if observing && !output.needs_block()? {
-                            break;
+                    for attempt in 0..pcm::PLAYBACK_LEAD_BLOCKS {
+                        if observing {
+                            let (needs_block, queued_bytes) = output.needs_block()?;
+                            if let (0, Some(diagnostics), Some(queued_bytes), Some(wake_lag)) =
+                                (attempt, diagnostics.as_mut(), queued_bytes, wake_lag)
+                            {
+                                diagnostics.pipe_lead(slot, queued_bytes, wake_lag);
+                            }
+                            if !needs_block {
+                                break;
+                            }
                         }
                         let state = recv.playout(slot as u8).map_err(|error| OperationError::invalid(error.to_string()))?;
                         if !observing {
@@ -357,6 +373,9 @@ async fn run_audio_inner(
                                 &silence
                             }
                         };
+                        if let Some(diagnostics) = &mut diagnostics {
+                            diagnostics.playback(slot, block, !matches!(&state, Playout::Audio(_)));
+                        }
                         if !output.write(block)? {
                             stats.unavailable_playback_pipe += 1;
                             break;

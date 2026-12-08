@@ -28,6 +28,10 @@ if [[ ${1-} != --inside ]]; then
         --ro-bind "$(realpath "$0")" /wavecast-test
         --setenv PATH /usr/bin --setenv HOME /work --setenv LANG C.UTF-8
         --setenv OPENWAVE_WAVECAST_SMOKE 1 --setenv OPENWAVE_WAVECAST_LANES "$lanes" --chdir /work)
+    if [[ ${OPENWAVE_WAVECAST_PCM_DIAGNOSTICS-} == 1 ]]; then
+        command -v pw-profiler >/dev/null
+        args+=(--setenv OPENWAVE_WAVECAST_PCM_DIAGNOSTICS 1)
+    fi
     exec timeout --signal=TERM --kill-after=5 160 bwrap "${args[@]}" bash /wavecast-test --inside
 fi
 
@@ -87,6 +91,7 @@ context.spa-libs = {
 }
 context.modules = [
     { name = libpipewire-module-protocol-native }
+    { name = libpipewire-module-profiler }
     { name = libpipewire-module-access args = { access.force = unrestricted } }
     { name = libpipewire-module-metadata }
     { name = libpipewire-module-spa-node-factory }
@@ -165,6 +170,10 @@ for side in a b; do
     start "$side" policy wireplumber "${policy_args[@]}"
     instance "$side" pactl load-module module-null-sink sink_name=fixture_output channels=2 channel_map=front-left,front-right
     instance "$side" pactl set-default-sink fixture_output
+    if [[ ${OPENWAVE_WAVECAST_PCM_DIAGNOSTICS-} == 1 ]]; then
+        # JSON samples go to stdout, which start stores in profiler.log.
+        start "$side" profiler pw-profiler -J -n 6000
+    fi
 done
 
 cat >/work/signals.py <<'PY'

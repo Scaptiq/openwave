@@ -24,7 +24,7 @@ async-channel.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 sha2.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["time"] }
 tempfile.workspace = true
 log.workspace = true
 env_logger.workspace = true
