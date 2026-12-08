@@ -257,6 +257,11 @@ pub enum AppCommand {
         setting: DeviceSetting,
         timing: EditTiming,
     },
+    AdjustHeadphoneLevel {
+        device: String,
+        incarnation: u64,
+        delta_db: f64,
+    },
     ToggleDeviceMute {
         unit: UnitId,
     },

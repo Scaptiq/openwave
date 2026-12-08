@@ -15,7 +15,7 @@ INTERFACE = "org.gtk.Actions"
 TIMEOUT_MS = 1500
 UPDATE_SECONDS = 1.0
 MAX_PENDING = 16
-TOPICS = ("control-sources", "scenes", "soundboard")
+TOPICS = ("control-sources", "control-devices", "scenes", "soundboard")
 KEY_ACTIONS = ("toggle-source-mute", "apply-scene", "play-sound", "stop-sound")
 
 
@@ -24,6 +24,8 @@ class Target:
     name: str
     status: str
     playable: bool = True
+    incarnation: int | None = None
+    deck_label: str | None = None
 
 
 def decode_targets(topic, value):
@@ -38,6 +40,8 @@ def decode_targets(topic, value):
         }
     if topic == "control-sources":
         records = value.get("sources")
+    elif topic == "control-devices":
+        records = value.get("devices")
     else:
         if value.get("available") is not True:
             return {}
@@ -64,6 +68,16 @@ def decode_targets(topic, value):
                     or type(muted) is not bool):
                 continue
             targets[sid] = Target(name, "Muted" if muted else f"{level:.0%}")
+        elif topic == "control-devices":
+            level, incarnation = record.get("headphone_db"), record.get("incarnation")
+            serial = sid.partition(":")[2]
+            if (type(level) not in (int, float) or not -60 <= level <= 0
+                    or type(incarnation) is not int or not 0 <= incarnation < 2**64
+                    or not serial):
+                continue
+            suffix = serial if len(serial) <= 13 else f"…{serial[-12:]}"
+            targets[sid] = Target(name, f"{level or 0:g} dB", incarnation=incarnation,
+                                  deck_label=f"MK.2 {suffix}")
         else:
             playable = value.get("output_available") is True
             if sid == value.get("loading_sound"):
@@ -117,32 +131,45 @@ class OpenWaveBus:
     def unlisten(self, topic, token):
         self._listeners[topic].pop(token, None)
 
-    def submit(self, action, target, delta=None):
+    def submit(self, action, target, delta=None, incarnation=None):
         """Queue one user action without optimistic local state."""
         if not isinstance(target, str) or not target or "\x00" in target:
             return False
-        if action == "adjust-source-level":
-            if type(delta) not in (int, float) or not 0 < abs(delta) <= 1:
+        headphone = action == "adjust-headphone-level"
+        limit = 60.0 if headphone else 1.0
+        if headphone or action == "adjust-source-level":
+            if type(delta) not in (int, float) or not 0 < abs(delta) <= limit:
                 return False
         elif action not in KEY_ACTIONS or delta is not None:
+            return False
+        if headphone:
+            if delta * 4 % 1 != 0 or type(incarnation) is not int or not 0 <= incarnation < 2**64:
+                return False
+        elif incarnation is not None:
             return False
         now = time.monotonic()
         with self._lock:
             if not self._online or self._closed:
                 return False
+            if headphone:
+                current = (self._cache.get("control-devices") or {}).get(target)
+                if current is None or current.incarnation != incarnation:
+                    return False
             if delta is not None and self._queue:
                 previous = self._queue[-1]
                 # Clamp at the target after applying consecutive turns in one
                 # direction. Combining reversals would change clamp semantics.
                 if (previous[0:2] == (action, target)
+                        and previous[4] == incarnation
                         and previous[2] * delta > 0 and previous[3] > now):
                     self._queue[-1] = (
-                        action, target, max(-1.0, min(1.0, previous[2] + delta)), previous[3],
+                        action, target, max(-limit, min(limit, previous[2] + delta)),
+                        previous[3], incarnation,
                     )
                     return True
             if len(self._queue) >= MAX_PENDING:
                 return False
-            self._queue.append((action, target, delta, now + 1.0))
+            self._queue.append((action, target, delta, now + 1.0, incarnation))
             return True
 
     def _start(self):
@@ -261,11 +288,13 @@ class OpenWaveBus:
                 command = self._queue.popleft()
             viewed = self._last_view.copy()
         if command is not None:
-            action, target, delta, _expiry = command
-            parameter = (
-                GLib.Variant("s", target) if delta is None
-                else GLib.Variant("(sd)", (target, delta))
-            )
+            action, target, delta, _expiry, incarnation = command
+            if action == "adjust-headphone-level":
+                parameter = GLib.Variant("(std)", (target, incarnation, delta))
+            elif delta is None:
+                parameter = GLib.Variant("s", target)
+            else:
+                parameter = GLib.Variant("(sd)", (target, delta))
             self._write_pending = True
 
             def written(_reply):

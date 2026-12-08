@@ -4,6 +4,7 @@ use super::{
         fx::FxControls,
     },
     dialogs,
+    smart_switch::SmartSwitchControls,
 };
 use crate::i18n::{tr, tr_args};
 use crate::{Submit, icons::Icons};
@@ -40,12 +41,14 @@ struct MatrixState {
     compact_master_slot: gtk::Box,
     listening_mix: gtk::DropDown,
     listening_output: gtk::DropDown,
-    smart_switch_badge: gtk::Label,
+    smart_switch_menu: gtk::MenuButton,
+    smart_switch_body: gtk::Box,
+    listening_smart_switch: RefCell<Option<(MixId, SmartSwitchControls)>>,
     layout_selector: gtk::DropDown,
     compact_scope: gtk::DropDown,
     compact_scope_entries: RefCell<Vec<(CompactMixerView, String)>>,
     listening_mix_entries: RefCell<Vec<(MixId, String)>>,
-    listening_output_entries: RefCell<Vec<(String, String)>>,
+    listening_output_entries: RefCell<Vec<(Option<String>, String)>>,
     icons: Rc<Icons>,
     submit: Submit,
     latest: Latest,
@@ -222,11 +225,24 @@ impl MatrixView {
             "matrix-listening-output",
         ))]);
         listening_toolbar.append(&listening_output);
-        let smart_switch_badge = gtk::Label::new(Some(&tr("matrix-smart-switch")));
-        smart_switch_badge.add_css_class("caption");
-        smart_switch_badge.add_css_class("accent");
-        smart_switch_badge.set_visible(false);
-        listening_toolbar.append(&smart_switch_badge);
+        let smart_switch_body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        padding(&smart_switch_body, 8, 8);
+        let smart_switch_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .min_content_width(300)
+            .max_content_height(400)
+            .child(&smart_switch_body)
+            .build();
+        let smart_switch_popover = gtk::Popover::builder().child(&smart_switch_scroll).build();
+        let smart_switch_menu = gtk::MenuButton::builder()
+            .label(tr("matrix-smart-switch"))
+            .tooltip_text(tr("matrix-smart-switch-settings"))
+            .popover(&smart_switch_popover)
+            .sensitive(false)
+            .build();
+        smart_switch_menu.set_widget_name("listening-smart-switch");
+        listening_toolbar.append(&smart_switch_menu);
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         listening_toolbar.append(&spacer);
@@ -336,7 +352,9 @@ impl MatrixView {
             compact_master_slot,
             listening_mix,
             listening_output,
-            smart_switch_badge,
+            smart_switch_menu,
+            smart_switch_body,
+            listening_smart_switch: RefCell::new(None),
             layout_selector,
             compact_scope,
             compact_scope_entries: RefCell::new(Vec::new()),
@@ -381,7 +399,7 @@ impl MatrixView {
                         return;
                     }
                     let index = selector.selected() as usize;
-                    if let Some((choice, _)) =
+                    if let Some((Some(choice), _)) =
                         state.listening_output_entries.borrow().get(index).cloned()
                     {
                         (state.submit)(AppCommand::SetListeningOutput { choice });
@@ -626,10 +644,9 @@ impl MatrixState {
         let Ok(policy) = snapshot.desired.matrix.smart_switch() else {
             self.listening_mix.set_sensitive(false);
             self.listening_output.set_sensitive(false);
-            self.smart_switch_badge.set_visible(false);
+            self.smart_switch_menu.set_sensitive(false);
             return;
         };
-        self.smart_switch_badge.set_visible(policy.enabled);
 
         let mix_entries: Vec<(MixId, String)> = snapshot
             .desired
@@ -649,6 +666,32 @@ impl MatrixState {
         self.listening_mix
             .set_selected(selected_mix.map_or(gtk::INVALID_LIST_POSITION, |index| index as u32));
         self.listening_mix.set_sensitive(!mix_entries.is_empty());
+        self.smart_switch_menu.set_sensitive(selected_mix.is_some());
+        css(
+            &self.smart_switch_menu,
+            "accent",
+            policy.enabled && selected_mix.is_some(),
+        );
+        if selected_mix.is_some() {
+            let mut controls = self.listening_smart_switch.borrow_mut();
+            if controls
+                .as_ref()
+                .is_none_or(|(mix, _)| mix != &policy.listening_mix)
+            {
+                if let Some((_, previous)) = controls.take() {
+                    self.smart_switch_body.remove(&previous.widget);
+                }
+                let switch = SmartSwitchControls::for_listening_output(
+                    policy.listening_mix.clone(),
+                    self.submit.clone(),
+                );
+                self.smart_switch_body.append(&switch.widget);
+                *controls = Some((policy.listening_mix.clone(), switch));
+            }
+            if let Some((_, controls)) = controls.as_ref() {
+                controls.render(snapshot);
+            }
+        }
 
         let output_assignments = resolve_mix_outputs(
             &snapshot.desired.mixes,
@@ -663,8 +706,9 @@ impl MatrixState {
             .matrix
             .output(&policy.listening_mix)
             .to_owned();
+        let resolved = output_assignments.get(&(policy.listening_mix.clone(), 0));
         let auto_label = if current == "auto" {
-            match output_assignments.get(&(policy.listening_mix.clone(), 0)) {
+            match resolved {
                 Some(output) => tr_args("matrix-automatic-device", &[("name", &output.name)]),
                 None => tr("matrix-automatic"),
             }
@@ -672,9 +716,20 @@ impl MatrixState {
             tr("matrix-automatic")
         };
         let mut output_entries = vec![
-            ("none".to_owned(), tr("matrix-not-monitored")),
-            ("auto".to_owned(), auto_label),
+            (Some("none".to_owned()), tr("matrix-not-monitored")),
+            (Some("auto".to_owned()), auto_label),
         ];
+        if policy.enabled && selected_mix.is_some() {
+            // This row describes automatic routing. Selecting a physical
+            // device, even the same one, represents a separate manual edit.
+            let smart_switch_label = match resolved
+                .filter(|output| policy.priority.contains(&output.node_name))
+            {
+                Some(output) => tr_args("matrix-smart-switch-device", &[("name", &output.name)]),
+                None => tr("matrix-smart-switch-unavailable"),
+            };
+            output_entries.insert(0, (None, smart_switch_label));
+        }
         for output in snapshot
             .outputs
             .iter()
@@ -682,15 +737,19 @@ impl MatrixState {
         {
             if output_entries
                 .iter()
-                .any(|(name, _)| name == &output.node_name)
+                .any(|(name, _)| name.as_ref() == Some(&output.node_name))
             {
                 continue;
             }
-            output_entries.push((output.node_name.clone(), output.name.clone()));
+            output_entries.push((Some(output.node_name.clone()), output.name.clone()));
         }
-        if selected_mix.is_some() && !output_entries.iter().any(|(name, _)| name == &current) {
+        if selected_mix.is_some()
+            && !output_entries
+                .iter()
+                .any(|(name, _)| name.as_ref() == Some(&current))
+        {
             output_entries.push((
-                current.clone(),
+                Some(current.clone()),
                 tr_args("matrix-unavailable", &[("name", &current)]),
             ));
         }
@@ -703,20 +762,26 @@ impl MatrixState {
                 .set_model(Some(&gtk::StringList::new(&labels)));
             *self.listening_output_entries.borrow_mut() = output_entries.clone();
         }
-        let selected_output = output_entries
-            .iter()
-            .position(|(name, _)| name == &current)
-            .map_or(gtk::INVALID_LIST_POSITION, |index| index as u32);
+        let selected_output = if selected_mix.is_none() {
+            gtk::INVALID_LIST_POSITION
+        } else {
+            let choice = (!policy.enabled).then_some(current.as_str());
+            output_entries
+                .iter()
+                .position(|(name, _)| name.as_deref() == choice)
+                .map_or(gtk::INVALID_LIST_POSITION, |index| index as u32)
+        };
         self.listening_output.set_selected(selected_output);
         self.listening_output
             .set_sensitive(!mix_entries.is_empty() && selected_mix.is_some());
-        self.listening_output.set_tooltip_text(Some(&tr(
-            if matches!(current.as_str(), "auto" | "none") {
+        self.listening_output
+            .set_tooltip_text(Some(&tr(if policy.enabled {
+                "matrix-smart-switch-manual-output"
+            } else if matches!(current.as_str(), "auto" | "none") {
                 "matrix-output-mode-description"
             } else {
                 "matrix-output-primary-description"
-            },
-        )));
+            })));
     }
 
     fn render_compact(
@@ -2242,7 +2307,7 @@ mod tests {
 #[cfg(test)]
 mod smart_switch_visual_tests {
     use super::*;
-    use crate::ui::test_support::{Rig, icons};
+    use crate::ui::test_support::{Rig, descendants, icons};
 
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]
@@ -2366,6 +2431,111 @@ mod smart_switch_visual_tests {
         }
         menu.popdown();
         window.close();
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn listening_output_displays_smart_switch_route_and_targets_the_listening_mix() {
+        use openwave_core::smart_switch::SmartSwitchEdit;
+
+        adw::init().expect("private GTK display");
+        let rig = Rig::new(
+            serde_json::json!({
+                "outputs": {"personal": "none", "record": "headphones"},
+                "smart_switch": {
+                    "enabled": true, "listening_mix": "record",
+                    "priority": ["headphones", "speakers"]
+                }
+            }),
+            vec![],
+        );
+        let submitted = Rc::new(RefCell::new(Vec::new()));
+        let commands = submitted.clone();
+        let view = MatrixView::new(
+            icons(),
+            Rc::new(move |command| commands.borrow_mut().push(command)),
+        );
+        let mut snapshot = (*rig.snapshot()).clone();
+        let output = OutputSnapshot {
+            identity: NodeIdentity {
+                server_cookie: 1,
+                object_serial: "101".into(),
+            },
+            node_id: 1,
+            node_name: "headphones".into(),
+            name: "Fixture Headphones".into(),
+            priority: 1,
+            is_wave: false,
+            properties: Default::default(),
+        };
+        snapshot.outputs = Arc::new(vec![output]);
+        let matrix = &mut Arc::make_mut(&mut snapshot.desired).matrix;
+        matrix
+            .assign_outputs(MixId::new("record").unwrap(), "headphones".into())
+            .unwrap();
+        let output_text = || {
+            view.state
+                .listening_output
+                .selected_item()
+                .unwrap()
+                .downcast::<gtk::StringObject>()
+                .unwrap()
+                .string()
+        };
+        let enable = || {
+            descendants::<gtk::CheckButton>(&view.state.smart_switch_body)
+                .into_iter()
+                .find(|button| button.widget_name() == "listening-smart-switch-enable")
+                .unwrap()
+        };
+        view.render(Arc::new(snapshot.clone()));
+        assert!(view.state.smart_switch_menu.is_sensitive());
+        assert_eq!(
+            output_text(),
+            tr_args(
+                "matrix-smart-switch-device",
+                &[("name", "Fixture Headphones")]
+            )
+        );
+        assert!(enable().is_active());
+        assert!(submitted.borrow().is_empty());
+
+        let manual = view
+            .state
+            .listening_output_entries
+            .borrow()
+            .iter()
+            .position(|(choice, _)| choice.as_deref() == Some("headphones"))
+            .unwrap();
+        view.state.listening_output.set_selected(manual as u32);
+        assert!(matches!(
+            submitted.borrow_mut().pop(),
+            Some(AppCommand::SetListeningOutput { choice }) if choice == "headphones"
+        ));
+        enable().set_active(false);
+        assert!(matches!(
+            submitted.borrow_mut().pop(),
+            Some(AppCommand::EditSmartSwitch {
+                edit: SmartSwitchEdit::SetEnabled { mix, enabled: false }
+            }) if mix.as_str() == "record"
+        ));
+
+        let matrix = &mut Arc::make_mut(&mut snapshot.desired).matrix;
+        let mut policy = matrix.smart_switch().unwrap();
+        policy.listening_mix = MixId::new("personal").unwrap();
+        matrix.set_smart_switch(&policy).unwrap();
+        snapshot.outputs = Arc::default();
+        view.render(Arc::new(snapshot));
+        assert_eq!(output_text(), tr("matrix-smart-switch-unavailable"));
+        assert!(enable().is_active());
+        assert!(submitted.borrow().is_empty());
+        enable().set_active(false);
+        assert!(matches!(
+            submitted.borrow_mut().pop(),
+            Some(AppCommand::EditSmartSwitch {
+                edit: SmartSwitchEdit::SetEnabled { mix, enabled: false }
+            }) if mix.as_str() == "personal"
+        ));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use crate::Submit;
+use crate::i18n::{tr, tr_args};
 use adw::prelude::*;
 use openwave_core::{
     model::*,
@@ -15,11 +16,25 @@ pub(super) struct SmartSwitchControls {
     body: gtk::Box,
     key: RefCell<Option<RenderKey>>,
     mix: MixId,
+    enable_name: String,
     submit: Submit,
 }
 impl SmartSwitchControls {
     pub fn new(mix: MixId, submit: Submit) -> Self {
-        let widget = gtk::Expander::builder().label("Smart Switch").build();
+        let enable_name = format!("mix-{mix}-smart-switch");
+        Self::with_name(mix, submit, enable_name)
+    }
+
+    pub fn for_listening_output(mix: MixId, submit: Submit) -> Self {
+        let controls = Self::with_name(mix, submit, "listening-smart-switch-enable".into());
+        controls.widget.set_expanded(true);
+        controls
+    }
+
+    fn with_name(mix: MixId, submit: Submit, enable_name: String) -> Self {
+        let widget = gtk::Expander::builder()
+            .label(tr("matrix-smart-switch"))
+            .build();
         let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
         widget.set_child(Some(&body));
         Self {
@@ -27,6 +42,7 @@ impl SmartSwitchControls {
             body,
             key: RefCell::new(None),
             mix,
+            enable_name,
             submit,
         }
     }
@@ -53,15 +69,15 @@ impl SmartSwitchControls {
             self.body.remove(&child);
         }
         let active = policy.enabled && policy.listening_mix == self.mix;
-        self.widget.set_label(Some(if active {
-            "Smart Switch - On"
+        self.widget.set_label(Some(&tr(if active {
+            "matrix-smart-switch-on"
         } else {
-            "Smart Switch"
-        }));
-        let enable = gtk::CheckButton::with_label("Automatically listen to this mix");
+            "matrix-smart-switch"
+        })));
+        let enable = gtk::CheckButton::with_label(&tr("matrix-smart-switch-enable"));
         enable.set_active(active);
         enable.set_sensitive(!policy.priority.is_empty());
-        enable.set_widget_name(&format!("mix-{}-smart-switch", self.mix));
+        enable.set_widget_name(&self.enable_name);
         let (submit, mix) = (self.submit.clone(), self.mix.clone());
         enable.connect_toggled(move |check| {
             submit(AppCommand::EditSmartSwitch {
@@ -73,8 +89,11 @@ impl SmartSwitchControls {
         });
         self.body.append(&enable);
         let hint = gtk::Label::builder()
-            .label("The first connected device plays this mix. Manual output selection turns this off. Drag preferred devices to reorder, or use the arrow buttons.")
-            .wrap(true).max_width_chars(34).xalign(0.0).build();
+            .label(tr("matrix-smart-switch-priority-help"))
+            .wrap(true)
+            .max_width_chars(34)
+            .xalign(0.0)
+            .build();
         hint.add_css_class("caption");
         self.body.append(&hint);
         let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -85,7 +104,7 @@ impl SmartSwitchControls {
                 .iter()
                 .find(|(id, _)| id == name)
                 .map(|(_, title)| title.clone())
-                .unwrap_or_else(|| format!("{name} (disconnected)"));
+                .unwrap_or_else(|| tr_args("matrix-smart-switch-disconnected", &[("name", name)]));
             let label = gtk::Label::builder()
                 .label(format!("{}. {title}", index + 1))
                 .xalign(0.0)
@@ -97,23 +116,32 @@ impl SmartSwitchControls {
             row.append(&label);
             attach_priority_drag(&row, &label, name, self.submit.clone());
             for (icon, action, delta, sensitive) in [
-                ("go-up-symbolic", "Raise priority", -1isize, index > 0),
+                (
+                    "go-up-symbolic",
+                    "matrix-smart-switch-raise",
+                    -1isize,
+                    index > 0,
+                ),
                 (
                     "go-down-symbolic",
-                    "Lower priority",
+                    "matrix-smart-switch-lower",
                     1,
                     index + 1 < policy.priority.len(),
                 ),
-                ("list-remove-symbolic", "Remove preferred device", 0, true),
+                (
+                    "list-remove-symbolic",
+                    "matrix-smart-switch-remove",
+                    0,
+                    true,
+                ),
             ] {
+                let action = tr_args(action, &[("name", &title)]);
                 let button = gtk::Button::builder()
                     .icon_name(icon)
-                    .tooltip_text(format!("{action}: {title}"))
+                    .tooltip_text(&action)
                     .sensitive(sensitive)
                     .build();
-                button.update_property(&[gtk::accessible::Property::Label(&format!(
-                    "{action}: {title}"
-                ))]);
+                button.update_property(&[gtk::accessible::Property::Label(&action)]);
                 let (submit, name) = (self.submit.clone(), name.clone());
                 button.connect_clicked(move |_| {
                     let edit = if delta == 0 {
@@ -134,7 +162,8 @@ impl SmartSwitchControls {
             if policy.priority.contains(name) {
                 continue;
             }
-            let add = gtk::Button::with_label(&format!("Add {title}"));
+            let add =
+                gtk::Button::with_label(&tr_args("matrix-smart-switch-add", &[("name", title)]));
             add.set_tooltip_text(Some(name));
             let (submit, name) = (self.submit.clone(), name.clone());
             add.connect_clicked(move |_| {
@@ -145,9 +174,9 @@ impl SmartSwitchControls {
             list.append(&add);
         }
         if policy.priority.is_empty() && available.is_empty() {
-            list.append(&gtk::Label::new(Some(
-                "Connect an output device to get started.",
-            )));
+            list.append(&gtk::Label::new(Some(&tr(
+                "matrix-smart-switch-no-devices",
+            ))));
         }
     }
 }

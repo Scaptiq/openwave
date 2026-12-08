@@ -860,6 +860,11 @@ impl Controller {
                 setting,
                 timing,
             } => self.device_setting(id, unit, setting, timing)?,
+            AppCommand::AdjustHeadphoneLevel {
+                device,
+                incarnation,
+                delta_db,
+            } => self.adjust_headphone_level(id, &device, incarnation, delta_db)?,
             AppCommand::ToggleDeviceMute { unit } => {
                 let snapshot = self
                     .units
@@ -1216,6 +1221,61 @@ impl Controller {
         }
         self.queue_device(Some(id), unit, vec![setting])
     }
+
+    fn adjust_headphone_level(
+        &mut self,
+        command: CommandId,
+        device: &str,
+        incarnation: u64,
+        delta_db: f64,
+    ) -> Result<()> {
+        if !(-60.0..=60.0).contains(&delta_db) || (delta_db * 4.0).fract() != 0.0 {
+            return Err(OperationError::invalid(
+                "Headphone level delta must use 0.25 dB steps within ±60 dB",
+            ));
+        }
+        let mut matches = self
+            .units
+            .values()
+            .filter(|unit| unit.headphone_control_id().as_deref() == Some(device));
+        let target = matches
+            .next()
+            .ok_or_else(|| OperationError::unavailable("Headphone device is disconnected"))?;
+        if matches.next().is_some() || target.id.incarnation != incarnation {
+            return Err(OperationError::new(
+                ErrorCode::Identity,
+                "Headphone device identity changed or is ambiguous",
+            ));
+        }
+        let observed = target
+            .state
+            .known()
+            .ok_or_else(|| OperationError::unavailable("Headphone level is unavailable"))?
+            .hp_volume_db;
+        let range = target.id.profile.profile().hp_min_db()..=0.0;
+        if !range.contains(&observed) {
+            return Err(OperationError::unavailable(
+                "Headphone level is outside its supported range",
+            ));
+        }
+        let level = match self.intents.get(&(target.id, SettingField::Headphones)) {
+            Some((_, DeviceSetting::HeadphoneDb(level))) => *level,
+            _ => observed,
+        };
+        // The MK.2 stores integer quarter-dB steps. Resolve turns against the
+        // latest queued level while the previous write awaits device readback.
+        let next = (((level + delta_db) * 4.0).round() / 4.0).clamp(*range.start(), *range.end());
+        if next == level {
+            return Ok(());
+        }
+        self.device_setting(
+            command,
+            target.id,
+            DeviceSetting::HeadphoneDb(next),
+            EditTiming::Immediate,
+        )
+    }
+
     fn remove_source(&mut self, source: &SourceId) -> Result<()> {
         let row = self
             .store

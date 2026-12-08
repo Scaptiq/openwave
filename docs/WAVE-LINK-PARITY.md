@@ -2136,6 +2136,33 @@ describes the hardware Auto Gain workflow. The new entry point has software
 coverage from a two-device GTK fixture and all 16 controller calibration tests.
 Physical measurement, gain application and acoustic equivalence remain open.
 
+## MK.2 headphone control from StreamController
+
+The Linux StreamController add-on can display and adjust the observed headphone
+level of a specifically assigned Wave XLR MK.2. The binding is independent of
+the selected device in OpenWave. The current connection incarnation must also
+match before the device owner accepts a queued turn. The owner retains firmware
+checks, serializes writes and publishes confirmed readback. The private Gio
+session-bus and two-unit controller fixtures cover dispatch and reconnect. A
+physical Stream Deck and headset readback remain to be verified. The interaction
+reference is [Elgato's Wave XLR MK.2 controls guide](https://www.elgato.com/us/en/explorer/products/wave/wave-xlr-mk2-give-your-mic-superpowers/).
+
+## Smart Switch in the Listening toolbar
+
+The listening toolbar opens the current mix's Smart Switch priority editor.
+The listening output displays the currently resolved automatic device or that
+no preferred device is available. Manually selecting the same resolved device
+switches the mix to manual output. The per-mix controls still share the same
+policy. The interaction reference is [Elgato's Smart Switch overview](https://www.elgato.com/us/en/explorer/products/wave/whats-new-in-wave-link-3-5/).
+
+Two isolated GTK tests on CachyOS covered the listening toolbar, the current
+mix, and the per-mix priority controls. The installed run
+`target/evidence/smart-switch-installed.xEfl1y` used the toolbar to set priority,
+checked the live fallback label, and measured continuous stereo PCM on the
+preferred, fallback, and recovered outputs. The installed manual action
+disabled Smart Switch while retaining the same selected output. The GTK
+regression separately exercised the dropdown choice.
+
 ## Opt-in Wave Cast PCM diagnosis
 
 `OPENWAVE_WAVECAST_PCM_DIAGNOSTICS=1` retains bounded per-lane events at PCM
@@ -2164,7 +2191,7 @@ to attribute both cases to one cause.
 Profiling now starts on the ready graph just before recording. The instrumented
 run at `target/evidence/wavecast-diagnostics.TtT00s` retained 12,054 clock
 records per peer across 6.43 seconds and passed all 20 channel checks. The
-correlated failing profile remains outstanding.
+correlated failing profile under default CPU affinity remains outstanding.
 
 Each diagnostic recording now has a named PipeWire stream and a monotonic
 first-write interval for correlation. All ten streams and markers were observed
@@ -2174,6 +2201,14 @@ vCPU reproduced capture gaps with PipeWire XRuns on sender intake, capture,
 and receiver nodes near the same timestamps. This reproduces a scheduling
 failure mode under restricted capacity. The precise trigger of the earlier
 unconstrained failures remains open.
+
+A separate one-vCPU comparison recorded both lane-0 send publications directly
+while Wave Cast sent the same mixes (`target/evidence/wc-native-send-reference.FcLBKt`).
+On side B, the direct tap and the sender each contained two 256-frame gaps. The
+spacing agreed within one PipeWire quantum. Both consumers ran on the same
+PipeWire driver and recorded nearby XRuns. Side A had no corresponding lane-0
+gaps. The evidence places the reproduced disturbance in the shared local
+audio path before transport. It does not isolate a single PipeWire node.
 
 When a playout timer wakes at least two packet periods late, it now drains a
 bounded set of datagrams already available from Quinn before selecting PCM.

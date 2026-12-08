@@ -688,6 +688,118 @@ fn selection_cancels_unsent_gain_but_cannot_retarget_admitted_work() {
 }
 
 #[test]
+fn remote_headphones_target_an_exact_mk2_incarnation_without_using_selection() {
+    let mut f = Rig::new(json!({}), json!({}), None);
+    let mut a = unit(1, "A", false);
+    let mut b = unit(2, "B", false);
+    for (unit, level) in [(&mut a, -20.0), (&mut b, -12.0)] {
+        unit.id.profile = ProfileId::WaveXlrMk2;
+        let mut state = unit.state.known().unwrap().clone();
+        state.hp_volume_db = level;
+        unit.state = Observation::Known(state);
+        f.incoming.send(BackendEvent::Unit(unit.clone())).unwrap();
+    }
+    f.barrier("headphone units");
+    assert_eq!(f.handle.snapshot().selected_unit, Some(a.id));
+    let target = b.headphone_control_id().unwrap();
+    let old_incarnation = b.id.incarnation;
+    let adjust = |incarnation, delta_db| AppCommand::AdjustHeadphoneLevel {
+        device: target.clone(),
+        incarnation,
+        delta_db,
+    };
+    let handle = f.handle.clone();
+    let published = || -> Value {
+        serde_json::from_str(&handle.snapshot().action_control_devices().unwrap()).unwrap()
+    };
+    assert_eq!(published()["devices"][1]["id"], target);
+    assert_eq!(published()["devices"][1]["incarnation"], old_incarnation);
+    assert_eq!(published()["devices"][1]["headphone_db"], -12.0);
+
+    let off_step = f.submit(adjust(old_incarnation, 0.125));
+    assert!(matches!(f.result(off_step), CommandOutcome::Rejected(_)));
+    assert!(
+        !f.drain()
+            .iter()
+            .any(|command| matches!(command, BackendCommand::Device { .. }))
+    );
+    let first = f.submit(adjust(old_incarnation, 0.25));
+    let job_a = f.device_job();
+    assert_eq!(
+        (job_a.1, job_a.2),
+        (b.id, vec![DeviceSetting::HeadphoneDb(-11.75)])
+    );
+    let second = f.submit(adjust(old_incarnation, 1.0));
+    let job_b = f.device_job();
+    assert_eq!(
+        (job_b.1, job_b.2),
+        (b.id, vec![DeviceSetting::HeadphoneDb(-10.75)])
+    );
+    assert_eq!(published()["devices"][1]["headphone_db"], -12.0);
+    for (command, job, level) in [(first, job_a.0, -11.75), (second, job_b.0, -10.75)] {
+        let mut state = b.state.known().unwrap().clone();
+        state.hp_volume_db = level;
+        f.incoming
+            .send(BackendEvent::DeviceFinished {
+                job,
+                unit: b.id,
+                result: Ok(state),
+            })
+            .unwrap();
+        assert!(matches!(f.result(command), CommandOutcome::Applied { .. }));
+    }
+    assert_eq!(f.handle.snapshot().selected_unit, Some(a.id));
+    let readback: Value =
+        serde_json::from_str(&f.handle.snapshot().action_control_devices().unwrap()).unwrap();
+    assert_eq!(readback["devices"][1]["headphone_db"], -10.75);
+
+    f.incoming.send(BackendEvent::UnitRetired(b.id)).unwrap();
+    b.id.incarnation += 1;
+    b.id.address = 3;
+    f.incoming.send(BackendEvent::Unit(b.clone())).unwrap();
+    f.barrier("headphones reconnected");
+    let stale = f.submit(adjust(old_incarnation, 1.0));
+    assert!(matches!(f.result(stale), CommandOutcome::Rejected(_)));
+    assert!(
+        !f.drain()
+            .iter()
+            .any(|command| matches!(command, BackendCommand::Device { .. }))
+    );
+    let fresh = f.submit(adjust(b.id.incarnation, -60.0));
+    let (job, unit, settings) = f.device_job();
+    assert_eq!(
+        (unit, settings),
+        (b.id, vec![DeviceSetting::HeadphoneDb(-60.0)])
+    );
+    let mut state = b.state.known().unwrap().clone();
+    state.hp_volume_db = -60.0;
+    f.incoming
+        .send(BackendEvent::DeviceFinished {
+            job,
+            unit: b.id,
+            result: Ok(state),
+        })
+        .unwrap();
+    assert!(matches!(f.result(fresh), CommandOutcome::Applied { .. }));
+
+    let mut duplicate = b.clone();
+    duplicate.id.address += 1;
+    duplicate.id.incarnation += 1;
+    f.incoming.send(BackendEvent::Unit(duplicate)).unwrap();
+    f.barrier("headphones ambiguous");
+    let ambiguous = f.submit(adjust(b.id.incarnation, 1.0));
+    assert!(matches!(f.result(ambiguous), CommandOutcome::Rejected(_)));
+    assert!(
+        !f.drain()
+            .iter()
+            .any(|command| matches!(command, BackendCommand::Device { .. }))
+    );
+    let publication: Value =
+        serde_json::from_str(&f.handle.snapshot().action_control_devices().unwrap()).unwrap();
+    assert_eq!(publication["devices"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn gain_lock_inside_debounce_prevents_the_delayed_write() {
     let mut f = Rig::new(json!({}), json!({}), None);
     let a = unit(1, "A", false);

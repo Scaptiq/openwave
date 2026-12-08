@@ -55,7 +55,7 @@ class DeckAction(ActionCore):
 
     def on_tick(self):
         target, status = self._view(self._target_id())
-        label = compact(self.action_name if target is None else target.name)
+        label = compact(self.action_name if target is None else target.deck_label or target.name)
         if target is not None and self.topic == "soundboard" and status == "Ready":
             status = self.press_label
         display = label, status
@@ -135,7 +135,7 @@ class DeckAction(ActionCore):
         target, _status = self._view(sid)
         if target is None or (action == "play-sound" and not target.playable):
             return
-        if not self.bus.submit(action, sid, delta):
+        if not self.bus.submit(action, sid, delta, target.incarnation):
             self.show_error(duration=1)
 
     def _pressed(self, _data):
@@ -158,6 +158,27 @@ class Source(DeckAction):
                 id=key, ui_label=label, default_event=event,
                 callback=lambda _data, delta=delta: self._submit("adjust-source-level", delta),
             ))
+
+
+class Headphones(DeckAction):
+    topic = "control-devices"
+    target_label = "Wave XLR MK.2"
+    press_label = "Lower headphone level"
+    action = "adjust-headphone-level"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for key, label, event, delta in (
+            ("increase", "Raise headphone level", Input.Dial.Events.TURN_CW, 1.0),
+            ("decrease", "Lower headphone level", Input.Dial.Events.TURN_CCW, -1.0),
+        ):
+            self.add_event_assigner(EventAssigner(
+                id=key, ui_label=label, default_event=event,
+                callback=lambda _data, delta=delta: self._submit(self.action, delta),
+            ))
+
+    def _pressed(self, _data):
+        self._submit(self.action, -1.0)
 
 
 class Scene(DeckAction):
@@ -187,6 +208,7 @@ class OpenWavePlugin(PluginBase):
         self.bus = OpenWaveBus()
         for action, title in (
             (Source, "Source Level & Mute"),
+            (Headphones, "Wave XLR MK.2 Headphone Level"),
             (Scene, "Recall Scene"),
             (PlaySound, "Play Sound"),
             (StopSound, "Stop Sound"),

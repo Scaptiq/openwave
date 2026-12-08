@@ -920,6 +920,12 @@ pub struct UnitSnapshot {
 }
 
 impl UnitSnapshot {
+    /// Persistent local control key for a serial-identified Wave XLR MK.2.
+    pub fn headphone_control_id(&self) -> Option<String> {
+        (self.id.profile == ProfileId::WaveXlrMk2 && !self.info.serial.is_empty())
+            .then(|| crate::scenes::hardware_key(self.id.profile, &self.info.serial))
+    }
+
     /// Shared device-control projection: desired mute precedes observed hardware.
     /// Without either value, the device's mute remains unavailable.
     pub fn effective_mute(&self) -> Option<bool> {
@@ -1235,6 +1241,28 @@ impl AppSnapshot {
         }).collect();
         Ok(serde_json::to_string(
             &serde_json::json!({"sources": sources}),
+        )?)
+    }
+
+    pub fn action_control_devices(&self) -> Result<String> {
+        let devices: Vec<_> = self.units.iter().filter_map(|unit| {
+            let id = unit.headphone_control_id()?;
+            let level = unit.state.known()?.hp_volume_db;
+            let matches = self.units.iter().filter(|candidate| {
+                candidate.id.profile == unit.id.profile && candidate.info.serial == unit.info.serial
+            });
+            if matches.count() != 1 || !(unit.id.profile.profile().hp_min_db()..=0.0).contains(&level) {
+                return None;
+            }
+            Some(serde_json::json!({
+                "id": id,
+                "name": format!("{} — {}", unit.id.profile.profile().display_name, unit.info.serial),
+                "incarnation": unit.id.incarnation,
+                "headphone_db": level,
+            }))
+        }).collect();
+        Ok(serde_json::to_string(
+            &serde_json::json!({"devices": devices}),
         )?)
     }
 

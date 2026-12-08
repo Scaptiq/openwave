@@ -65,6 +65,10 @@ impl ActionRegistry {
                 "adjust-source-level",
                 <(String, f64)>::static_variant_type(),
             ),
+            (
+                "adjust-headphone-level",
+                <(String, u64, f64)>::static_variant_type(),
+            ),
             ("toggle-source-mute", String::static_variant_type()),
             (
                 "set-cell-level",
@@ -101,6 +105,12 @@ impl ActionRegistry {
             app,
             "control-sources",
             r#"{"sources":[]}"#.to_variant(),
+            &handle,
+        );
+        read_action(
+            app,
+            "control-devices",
+            r#"{"devices":[]}"#.to_variant(),
             &handle,
         );
         read_action(app, "soundboard", "{}".to_variant(), &handle);
@@ -208,6 +218,7 @@ fn read_action(
         let result = match name {
             "snapshot" => snapshot.action_snapshot(),
             "control-sources" => snapshot.action_control_sources(),
+            "control-devices" => snapshot.action_control_devices(),
             "soundboard" => snapshot.action_soundboard(),
             "scenes" => snapshot.action_scenes(),
             "levels" => snapshot.action_levels(),
@@ -342,6 +353,14 @@ fn command(name: &str, value: &Variant) -> Result<AppCommand> {
                 delta,
             }
         }
+        "adjust-headphone-level" => {
+            let (device, incarnation, delta_db): (String, u64, f64) = parameter(value)?;
+            AppCommand::AdjustHeadphoneLevel {
+                device,
+                incarnation,
+                delta_db,
+            }
+        }
         "set-cell-level" => {
             let (source, mix, level): (String, String, f64) = parameter(value)?;
             let source = SourceId::new(source)?;
@@ -438,5 +457,16 @@ mod tests {
             command("set-listening-output", &"headphones".to_variant()).unwrap(),
             AppCommand::SetListeningOutput { choice } if choice == "headphones"
         ));
+        assert!(matches!(
+            command("adjust-headphone-level", &("wave_xlr_mk2:test", 42_u64, 1.0_f64).to_variant()).unwrap(),
+            AppCommand::AdjustHeadphoneLevel { device, incarnation: 42, delta_db: 1.0 } if device == "wave_xlr_mk2:test"
+        ));
+        assert!(
+            command(
+                "adjust-headphone-level",
+                &("wave_xlr_mk2:test", 1.0_f64).to_variant()
+            )
+            .is_err()
+        );
     }
 }

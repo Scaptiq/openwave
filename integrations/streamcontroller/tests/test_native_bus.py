@@ -30,6 +30,15 @@ class DeckTransportTests(unittest.TestCase):
         self.state = {}
         self.source = {"id": "music", "name": "Music", "level": 0.5, "muted": False}
         self.add_read_action("control-sources", lambda: {"sources": [self.source]})
+        self.devices = [
+            {"id": f"wave_xlr_mk2:{serial}", "name": f"Wave XLR MK.2 — {serial}",
+             "incarnation": incarnation, "headphone_db": level}
+            for serial, incarnation, level in (
+                ("DEVICE-LONG-SERIAL-000000000001", 2, -20),
+                ("DEVICE-LONG-SERIAL-000000000002", 4, -12.25),
+            )
+        ]
+        self.add_read_action("control-devices", lambda: {"devices": self.devices})
         self.add_read_action("scenes", lambda: {"gaming": "Gaming"})
         self.add_read_action("soundboard", lambda: {
             "available": True, "output_available": True, "sounds": [
@@ -39,6 +48,7 @@ class DeckTransportTests(unittest.TestCase):
         for action, signature in (
             ("toggle-source-mute", "s"),
             ("adjust-source-level", "(sd)"),
+            ("adjust-headphone-level", "(std)"),
             ("apply-scene", "s"),
             ("play-sound", "s"),
             ("stop-sound", "s"),
@@ -77,6 +87,11 @@ class DeckTransportTests(unittest.TestCase):
             self.source["muted"] = not self.source["muted"]
         if name == "adjust-source-level":
             self.source["level"] = self.source["level"] + value[1]
+        if name == "adjust-headphone-level":
+            device, incarnation, delta = value
+            for record in self.devices:
+                if record["id"] == device and record["incarnation"] == incarnation:
+                    record["headphone_db"] = max(-60, min(0, record["headphone_db"] + delta))
 
     def source_status(self):
         online, targets = self.client.view("control-sources")
@@ -115,3 +130,32 @@ class DeckTransportTests(unittest.TestCase):
         )
         self.wait(lambda: self.source_status() == "50%")
         self.assertEqual(self.requests, [])
+
+    def test_headphone_turns_include_the_current_device_incarnation(self):
+        target = self.devices[1]["id"]
+
+        def headphones():
+            online, devices = self.client.view("control-devices")
+            return (devices or {}).get(target) if online else None
+
+        self.wait(lambda: headphones() is not None)
+        self.assertEqual(headphones().status, "-12.25 dB")
+        devices = self.client.view("control-devices")[1]
+        self.assertEqual(devices[self.devices[0]["id"]].deck_label, "MK.2 …000000000001")
+        self.assertEqual(headphones().deck_label, "MK.2 …000000000002")
+        self.assertEqual(headphones().name, self.devices[1]["name"])
+        self.assertFalse(self.client.submit("adjust-headphone-level", target, 1.0))
+        self.assertFalse(self.client.submit("adjust-headphone-level", target, 0.125, 4))
+        self.assertTrue(self.client.submit("adjust-headphone-level", target, 0.25, 4))
+        self.assertTrue(self.client.submit("adjust-headphone-level", target, 0.25, 4))
+        self.wait(lambda: headphones().status == "-11.75 dB")
+        self.assertEqual(self.requests, [("adjust-headphone-level", (target, 4, 0.5))])
+        self.assertEqual(self.devices[0]["headphone_db"], -20)
+
+        self.devices[1]["incarnation"] = 8
+        self.wait(lambda: headphones().incarnation == 8)
+        self.assertFalse(self.client.submit("adjust-headphone-level", target, -1.0, 4))
+        self.assertTrue(self.client.submit("adjust-headphone-level", target, -1.0, 8))
+        self.wait(lambda: headphones().status == "-12.75 dB")
+        self.assertEqual(self.requests[-1], ("adjust-headphone-level", (target, 8, -1.0)))
+        self.assertEqual(len(self.requests), 2)

@@ -10,7 +10,7 @@ Usage: smoke-install.sh --stage DIR [--output-dir DIR] [--driver FILE]
                         [--gtk-tests FILE] [--source-archive FILE --sha256 HEX]
                         [--plugin-worker FILE --plugin-fixture FILE]
                         [--wavecast-peer FILE]
-                        [--case full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|soundboard-backup|plugin-editor|wavecast-ui]
+                        [--case full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|plugin-editor|wavecast-ui]
 
 DIR is either an installed prefix or a DESTDIR containing usr/bin/openwave.
 Build the external driver beforehand (not during a concurrent source edit):
@@ -30,6 +30,8 @@ The compact-mixer case checks that both compact windows open alongside the
 matrix and reopen at their saved sizes. It also requires xprop.
 The microphone-fx case requires the worker and native gain fixture. It measures
 wet, bypassed and wet PCM on the same installed capture and recording links.
+The smart-switch case uses the Listening controls and measures automatic
+output fallback, priority recovery, and switching back to manual selection.
 The soundboard-backup case runs a separate installed media export/restore/cold
 playback acceptance; it does not claim the full routing/plugin/GTK suite.
 The plugin-editor case requires the worker and native gain fixture. It tests
@@ -60,7 +62,7 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
             *) echo "Unknown smoke argument: $1" >&2; usage >&2; exit 2;;
         esac
     done
-    case $smoke_case in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
+    case $smoke_case in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
     # SSH/job launchers can propagate SCHED_IDLE into every audio child. A
     # continuity failure under that policy is not a valid native-session test.
     while read -r field separator value rest; do
@@ -205,7 +207,7 @@ fi
 
 # The internal entry points are not a user-selectable host execution mode.
 [[ ${OPENWAVE_SMOKE_SANDBOX-} == 1 && $HOME == /work/home && $XDG_RUNTIME_DIR == /work/run && ! -e /dev/snd && ! -e /dev/bus/usb ]] || { echo 'Private sandbox guard failed.' >&2; exit 1; }
-case ${OPENWAVE_SMOKE_CASE-} in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
+case ${OPENWAVE_SMOKE_CASE-} in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
 if [[ $1 == --inside ]]; then
     # Activate only the accessibility bus required by the GTK checks. Importing
     # host service directories advertises unrelated services, including a
@@ -481,6 +483,38 @@ exercise_output_fanout() {
         /smoke-control audio-flow reconnected
         screenshot audio-flow-reconnected
     fi
+}
+
+exercise_smart_switch() {
+    # Configure the current listening mix from its toolbar, then verify the
+    # resolved output of each hardware change in both GTK and recorded audio.
+    /smoke-control ui click 'Smart Switch' 'toggle button'
+    /smoke-control ui click 'Add Fixture Secondary Output'
+    assert_state '.smart_switch.priority == ["fixture_output_secondary"]'
+    /smoke-control ui click 'Add Fixture Output'
+    assert_state '.smart_switch.priority == ["fixture_output_secondary", "fixture_output"]'
+    /smoke-control ui click 'Automatically listen to this mix' 'check box'
+    screenshot smart-switch-listening-priority
+    xdotool key Escape
+    assert_state '.smart_switch.enabled and .outputs.personal == "fixture_output_secondary"'
+    /smoke-control record fixture_output_secondary /work/evidence/smart-switch-preferred.f32 0.00025
+    pactl unload-module "$(cat /work/evidence/fixture-output-secondary-module.txt)"
+    assert_state '.smart_switch.enabled and .outputs.personal == "fixture_output"'
+    wait_command bash -c '/smoke-control ui dump > /work/evidence/accessibility-smart-switch-fallback.txt &&
+        [[ $(</work/evidence/accessibility-smart-switch-fallback.txt) == *"[combo box] Smart Switch — Fixture Output"* ]]'
+    /smoke-control record fixture_output /work/evidence/smart-switch-fallback.f32 0.00025
+    /smoke-control fixture-output secondary > /work/evidence/fixture-output-secondary-module.txt
+    assert_state '.smart_switch.enabled and .outputs.personal == "fixture_output_secondary"'
+    /smoke-control record fixture_output_secondary /work/evidence/smart-switch-replug.f32 0.00025
+    # GTK's internal drop-down rows have no stable accessible names on all
+    # supported versions. The isolated GTK test covers manual row selection.
+    /smoke-control action set-listening-output "'fixture_output_secondary'"
+    assert_state '.smart_switch.enabled == false and .outputs.personal == "fixture_output_secondary"'
+    /smoke-control ui click 'Personal output' 'toggle button'
+    /smoke-control ui click 'Not monitored' 'check box'
+    xdotool key Escape
+    assert_state '.outputs.personal == "none" and .smart_switch.enabled == false'
+    /smoke-control record fixture_output_secondary /work/evidence/smart-switch-manual-off.f32 0
 }
 named_x11_window() {
     local id title found=
@@ -853,6 +887,24 @@ assert_state '.sources[] | select(.id == "music") | .level == 0.625'
 /smoke-control action adjust-source-level "('music', -0.125)"
 /smoke-control action set-cell-level "('music', 'personal', 0.4)"
 assert_state '.sources[] | select(.id == "music") | .level == 0.5'
+if [[ $OPENWAVE_SMOKE_CASE == smart-switch ]]; then
+    start_tone
+    /smoke-control assert-routes
+    /smoke-control ui set 'Personal master volume' 0.5
+    assert_state '.volumes.personal.volume == 0.5'
+    exercise_smart_switch
+    /smoke-control tray /work/tray-item.json quit
+    wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
+    finish app_pid
+    stop tone_pid
+    cat > /work/evidence/result.txt <<'RESULT'
+PASS: Smart Switch in the Listening toolbar follows device priority on
+disconnect and reconnect. Both outputs deliver the expected stereo PCM when
+selected. Manual selection of the same output disables Smart Switch.
+Scope: private device-free PipeWire and X11.
+RESULT
+    exit 0
+fi
 if [[ $OPENWAVE_SMOKE_CASE == audio-flow || $OPENWAVE_SMOKE_CASE == audio-flow-recording ]]; then
     start flow_stats_pid audio-flow-pipewire-stats.log stdbuf -oL pw-top --batch-mode --iterations=60
     start_tone
@@ -1028,30 +1080,7 @@ assert_state '.volumes.personal.volume == 0.5'
 /smoke-control identity openwave_capture_personal > /work/evidence/publication-after-master.json
 cmp /work/evidence/publication-before.json /work/evidence/publication-after-master.json
 exercise_output_fanout
-# Configure automatic output selection through the real accessible controls.
-# Secondary is preferred; primary must take over while it is disconnected.
-/smoke-control ui click 'Personal output' 'toggle button'
-/smoke-control ui click 'Smart Switch'
-/smoke-control ui click 'Add Fixture Secondary Output'
-assert_state '.smart_switch.priority == ["fixture_output_secondary"]'
-/smoke-control ui click 'Add Fixture Output'
-assert_state '.smart_switch.priority == ["fixture_output_secondary", "fixture_output"]'
-/smoke-control ui click 'Automatically listen to this mix' 'check box'
-xdotool key Escape
-assert_state '.smart_switch.enabled and .outputs.personal == "fixture_output_secondary"'
-/smoke-control record fixture_output_secondary /work/evidence/smart-switch-preferred.f32 0.00025
-pactl unload-module "$(cat /work/evidence/fixture-output-secondary-module.txt)"
-assert_state '.smart_switch.enabled and .outputs.personal == "fixture_output"'
-/smoke-control record fixture_output /work/evidence/smart-switch-fallback.f32 0.00025
-/smoke-control fixture-output secondary > /work/evidence/fixture-output-secondary-module.txt
-assert_state '.smart_switch.enabled and .outputs.personal == "fixture_output_secondary"'
-/smoke-control record fixture_output_secondary /work/evidence/smart-switch-replug.f32 0.00025
-/smoke-control ui click 'Personal output' 'toggle button'
-/smoke-control ui click 'Not monitored' 'check box'
-xdotool key Escape
-assert_state '.outputs.personal == "none"'
-assert_state '.smart_switch.enabled == false'
-/smoke-control record fixture_output_secondary /work/evidence/smart-switch-manual-off.f32 0
+exercise_smart_switch
 /smoke-control action toggle-source-mute "'music'"
 assert_state '.sources[] | select(.id == "music") | .muted'
 /smoke-control record openwave_capture_personal /work/evidence/source-muted.f32 0
