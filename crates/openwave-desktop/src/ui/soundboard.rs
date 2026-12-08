@@ -962,7 +962,7 @@ impl SoundboardWindow {
             .desired
             .sources
             .values()
-            .filter(|source| source.kind == SourceKind::App)
+            .filter(|source| source.accepts_soundboard())
             .map(|source| (source.id.clone(), source.name.clone()))
             .collect();
         let available = snapshot.soundboard_output.is_some();

@@ -235,6 +235,10 @@ impl Source {
             && self.extra.get("wavecast_receive").and_then(Value::as_bool) == Some(true)
     }
 
+    pub fn accepts_soundboard(&self) -> bool {
+        self.kind == SourceKind::App && !self.is_wavecast_input()
+    }
+
     pub fn wavecast_input(name: String) -> Self {
         let mut source = Self::new(name, SourceKind::App);
         source.icon_name = "network-workgroup-symbolic".into();
@@ -979,7 +983,7 @@ pub struct AppSnapshot {
     pub setup_phase: SetupPhase,
     pub scene_pending: bool,
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct WaveCastRoutes {
     pub observed_at: std::time::Instant,
     pub publications: IndexMap<MixId, NodeIdentity>,

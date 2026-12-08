@@ -213,25 +213,27 @@ wait_for test -s /work/b.ready
 wait_for grep -q '^WAVECAST_PEER_CONNECTED ' /work/a/peer.log
 wait_for grep -q '^WAVECAST_PEER_CONNECTED ' /work/b/peer.log
 
+tones=()
 for side in a b; do
     letter=${side^^}
     for ((lane=0;lane<lanes;lane++)); do
         title="Fixture Wave $letter"
         if ((lane > 0)); then title+=" $((lane + 1))"; fi
-        start "$side" "tone-$lane" bash -o pipefail -c '
+        start "$side" "tone-$lane" timeout --signal=TERM --kill-after=2 120 bash -o pipefail -c '
             python3 -Bu /work/tone.py "$1" "$2" |
               pacat --playback --raw --format=float32le --rate=48000 --channels=2 --client-name="$3" --property="application.name=$3" --device=fixture_output
         ' bash "$side" "$lane" "$title"
+        tones+=("$recent")
     done
 done
 
 serial() {
     local node=openwave_capture_wavecast_rx
     if (($2 > 0)); then node+="_$(($2 + 1))"; fi
-    instance "$1" pw-dump | jq -er --arg node "$node" '
+    jq -er --arg node "$node" '
       first(.[] | select(.info.props["node.name"] == $node)
                 | .info.props["object.serial"])
-    '
+    ' "/work/$1/graph.json"
 }
 
 sleep 3
@@ -257,9 +259,20 @@ for side in a b; do
     done
 done
 for recorder in "${recorders[@]}"; do wait "$recorder"; done
+# Remove the synthetic senders before mixer shutdown restores app streams.
+# This avoids racing the private Pulse policy with each example's teardown.
+kill -TERM "${tones[@]}"
+for tone in "${tones[@]}"; do wait "$tone" || true; done
+no_fixture_streams() {
+    instance "$1" pactl --format=json list sink-inputs |
+        jq -e 'all(.[]; (.properties["application.name"] // "") | startswith("Fixture Wave ") | not)' >/dev/null
+}
+wait_for no_fixture_streams a
+wait_for no_fixture_streams b
+status=0
 kill -TERM "$peer_a" "$peer_b"
-wait "$peer_a"
-wait "$peer_b"
+wait "$peer_a" || status=1
+wait "$peer_b" || status=1
 
 python3 -B - <<'PY'
 import array
@@ -289,3 +302,4 @@ for side, other in [("a", "b"), ("b", "a")]:
             report[side].append(actual)
 pathlib.Path("/work/result.json").write_text(json.dumps(report, indent=2) + "\n")
 PY
+exit "$status"

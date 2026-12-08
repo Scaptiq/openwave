@@ -57,6 +57,8 @@ struct Config {
     monitor: Option<String>,
     #[serde(default = "one_lane")]
     lanes: usize,
+    #[serde(default)]
+    remote_mix: Option<MixId>,
 }
 
 fn one_lane() -> usize {
@@ -136,6 +138,9 @@ fn routing(config: &Config) -> Result<(Arc<DesiredState>, AudioPlan)> {
     if !(1..=MAX_STREAMS).contains(&config.lanes) {
         return Err(format!("Wave Cast smoke requires 1..={MAX_STREAMS} lanes").into());
     }
+    if config.remote_mix.is_some() && config.lanes != 1 {
+        return Err("The installed GUI fixture's remote mix override needs one lane".into());
+    }
     let mut desired = DesiredState::default();
     let mut plan = AudioPlan {
         send: Vec::with_capacity(config.lanes),
@@ -166,7 +171,7 @@ fn routing(config: &Config) -> Result<(Arc<DesiredState>, AudioPlan)> {
         remote.id = SourceId::new(lane_id(REMOTE_SOURCE, lane))?;
         plan.send.push(out_id.clone());
         plan.receive.push(ReceiveMix {
-            remote_mix: out_id.clone(),
+            remote_mix: config.remote_mix.clone().unwrap_or_else(|| out_id.clone()),
             input: remote.id.clone(),
         });
         for (source, mix) in [(source, out), (remote, inbound)] {

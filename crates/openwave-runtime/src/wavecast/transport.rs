@@ -43,6 +43,8 @@ pub enum TransportError {
     Timeout(&'static str),
     #[error("Wave Cast endpoint has been closed")]
     Closed,
+    #[error("The Wave Cast peer disconnected")]
+    PeerClosed,
     #[error("Wave Cast QUIC error: {0}")]
     Quic(String),
     #[error("Invalid Wave Cast datagram size")]
@@ -194,6 +196,12 @@ impl Endpoint {
         self.inner.close(0u8.into(), close_reason(reason));
     }
 
+    /// Keep the endpoint driver alive long enough to send the close frame
+    /// before the session drops its Tokio runtime and UDP socket.
+    pub(super) async fn drain(&self) {
+        let _ = timeout(Duration::from_secs(2), self.inner.wait_idle()).await;
+    }
+
     fn check_peer(&self, connection: quinn::Connection) -> Result<Peer> {
         // The TLS trust store checks validity and signature. Exact equality
         // additionally rejects a different leaf signed by the pinned key.
@@ -239,7 +247,13 @@ impl Peer {
     /// An idle, healthy connection returns None so caller shutdown is bounded.
     pub async fn read_datagram(&self) -> Result<Option<Vec<u8>>> {
         let payload = match timeout(DATAGRAM_POLL, self.0.read_datagram()).await {
-            Ok(result) => result.map_err(quic_error)?,
+            Ok(Ok(payload)) => payload,
+            Ok(Err(quinn::ConnectionError::ApplicationClosed(close)))
+                if close.error_code.into_inner() == 0 =>
+            {
+                return Err(TransportError::PeerClosed);
+            }
+            Ok(Err(error)) => return Err(quic_error(error)),
             Err(_) => return Ok(None),
         };
         if payload.is_empty() || payload.len() > MAX_DATAGRAM_BYTES {

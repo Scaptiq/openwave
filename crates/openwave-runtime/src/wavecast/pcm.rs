@@ -12,6 +12,8 @@ use std::{
 };
 
 const PCM_BYTES: usize = FRAMES_PER_PACKET * 2 * size_of::<f32>();
+pub(super) const PLAYBACK_LEAD_BLOCKS: usize = 6;
+const PLAYBACK_LEAD_BYTES: u64 = (PLAYBACK_LEAD_BLOCKS * PCM_BYTES) as u64;
 
 #[derive(Clone, Copy)]
 enum Direction {
@@ -138,19 +140,26 @@ impl Playback {
         })
     }
 
-    /// Keep a single partial block. Never enqueue an unbounded local backlog
-    /// or append a new block to a truncated float/stereo frame.
-    pub(super) fn write(&mut self, samples: &StereoBlock) -> Result<bool> {
+    /// Pace against the bytes PipeWire actually consumes. A skipped timer
+    /// wakeup must not permanently shrink the local playback lead.
+    pub(super) fn needs_block(&mut self) -> Result<bool> {
         self.flush_pending()?;
-        if self.offset != PCM_BYTES {
-            return Ok(false);
-        }
+        Ok(self.offset == PCM_BYTES
+            && rustix::io::ioctl_fionread(&self.input).map_err(std::io::Error::from)?
+                + PCM_BYTES as u64
+                <= PLAYBACK_LEAD_BYTES)
+    }
+
+    /// Return false if the final write is still pending. Its exact position is
+    /// retained before the next block can be accepted.
+    pub(super) fn write(&mut self, samples: &StereoBlock) -> Result<bool> {
+        debug_assert_eq!(self.offset, PCM_BYTES);
         for (sample, bytes) in samples.iter().flatten().zip(self.bytes.chunks_exact_mut(4)) {
             bytes.copy_from_slice(&sample.to_ne_bytes());
         }
         self.offset = 0;
         self.flush_pending()?;
-        Ok(true)
+        Ok(self.offset == PCM_BYTES)
     }
 
     fn flush_pending(&mut self) -> Result<()> {

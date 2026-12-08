@@ -9,7 +9,7 @@ use thiserror::Error;
 pub const MAX_STREAMS: usize = 5;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const FRAMES_PER_PACKET: usize = 120;
-pub const PRE_ROLL_PACKETS: usize = 4;
+pub const PRE_ROLL_PACKETS: usize = 8;
 pub const RECEIVE_WINDOW_PACKETS: usize = 32;
 
 const HEADER_BYTES: usize = 12;
@@ -184,7 +184,7 @@ impl Lane {
                 self.next = Some(sequence);
                 self.pre_roll = Some(PreRoll {
                     first: sequence,
-                    ticks: PRE_ROLL_PACKETS,
+                    ticks: 0,
                 });
             }
             Some(next) => match distance(sequence, next) {
@@ -230,8 +230,13 @@ impl Lane {
             return Playout::Waiting;
         };
         if let Some(warmup) = &mut self.pre_roll {
-            if warmup.ticks > 0 {
-                warmup.ticks -= 1;
+            // A local FIFO refill can request several blocks in a single
+            // wakeup. Allow time for a packet lead and bound the wait even if
+            // only a few packets survive at startup.
+            if warmup.ticks < PRE_ROLL_PACKETS
+                || (self.queued < PRE_ROLL_PACKETS && warmup.ticks < RECEIVE_WINDOW_PACKETS)
+            {
+                warmup.ticks += 1;
                 return Playout::Waiting;
             }
             self.pre_roll = None;
@@ -256,8 +261,8 @@ impl Lane {
 }
 
 /// Five bounded playout lanes. Call `playout` once per output block
-/// of 120 frames for each active stream. The pre-roll advances only on this
-/// audio clock, never on packet arrival or wall-clock time.
+/// of 120 frames needed by each active output. Pre-roll uses output demand and
+/// queued network packets to avoid starting with an empty jitter buffer.
 pub struct Receiver {
     lanes: [Lane; MAX_STREAMS],
 }
@@ -303,10 +308,27 @@ mod tests {
         }
     }
 
-    fn wait(receiver: &mut Receiver, stream: u8) {
-        for _ in 0..PRE_ROLL_PACKETS {
+    fn wait_through_sparse_startup(receiver: &mut Receiver, stream: u8) {
+        for _ in 0..RECEIVE_WINDOW_PACKETS {
             assert_eq!(receiver.playout(stream), Ok(Playout::Waiting));
         }
+    }
+
+    #[test]
+    fn startup_waits_for_packet_depth_after_a_burst_of_output_requests() {
+        let mut receiver = Receiver::new();
+        let first = packet(0, 0, 0.125);
+        assert_eq!(receiver.enqueue(first.clone()), Ok(Enqueue::Queued));
+        for _ in 0..=PRE_ROLL_PACKETS {
+            assert_eq!(receiver.playout(0), Ok(Playout::Waiting));
+        }
+        for sequence in 1..PRE_ROLL_PACKETS as u32 {
+            assert_eq!(
+                receiver.enqueue(packet(0, sequence, 0.5)),
+                Ok(Enqueue::Queued)
+            );
+        }
+        assert_eq!(receiver.playout(0), Ok(Playout::Audio(first.samples)));
     }
 
     #[test]
@@ -352,7 +374,7 @@ mod tests {
         assert_eq!(receiver.enqueue(fourth.clone()), Ok(Enqueue::Queued));
         assert_eq!(receiver.enqueue(first.clone()), Ok(Enqueue::Queued));
         assert_eq!(receiver.enqueue(second.clone()), Ok(Enqueue::Duplicate));
-        wait(&mut receiver, 0);
+        wait_through_sparse_startup(&mut receiver, 0);
         assert_eq!(receiver.playout(0), Ok(Playout::Audio(first.samples)));
         assert_eq!(receiver.playout(0), Ok(Playout::Audio(second.samples)));
         assert_eq!(receiver.playout(0), Ok(Playout::Concealed));
@@ -376,7 +398,7 @@ mod tests {
             Err(PacketError::NonFinite)
         );
         for stream in 0..MAX_STREAMS as u8 {
-            wait(&mut receiver, stream);
+            wait_through_sparse_startup(&mut receiver, stream);
             let payload = packet(stream, 10, f32::from(stream) / 8.0);
             assert_eq!(
                 receiver.playout(stream),
@@ -392,7 +414,7 @@ mod tests {
         assert_eq!(receiver.enqueue(packet(0, 10, 0.5)), Ok(Enqueue::Late));
         let resumed = packet(0, 1000, 0.25);
         assert_eq!(receiver.enqueue(resumed.clone()), Ok(Enqueue::Queued));
-        wait(&mut receiver, 0);
+        wait_through_sparse_startup(&mut receiver, 0);
         assert_eq!(receiver.playout(0), Ok(Playout::Audio(resumed.samples)));
         assert_eq!(receiver.playout(4), Ok(Playout::Concealed));
     }
@@ -407,12 +429,12 @@ mod tests {
         assert_eq!(receiver.enqueue(aliased.clone()), Ok(Enqueue::Queued));
         assert_eq!(receiver.enqueue(earlier.clone()), Ok(Enqueue::Queued));
         assert_eq!(receiver.enqueue(aliased), Ok(Enqueue::TooFarAhead));
-        wait(&mut receiver, 0);
+        wait_through_sparse_startup(&mut receiver, 0);
         assert_eq!(receiver.playout(0), Ok(Playout::Audio(earlier.samples)));
         assert_eq!(receiver.playout(0), Ok(Playout::Audio(first.samples)));
         receiver.reset(0).unwrap();
         assert_eq!(receiver.enqueue(earlier.clone()), Ok(Enqueue::Queued));
-        wait(&mut receiver, 0);
+        wait_through_sparse_startup(&mut receiver, 0);
         assert_eq!(receiver.playout(0), Ok(Playout::Audio(earlier.samples)));
     }
 }

@@ -1875,6 +1875,9 @@ fn source_status(
     snapshot: &AppSnapshot,
     claims: &indexmap::IndexMap<SourceId, Vec<NodeIdentity>>,
 ) -> (&'static str, bool, bool) {
+    if source.is_wavecast_input() {
+        return ("Wave Cast", true, false);
+    }
     let available = source.kind != SourceKind::Device
         || snapshot
             .captures

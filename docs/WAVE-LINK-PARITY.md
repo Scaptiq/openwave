@@ -46,8 +46,8 @@ after an application restart. The Soundboard media export and recovery case
 also passes with native dialogs and continuous PCM during export.
 
 Major remaining work includes additional localization, complete OBS pre-update
-backup and source/scene restoration, desktop Wave Cast pairing and remote mixer
-control, MyInstants, additional Stream Deck controls, broader native VST3
+backup and source/scene restoration, Wave Cast remote mixer control,
+MyInstants, additional Stream Deck controls, broader native VST3
 compatibility, hardware
 VST reinsertion and monitor-point selection, and full physical MK.2 validation.
 Software tests and an extra MicrophoneFX source do not complete those items.
@@ -875,7 +875,7 @@ adds capabilities beyond the initial baseline:
 | Soundboard | Installed Linux acceptance covers import, trim/fades, playback modes, categories/order, shuffle, progress, foreground shortcuts, waveform/drag, thumbnails and undo/redo. Schema-2 media/artwork backup now also passes actual installed native-dialog export, cancelled preview, confirmed restore, restart and cold playback after original/cache removal. Background shortcuts use the XDG GlobalShortcuts portal; private-bus tests pass, while actual desktop/backend acceptance remains required. Stream Deck and MyInstants remain incomplete. See `SOUNDBOARD.md` for scoped evidence. |
 | Smart Switch | User-ordered output preference with automatic disconnect/reconnect selection. Explicit output lists alone do not satisfy this. |
 | Audio Flow | Interactive signal tracing and routing/mute/double-monitoring explanations are implemented. Core tests and the isolated GTK interaction case pass under Linux. Physical-device explanation accuracy and wider graph/topology acceptance remain required. |
-| Wave Cast | OpenWave-to-OpenWave QUIC audio carries five stereo mixes in both directions. The private two-server PCM run checks all 20 receive channels at once. Desktop session setup, remote mixer edits, cross-host validation and official protocol interoperability remain open. |
+| Wave Cast | Two OpenWave peers exchange share codes, assign send and receive mixes, and control the session from the GTK dialog. QUIC carries up to five stereo mixes in both directions. The private two-server PCM test checks all 20 receive channels at once. Remote mixer edits, cross-host validation and official protocol interoperability remain open. |
 | Backup/restore | Automatic and manual complete configuration snapshots, including upgrade recovery. Scenes alone are insufficient. |
 | OBS integration | Audio backup, preview and verified restoration through OBS WebSocket cover existing audio sources and PulseAudio device relinking. Opt-in keyring startup and private automatic history are implemented. Source recreation, pre-update hooks and wider scene/filter audio restoration remain open. See the latest acceptance section for validation scope. |
 | Monitor selection and layout | Explicit listening-mix/output controls and Matrix/CompactVertical/CompactHorizontal layouts are implemented. Core, Linux controller and isolated GTK layout tests pass; broader visual/device acceptance remains required. |
@@ -1903,6 +1903,32 @@ frequencies and RMS levels across two seconds of 10 ms measurement windows.
 The workers reported no concealed blocks or local playback backpressure.
 
 This verifies the OpenWave-to-OpenWave audio engine on a private loopback
-network. Desktop pairing controls, remote mixer commands, independent hosts
-and clocks, cross-network recovery and compatibility with Elgato receivers
-remain separate acceptance work.
+network. Remote mixer commands, independent hosts and clocks, cross-network
+recovery and compatibility with Elgato receivers remain open.
+
+## Installed Wave Cast dialog — 2026-12-08
+
+The OpenWave menu opens a dark Libadwaita dialog in English or German.
+Users exchange public share codes and assign up to five outgoing and incoming
+mixes. The private key remains in the local configuration directory and outside
+configuration backups. Receive inputs persist as mixer channels. Peer and lane
+assignments live for the current application run.
+
+The runtime preserves verified PipeWire node identities during fader edits,
+pauses transfer when the graph observation lapses, and rejects replaced nodes
+or a send back to the same peer. Early installed runs found 256-frame gaps in
+the received PCM. Playback now refills a bounded local lead according to pipe
+consumption, so a delayed network-worker wakeup does not permanently shrink
+that lead. The receive buffer waits for a network packet lead before playback,
+including when the PipeWire pipe requests several blocks at once. Disconnect
+allows the QUIC driver to send its close frame before releasing the UDP socket.
+
+`packaging/smoke-wavecast-ui.sh` exercises the installed GTK application and a
+paired peer with separate PipeWire and D-Bus instances. The CachyOS run at
+`target/evidence/wavecast-installed-ui.nLuEx8` paired through GTK, recorded
+both stereo directions, and verified a live send fader change on the same
+PipeWire publication and connection. The peer closed normally and the GTK
+driver rebound the listener port after disconnect. The run saved a screenshot
+of the dark dialog while streaming. The separate five-mix regression at
+`target/evidence/wavecast-desktop-five-lane.9fyGL0` matched all 20 expected
+frequencies and RMS levels at the original thresholds.

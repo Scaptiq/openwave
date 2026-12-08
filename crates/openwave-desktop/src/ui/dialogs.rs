@@ -576,7 +576,10 @@ fn source_config(
     }
     let name = entry(&body, "Name", "Source name", &source.name);
     let save = action(&header, if editing { "Save" } else { "Add Source" });
-    let bindings = if source.kind == SourceKind::App {
+    let bindings = if source.is_wavecast_input() {
+        require_name(&name, &save);
+        None
+    } else if source.kind == SourceKind::App {
         let group = adw::PreferencesGroup::builder()
             .title("Applications")
             .description("Audio from any of these is gathered under this row's single fader.")

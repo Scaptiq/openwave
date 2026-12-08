@@ -1,5 +1,7 @@
 //! Network audio between explicitly configured OpenWave peers.
+pub mod identity;
 mod pcm;
+pub mod session;
 pub mod transport;
 
 use crate::paths::RuntimePaths;
@@ -91,11 +93,15 @@ impl AudioPlan {
     }
 
     fn ports(&self, snapshot: &AppSnapshot) -> Result<Ports> {
-        let witness = snapshot
-            .wavecast_routes
-            .as_ref()
-            .filter(|routes| routes.observed_at.elapsed() <= WITNESS_AGE)
-            .ok_or_else(|| OperationError::unavailable("Wave Cast audio routes are not current"))?;
+        if self
+            .send
+            .iter()
+            .any(|mix| !snapshot.desired.mixes.contains_key(mix))
+        {
+            return Err(OperationError::invalid(
+                "A selected Wave Cast mix was removed",
+            ));
+        }
         // Forbid configured direct returns even while the receive channel or
         // send is muted. A scene/mute change cannot silently enable feedback.
         for lane in &self.receive {
@@ -119,6 +125,11 @@ impl AudioPlan {
                 ));
             }
         }
+        let witness = snapshot
+            .wavecast_routes
+            .as_ref()
+            .filter(|routes| routes.observed_at.elapsed() <= WITNESS_AGE)
+            .ok_or_else(|| OperationError::unavailable("Wave Cast audio routes are not current"))?;
         let missing =
             || OperationError::unavailable("A selected Wave Cast audio endpoint is unavailable");
         Ok(Ports {
@@ -161,7 +172,18 @@ pub async fn run_audio(
     snapshot: impl Fn() -> Arc<AppSnapshot>,
     cancel: &AtomicBool,
 ) -> Result<AudioStats> {
-    let result = run_audio_inner(peer, paths, plan, snapshot, cancel).await;
+    run_audio_notifying(peer, paths, plan, snapshot, cancel, || {}).await
+}
+
+pub(super) async fn run_audio_notifying(
+    peer: &Peer,
+    paths: &RuntimePaths,
+    plan: &AudioPlan,
+    snapshot: impl Fn() -> Arc<AppSnapshot>,
+    cancel: &AtomicBool,
+    started: impl FnOnce(),
+) -> Result<AudioStats> {
+    let result = run_audio_inner(peer, paths, plan, snapshot, cancel, started).await;
     peer.close("OpenWave audio session ended");
     result
 }
@@ -172,6 +194,7 @@ async fn run_audio_inner(
     plan: &AudioPlan,
     snapshot: impl Fn() -> Arc<AppSnapshot>,
     cancel: &AtomicBool,
+    started: impl FnOnce(),
 ) -> Result<AudioStats> {
     let cancelled = || cancel.load(Ordering::Acquire);
     if cancelled() {
@@ -217,12 +240,14 @@ async fn run_audio_inner(
     if plan.ports(&snapshot())? != ports {
         return Err(route_changed());
     }
+    started();
     let mut stats = AudioStats::default();
     let mut recv = Receiver::new();
     let mut sequence = [0u32; MAX_STREAMS];
     let mut tick = tokio::time::interval(BLOCK_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut checked = Instant::now();
+    let mut unobserved_since = None;
     let silence = [[0.0; 2]; FRAMES_PER_PACKET];
     loop {
         tokio::select! {
@@ -232,39 +257,64 @@ async fn run_audio_inner(
                     return Ok(stats);
                 }
                 if checked.elapsed() >= ROUTE_CHECK {
-                    if plan.ports(&snapshot())? != ports {
-                        return Err(route_changed());
-                    }
                     checked = Instant::now();
+                    match plan.ports(&snapshot()) {
+                        Ok(current) if current == ports => unobserved_since = None,
+                        Ok(_) => return Err(route_changed()),
+                        Err(error) if error.code == ErrorCode::Unavailable => {
+                            let since = unobserved_since.get_or_insert(checked);
+                            if since.elapsed() >= WITNESS_AGE {
+                                return Err(error);
+                            }
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 for (slot, input) in capture.iter_mut().enumerate() {
                     // PipeWire batches several media packets per graph quantum.
                     // Bound the work on a burst so receives and playout still run.
                     for _ in 0..4 {
                         let Some(samples) = input.next()? else { break };
-                        let packet = MediaPacket { stream: slot as u8, sequence: sequence[slot], samples };
+                        let number = sequence[slot];
+                        sequence[slot] = number.wrapping_add(1);
+                        if unobserved_since.is_some() {
+                            continue;
+                        }
+                        let packet = MediaPacket { stream: slot as u8, sequence: number, samples };
                         let bytes = packet.encode().map_err(|error| OperationError::invalid(error.to_string()))?;
                         peer.send_datagram(&bytes).map_err(transport_error)?;
-                        sequence[slot] = sequence[slot].wrapping_add(1);
                         stats.sent += 1;
                     }
                 }
                 for (slot, output) in playback.iter_mut().enumerate() {
-                    let state = recv.playout(slot as u8).map_err(|error| OperationError::invalid(error.to_string()))?;
-                    let block = match &state {
-                        Playout::Audio(samples) => samples,
-                        Playout::Waiting => &silence,
-                        Playout::Concealed => {
-                            stats.lost_at_playout += 1;
-                            &silence
+                    let observing = unobserved_since.is_none();
+                    for _ in 0..pcm::PLAYBACK_LEAD_BLOCKS {
+                        if observing && !output.needs_block()? {
+                            break;
                         }
-                    };
-                    if !output.write(block)? {
-                        stats.unavailable_playback_pipe += 1;
+                        let state = recv.playout(slot as u8).map_err(|error| OperationError::invalid(error.to_string()))?;
+                        if !observing {
+                            break;
+                        }
+                        let block = match &state {
+                            Playout::Audio(samples) => samples,
+                            Playout::Waiting => &silence,
+                            Playout::Concealed => {
+                                stats.lost_at_playout += 1;
+                                &silence
+                            }
+                        };
+                        if !output.write(block)? {
+                            stats.unavailable_playback_pipe += 1;
+                            break;
+                        }
                     }
                 }
             }
             result = peer.read_datagram() => {
+                if matches!(result, Err(transport::TransportError::PeerClosed)) {
+                    return Ok(stats);
+                }
                 if let Some(bytes) = result.map_err(transport_error)? {
                     match MediaPacket::decode(&bytes) {
                         Ok(packet) if usize::from(packet.stream) < playback.len() => {
@@ -296,7 +346,7 @@ fn transport_error(error: transport::TransportError) -> OperationError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openwave_core::model::{DesiredState, LevelState, Source, SourceKind, WaveCastRoutes};
+    use openwave_core::model::{DesiredState, LevelState, Mix, Source, SourceKind, WaveCastRoutes};
 
     #[test]
     fn receive_channels_require_live_exclusive_intakes_and_cannot_feed_the_same_peer() {
@@ -306,6 +356,9 @@ mod tests {
         source.id = input.clone();
         let mut desired = DesiredState::default();
         desired.sources.insert(input.clone(), source);
+        let mut output = Mix::new("Program".into());
+        output.id = mix.clone();
+        desired.mixes.insert(mix.clone(), output);
         let plan = AudioPlan {
             send: vec![mix.clone()],
             receive: vec![ReceiveMix {
@@ -351,6 +404,14 @@ mod tests {
             ErrorCode::Invalid
         );
         snapshot.wavecast_routes = None;
+        assert_eq!(
+            plan.ports(&snapshot).err().unwrap().code,
+            ErrorCode::Invalid
+        );
+        Arc::make_mut(&mut snapshot.desired).sources.insert(
+            plan.receive[0].input.clone(),
+            Source::wavecast_input("Peer mix".into()),
+        );
         assert_eq!(
             plan.ports(&snapshot).err().unwrap().code,
             ErrorCode::Unavailable

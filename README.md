@@ -195,6 +195,28 @@ binds Stream Deck keys to source mute, scenes and Soundboard playback. A dial
 can adjust an input's level. Controls follow the selected input even when it
 is renamed and show the state reported by OpenWave.
 
+### Wave Cast between OpenWave mixers
+
+Open **Application menu → Wave Cast** on both computers. Exchange the local
+share codes over a trusted channel and paste each code into the other copy of
+OpenWave. On the listening computer, enter its network IP and a UDP port. On
+the connecting computer, enter that same address and port for the peer. Put
+IPv6 addresses in brackets and use `[::]:0` as the local address when
+connecting over IPv6.
+
+Choose the outgoing mixes on each side and share their mix IDs. For each mix
+you want to receive, create a receive input, select it, and enter the sending
+computer's mix ID. List incoming mixes in the same order the sender lists
+them. In the mixer, route the new input to your listening or recording mix.
+Keep its send level at zero in any mix you send back to that peer to prevent
+feedback. Each direction supports up to five stereo mixes.
+
+Click **Listen** on one computer, then **Connect** on the other. Closing the
+dialog keeps the current session active. Reopen it and click **Disconnect** to
+stop the session. The local share code and any mixer inputs you create survive
+an application restart. Enter the peer and lane assignments again when you
+start a new instance of OpenWave.
+
 ### VST3 plugin editors
 
 Open an input's **FX → VST3 plugins** dialog to add a Linux VST3 bundle and

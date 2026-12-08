@@ -279,6 +279,51 @@ fn grouped() -> Value {
 }
 
 #[test]
+fn create_wave_cast_input_preserves_exclusive_routing() {
+    let mut rig = Rig::new(json!({}), json!({}), None);
+    rig.apply(AppCommand::CreateWaveCastInput {
+        name: " Remote microphone ".into(),
+    });
+    let snapshot = rig.handle.snapshot();
+    let input = snapshot
+        .desired
+        .sources
+        .values()
+        .find(|source| source.is_wavecast_input())
+        .unwrap();
+    assert_eq!(input.name, "Remote microphone");
+    assert!(input.match_app_names.is_empty());
+    assert!(!input.catch_all());
+    let id = input.id.clone();
+    assert!(
+        snapshot
+            .desired
+            .mixes
+            .keys()
+            .all(|mix| snapshot.desired.matrix.cell(&id, mix).volume == 0.0)
+    );
+
+    let rebind = rig.submit(AppCommand::EditSource {
+        source: id.clone(),
+        changes: SourceEdit {
+            match_app_names: Some(vec!["Player".into()]),
+            ..Default::default()
+        },
+    });
+    assert!(matches!(rig.result(rebind), CommandOutcome::Rejected(_)));
+    rig.apply(AppCommand::EditSource {
+        source: id.clone(),
+        changes: SourceEdit {
+            name: Some("Receiver".into()),
+            ..Default::default()
+        },
+    });
+    let snapshot = rig.handle.snapshot();
+    assert!(snapshot.desired.sources[&id].is_wavecast_input());
+    assert_eq!(snapshot.desired.sources[&id].name, "Receiver");
+}
+
+#[test]
 fn relative_source_turns_accumulate_against_latest_accepted_level() {
     let mut rig = Rig::new(grouped(), json!({}), None);
     let source = sid("a");

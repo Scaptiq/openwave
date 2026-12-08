@@ -115,7 +115,7 @@ impl Controller {
                         .sources
                         .value()
                         .get(id)
-                        .is_some_and(|source| source.kind == SourceKind::App)
+                        .is_some_and(Source::accepts_soundboard)
                 }) {
                     return Err(OperationError::invalid(
                         "The restored soundboard output channel no longer exists",
@@ -269,7 +269,7 @@ impl Controller {
                         .sources
                         .value()
                         .get(id)
-                        .is_some_and(|source| source.kind == SourceKind::App)
+                        .is_some_and(Source::accepts_soundboard)
                 }) {
                     return Err(OperationError::invalid(
                         "Select an existing app channel for soundboard playback",
@@ -402,10 +402,14 @@ impl Controller {
                     ));
                 }
                 if library.output_source != expected.output_source
-                    && library
-                        .output_source
-                        .as_ref()
-                        .is_some_and(|id| !self.store.sources.value().contains_key(id))
+                    && library.output_source.as_ref().is_some_and(|id| {
+                        !self
+                            .store
+                            .sources
+                            .value()
+                            .get(id)
+                            .is_some_and(Source::accepts_soundboard)
+                    })
                 {
                     return Err(OperationError::invalid(
                         "Selected soundboard channel no longer exists",
@@ -439,18 +443,16 @@ impl Controller {
                 )?;
             }
             AppCommand::AddSource { source } => {
-                self.store.sources.require_writable()?;
-                if self.store.sources.value().contains_key(&source.id) {
-                    return Err(OperationError::invalid("Source identity already exists"));
+                self.add_source(source, id)?;
+            }
+            AppCommand::CreateWaveCastInput { name } => {
+                let name = name.trim();
+                if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
+                    return Err(OperationError::invalid(
+                        "Enter a valid Wave Cast input name",
+                    ));
                 }
-                if source.name.trim().is_empty() {
-                    return Err(OperationError::invalid("Source needs a name"));
-                }
-                let before = self.store.sources.value().clone();
-                let mut candidate = before.clone();
-                candidate.insert(source.id.clone(), source);
-                self.commit_sources(candidate)?;
-                self.sync_mutes(&before, &Origin::User, Some(id));
+                self.add_source(Source::wavecast_input(name.into()), id)?;
             }
             AppCommand::EditSource { source, changes } => {
                 let before = self.store.sources.value().clone();
@@ -458,6 +460,13 @@ impl Controller {
                 let old = before
                     .get(&source)
                     .ok_or_else(|| OperationError::invalid("Unknown source"))?;
+                if old.is_wavecast_input()
+                    && (changes.match_app_names.is_some() || changes.catch_all == Some(true))
+                {
+                    return Err(OperationError::invalid(
+                        "A Wave Cast receive channel cannot claim applications",
+                    ));
+                }
                 let group = changes.group.as_ref().map(|group| group.trim().to_owned());
                 let joining_live_group = group.as_ref().is_some_and(|group| {
                     !group.is_empty()
@@ -1038,6 +1047,22 @@ impl Controller {
         }
         Ok(())
     }
+    fn add_source(&mut self, source: Source, id: CommandId) -> Result<()> {
+        self.store.sources.require_writable()?;
+        if self.store.sources.value().contains_key(&source.id) {
+            return Err(OperationError::invalid("Source identity already exists"));
+        }
+        if source.name.trim().is_empty() {
+            return Err(OperationError::invalid("Source needs a name"));
+        }
+        let before = self.store.sources.value().clone();
+        let mut candidate = before.clone();
+        candidate.insert(source.id.clone(), source);
+        self.commit_sources(candidate)?;
+        self.sync_mutes(&before, &Origin::User, Some(id));
+        Ok(())
+    }
+
     fn set_source_level(&mut self, source: &SourceId, level: f64) -> Result<()> {
         let mut sources = self.store.sources.value().clone();
         sources

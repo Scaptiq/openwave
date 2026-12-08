@@ -501,9 +501,32 @@ impl Controller {
     }
     fn refresh_desired(&mut self) {
         self.view.soundboard_output = None;
-        self.view.wavecast_routes = None;
+        let desired = self.store.desired();
+        if let Some(routes) = &mut self.view.wavecast_routes {
+            let same_publication = |id: &MixId| {
+                self.view
+                    .desired
+                    .mixes
+                    .get(id)
+                    .zip(desired.mixes.get(id))
+                    .is_some_and(|(previous, next)| previous.sink == next.sink)
+            };
+            let same_input = |id: &SourceId| {
+                desired
+                    .sources
+                    .get(id)
+                    .is_some_and(Source::is_wavecast_input)
+            };
+            if !routes.publications.keys().all(same_publication)
+                || !routes.inputs.keys().all(same_input)
+            {
+                let routes = Arc::make_mut(routes);
+                routes.publications.retain(|id, _| same_publication(id));
+                routes.inputs.retain(|id, _| same_input(id));
+            }
+        }
         self.view.revision = self.view.revision.saturating_add(1);
-        self.view.desired = Arc::new(self.store.desired());
+        self.view.desired = Arc::new(desired);
         self.view.preferences = Arc::new(self.store.preferences.value().clone());
         self.dirty = true;
     }
@@ -1118,27 +1141,26 @@ impl Controller {
                 self.graph_observation = graph.observation;
                 self.graph_revision = self.graph_observation.known().map(|_| graph.revision);
                 let known = self.graph_observation.known().is_some();
-                self.view.wavecast_routes =
-                    if !self.frozen && known && graph.revision == self.routing_revision {
-                        Some(Arc::new(WaveCastRoutes {
-                            observed_at: graph.observed_at,
-                            publications: std::mem::take(&mut graph.mix_publications),
-                            inputs: graph
-                                .source_inputs
-                                .iter()
-                                .filter(|(id, _)| {
-                                    self.view
-                                        .desired
-                                        .sources
-                                        .get(*id)
-                                        .is_some_and(Source::is_wavecast_input)
-                                })
-                                .map(|(id, identity)| (id.clone(), identity.clone()))
-                                .collect(),
-                        }))
-                    } else {
-                        None
-                    };
+                if self.frozen || !known {
+                    self.view.wavecast_routes = None;
+                } else if graph.revision == self.routing_revision {
+                    self.view.wavecast_routes = Some(Arc::new(WaveCastRoutes {
+                        observed_at: graph.observed_at,
+                        publications: std::mem::take(&mut graph.mix_publications),
+                        inputs: graph
+                            .source_inputs
+                            .iter()
+                            .filter(|(id, _)| {
+                                self.view
+                                    .desired
+                                    .sources
+                                    .get(*id)
+                                    .is_some_and(Source::is_wavecast_input)
+                            })
+                            .map(|(id, identity)| (id.clone(), identity.clone()))
+                            .collect(),
+                    }));
+                }
                 self.view.soundboard_output =
                     if !self.frozen && known && graph.revision == self.routing_revision {
                         self.soundboard
@@ -1149,7 +1171,7 @@ impl Controller {
                                     .sources
                                     .value()
                                     .get(*id)
-                                    .is_some_and(|source| source.kind == SourceKind::App)
+                                    .is_some_and(Source::accepts_soundboard)
                             })
                             .and_then(|id| graph.source_inputs.get(id))
                             .cloned()

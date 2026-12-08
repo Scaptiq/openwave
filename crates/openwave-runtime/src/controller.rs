@@ -127,6 +127,9 @@ pub enum AppCommand {
     AddSource {
         source: Source,
     },
+    CreateWaveCastInput {
+        name: String,
+    },
     EditSource {
         source: SourceId,
         changes: SourceEdit,

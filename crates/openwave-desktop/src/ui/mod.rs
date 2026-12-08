@@ -11,6 +11,7 @@ mod soundboard_artwork;
 mod soundboard_editor;
 mod soundboard_waveform;
 pub mod uninstall;
+pub(crate) mod wavecast;
 
 #[cfg(test)]
 pub(crate) mod test_support;

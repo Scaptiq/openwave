@@ -108,6 +108,9 @@ pub fn run(args: Vec<String>) -> i32 {
         if let Some(obs) = ui.obs.borrow().as_ref() {
             obs.shutdown();
         }
+        if let Some(wavecast) = ui.wavecast.borrow().as_ref() {
+            wavecast.shutdown();
+        }
         if let Some(tray) = ui.tray.borrow().as_ref() {
             tray.shutdown();
         }
@@ -121,7 +124,7 @@ pub fn run(args: Vec<String>) -> i32 {
         let stopped = ui.handle.wait_stopped();
         for worker in ui.inspection_workers.borrow_mut().drain(..) {
             if worker.join().is_err() {
-                eprintln!("openwave: removal inspection worker panicked");
+                eprintln!("openwave: background worker panicked");
                 failed.set(true);
             }
         }
@@ -155,6 +158,7 @@ struct AppUi {
     soundboard: RefCell<Option<Rc<crate::ui::soundboard::SoundboardWindow>>>,
     audio_flow: RefCell<Option<Rc<crate::ui::audio_flow::AudioFlowWindow>>>,
     obs: RefCell<Option<Rc<crate::ui::obs::ObsWindow>>>,
+    wavecast: RefCell<Option<Rc<crate::ui::wavecast::WaveCastWindow>>>,
     obs_startup_checked: Cell<bool>,
     registry: RefCell<Option<ActionRegistry>>,
     tray: RefCell<Option<Tray>>,
@@ -324,6 +328,7 @@ impl AppUi {
                 soundboard: RefCell::new(None),
                 audio_flow: RefCell::new(None),
                 obs: RefCell::new(None),
+                wavecast: RefCell::new(None),
                 obs_startup_checked: Cell::new(false),
                 registry: RefCell::new(None),
                 tray: RefCell::new(None),
@@ -418,6 +423,27 @@ impl AppUi {
             }
         });
         ui.window.add_action(&obs);
+        let wavecast = gio::SimpleAction::new("wavecast", None);
+        let weak = Rc::downgrade(&ui);
+        wavecast.connect_activate(move |_, _| {
+            let Some(ui) = weak.upgrade().filter(|ui| !ui.shutdown_requested.get()) else {
+                return;
+            };
+            if ui.wavecast.borrow().is_none() {
+                let view = crate::ui::wavecast::WaveCastWindow::new(
+                    &ui.window,
+                    ui.handle.clone(),
+                    ui.submit.clone(),
+                    ui.inspection_workers.clone(),
+                );
+                *ui.wavecast.borrow_mut() = Some(view);
+            }
+            if let Some(view) = ui.wavecast.borrow().as_ref() {
+                view.refresh(&ui.handle.snapshot());
+                view.window.present();
+            }
+        });
+        ui.window.add_action(&wavecast);
         let soundboard = gio::SimpleAction::new("soundboard", None);
         let weak = Rc::downgrade(&ui);
         soundboard.connect_activate(move |_, _| {
@@ -1046,6 +1072,12 @@ impl AppUi {
         }
         *self.latest.borrow_mut() = snapshot.clone();
         self.refresh_obs(&snapshot);
+        if let Some(wavecast) = self.wavecast.borrow().as_ref() {
+            wavecast.refresh(&snapshot);
+            if language_changed {
+                wavecast.retranslate();
+            }
+        }
         if language_changed {
             self.scene_button.set_label(&tr("app-scenes"));
             self.audio_flow_button.set_label(&tr("app-audio-flow"));
@@ -1618,6 +1650,7 @@ fn application_menu() -> gio::Menu {
     let menu = gio::Menu::new();
     menu.append(Some(&tr("app-audio-flow")), Some("win.audio-flow"));
     menu.append(Some(&tr("menu-soundboard")), Some("win.soundboard"));
+    menu.append(Some(&tr("menu-wavecast")), Some("win.wavecast"));
     menu.append(Some(&tr("menu-settings")), Some("win.settings"));
     menu.append(Some("OBS Studio"), Some("win.obs"));
     menu.append(Some(&tr("menu-export-backup")), Some("win.export-backup"));
@@ -1911,6 +1944,7 @@ mod tests {
             [
                 "win.audio-flow",
                 "win.soundboard",
+                "win.wavecast",
                 "win.settings",
                 "win.obs",
                 "win.export-backup",

@@ -9,7 +9,8 @@ usage() {
 Usage: smoke-install.sh --stage DIR [--output-dir DIR] [--driver FILE]
                         [--gtk-tests FILE] [--source-archive FILE --sha256 HEX]
                         [--plugin-worker FILE --plugin-fixture FILE]
-                        [--case full|soundboard-backup|plugin-editor]
+                        [--wavecast-peer FILE]
+                        [--case full|soundboard-backup|plugin-editor|wavecast-ui]
 
 DIR is either an installed prefix or a DESTDIR containing usr/bin/openwave.
 Build the external driver beforehand (not during a concurrent source edit):
@@ -26,6 +27,9 @@ playback acceptance; it does not claim the full routing/plugin/GTK suite.
 The plugin-editor case requires the worker and native gain fixture. It tests
 the installed worker over private IPC and the desktop's native editor workflow
 with X11 and measured PCM.
+The wavecast-ui case requires --wavecast-peer (the wavecast-peer-smoke example)
+and Python 3. It tests the installed GTK controls and measures bidirectional PCM
+between two private audio graphs over authenticated loopback QUIC.
 
 Requires bubblewrap with user/PID namespaces, Xvfb, D-Bus/AT-SPI activation,
 xdotool, ImageMagick import, jq, PipeWire/Pulse clients (including pacat), and the
@@ -36,18 +40,18 @@ USAGE
 }
 
 if [[ ${1-} != --inside && ${1-} != --session ]]; then
-    stage= output= driver= gtk_tests= archive= digest= plugin_worker= plugin_fixture= smoke_case=full
+    stage= output= driver= gtk_tests= archive= digest= plugin_worker= plugin_fixture= wavecast_peer= smoke_case=full
     while (($#)); do
         case $1 in
-            --stage|--output-dir|--driver|--gtk-tests|--source-archive|--sha256|--plugin-worker|--plugin-fixture|--case)
+            --stage|--output-dir|--driver|--gtk-tests|--source-archive|--sha256|--plugin-worker|--plugin-fixture|--wavecast-peer|--case)
                 (($# >= 2)) || { usage >&2; exit 2; }
-                case $1 in --stage) stage=$2;; --output-dir) output=$2;; --driver) driver=$2;; --gtk-tests) gtk_tests=$2;; --source-archive) archive=$2;; --sha256) digest=$2;; --plugin-worker) plugin_worker=$2;; --plugin-fixture) plugin_fixture=$2;; --case) smoke_case=$2;; esac
+                case $1 in --stage) stage=$2;; --output-dir) output=$2;; --driver) driver=$2;; --gtk-tests) gtk_tests=$2;; --source-archive) archive=$2;; --sha256) digest=$2;; --plugin-worker) plugin_worker=$2;; --plugin-fixture) plugin_fixture=$2;; --wavecast-peer) wavecast_peer=$2;; --case) smoke_case=$2;; esac
                 shift 2;;
             --help|-h) usage; exit 0;;
             *) echo "Unknown smoke argument: $1" >&2; usage >&2; exit 2;;
         esac
     done
-    case $smoke_case in full|soundboard-backup|plugin-editor) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
+    case $smoke_case in full|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
     # SSH/job launchers can propagate SCHED_IDLE into every audio child. A
     # continuity failure under that policy is not a valid native-session test.
     while read -r field separator value rest; do
@@ -78,6 +82,10 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
     if [[ $smoke_case == plugin-editor && -z $plugin_worker ]]; then
         echo 'The plugin-editor case requires --plugin-worker and --plugin-fixture.' >&2
         exit 2
+    fi
+    if [[ $smoke_case == wavecast-ui ]]; then
+        [[ -f $wavecast_peer && -x $wavecast_peer ]] || { echo 'Missing built wavecast-peer-smoke example; use --wavecast-peer FILE.' >&2; exit 2; }
+        wavecast_peer=$(realpath "$wavecast_peer")
     fi
     if [[ -n $gtk_tests ]]; then
         [[ -f $gtk_tests && -x $gtk_tests ]] || { echo 'Missing compiled desktop GTK tests.' >&2; exit 1; }
@@ -112,7 +120,9 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
     # Nix wrappers and their store dependencies are available read-only; neither
     # /run/current-system nor a home/profile directory is exposed to the sandbox.
     mkdir -p "$output/bin"
-    for tool in bash env dbus-run-session dbus-daemon dbus-uuidgen Xvfb xdotool import jq pipewire pipewire-pulse wireplumber pw-dump pw-cli pw-link pw-loopback pw-cat pw-top ffmpeg pactl pacat wpctl amixer aplay timeout stdbuf sleep mkdir chmod cat cp cmp rm sha256sum date tee; do
+    tools=(bash env dbus-run-session dbus-daemon dbus-uuidgen Xvfb xdotool import jq pipewire pipewire-pulse wireplumber pw-dump pw-cli pw-link pw-loopback pw-cat pw-top ffmpeg pactl pacat wpctl amixer aplay timeout stdbuf sleep mkdir chmod cat cp cmp rm sha256sum date tee)
+    if [[ $smoke_case == wavecast-ui ]]; then tools+=(grep python3); fi
+    for tool in "${tools[@]}"; do
         executable=$(type -P "$tool") || { echo "Missing smoke capability: $tool" >&2; exit 1; }
         executable=$(realpath "$executable")
         ln -s -- "$executable" "$output/bin/$tool"
@@ -150,6 +160,9 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
         bwrap_args+=(--ro-bind "$plugin_worker" /plugin-worker
             --ro-bind "$plugin_fixture" /plugin-gain.so)
     fi
+    if [[ $smoke_case == wavecast-ui ]]; then
+        bwrap_args+=(--ro-bind "$wavecast_peer" /wavecast-peer)
+    fi
     # The selected Nix AT-SPI launcher has this compile-time daemon path.
     # Expose only the resolved executable, not the host system profile.
     dbus_daemon=$(realpath "$(command -v dbus-daemon)")
@@ -182,7 +195,7 @@ fi
 
 # The internal entry points are not a user-selectable host execution mode.
 [[ ${OPENWAVE_SMOKE_SANDBOX-} == 1 && $HOME == /work/home && $XDG_RUNTIME_DIR == /work/run && ! -e /dev/snd && ! -e /dev/bus/usb ]] || { echo 'Private sandbox guard failed.' >&2; exit 1; }
-case ${OPENWAVE_SMOKE_CASE-} in full|soundboard-backup|plugin-editor) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
+case ${OPENWAVE_SMOKE_CASE-} in full|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
 if [[ $1 == --inside ]]; then
     # Activate only the accessibility bus required by the GTK checks. Importing
     # host service directories advertises unrelated services, including a
@@ -234,6 +247,9 @@ cleanup() {
     # Captured PIDs are direct unreaped children. Never kill by executable/name.
     for pid in "${pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
     for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+    if [[ $OPENWAVE_SMOKE_CASE == wavecast-ui ]]; then
+        rm -f /work/b.key /work/config/openwave/.wavecast-identity
+    fi
     exit "$status"
 }
 trap cleanup EXIT
@@ -344,7 +360,9 @@ context.objects = [
     } }
 ]
 PIPEWIRE
-cat > /work/private-pulse.conf <<'PULSE'
+write_pulse_config() {
+    local file=$1 socket=$2
+    cat > "$file" <<PULSE
 context.properties = { log.level = 2 }
 context.spa-libs = { audio.convert.* = audioconvert/libspa-audioconvert support.* = support/libspa-support }
 context.modules = [
@@ -353,12 +371,14 @@ context.modules = [
     { name = libpipewire-module-adapter }
     { name = libpipewire-module-metadata }
     { name = libpipewire-module-protocol-pulse args = {
-    server.address = [ "unix:/work/run/pulse/native" ]
+    server.address = [ "$socket" ]
     pulse.min.req = 256/48000
     pulse.default.req = 256/48000
     pulse.min.quantum = 256/48000
 } } ]
 PULSE
+}
+write_pulse_config /work/private-pulse.conf unix:/work/run/pulse/native
 export PIPEWIRE_RUNTIME_DIR=/work/run PIPEWIRE_REMOTE=pipewire-0 PULSE_SERVER=unix:/work/run/pulse/native
 mkdir -p /work/config/pipewire /work/run/pulse
 # Pulse clients need session policy to negotiate ports and complete connection.
@@ -421,6 +441,109 @@ start_watcher_session_app() {
     wait_command visible_window
     /smoke-control wait-node openwave_capture_personal
 }
+wavecast_b_ready() {
+    [[ -S /work/wavecast-b/run/pipewire-0 && -S /work/wavecast-b/run/pulse/native ]] &&
+        "${wavecast_b[@]}" timeout 3 pactl info > /work/evidence/wavecast-peer-pactl.txt
+}
+
+child_exited() { ! kill -0 "$1" 2>/dev/null; }
+
+run_wavecast_ui() {
+    local peer_runtime=/work/wavecast-b/run peer_config=/work/wavecast-b/config
+    local peer_pulse="unix:$peer_runtime/pulse/native"
+    local b_bus_pid= b_pipewire_pid= b_pulse_pid= b_policy_pid= b_peer_pid= b_tone_pid= failed=0
+    local wavecast_b=(env XDG_RUNTIME_DIR="$peer_runtime" XDG_CONFIG_HOME="$peer_config"
+        PIPEWIRE_RUNTIME_DIR="$peer_runtime" PIPEWIRE_REMOTE=pipewire-0 PULSE_SERVER="$peer_pulse"
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$peer_runtime/bus")
+    # smoke-control guards the primary fixture's XDG path. PipeWire and Pulse
+    # still use the secondary graph's explicit sockets for the capture.
+    local b_control=("${wavecast_b[@]}" XDG_RUNTIME_DIR=/work/run /smoke-control)
+
+    mkdir -p "$peer_runtime/pulse" "$peer_config"
+    cp -R /work/config/wireplumber "$peer_config/"
+    write_pulse_config /work/wavecast-b/pulse.conf "$peer_pulse"
+    start b_bus_pid wavecast-peer-bus.log "${wavecast_b[@]}" dbus-daemon --config-file=/work/session.conf \
+        --address="unix:path=$peer_runtime/bus" --nofork --nopidfile
+    wait_command test -S "$peer_runtime/bus"
+    start b_pipewire_pid wavecast-peer-pipewire.log "${wavecast_b[@]}" pipewire -c /work/private-pipewire.conf
+    start b_pulse_pid wavecast-peer-pulse.log "${wavecast_b[@]}" pipewire-pulse -c /work/wavecast-b/pulse.conf
+    wait_command wavecast_b_ready
+    start b_policy_pid wavecast-peer-policy.log "${wavecast_b[@]}" wireplumber "${policy_args[@]}"
+    "${b_control[@]}" fixture-output > /work/evidence/wavecast-peer-output-module.txt
+    "${wavecast_b[@]}" pactl set-default-sink fixture_output
+
+    start_tone
+    /smoke-control wait-node fixture_music
+    /wavecast-peer identity /work/b.der /work/b.key
+    /smoke-control wavecast-ui prepare /work/b.der
+    cat > /work/wavecast-b/peer.json <<'JSON'
+{
+  "openwave": "/installed/bin/openwave",
+  "tone_app": "Fixture Wave B",
+  "bind": "127.0.0.1:0",
+  "connect": "127.0.0.1:41400",
+  "certificate": "/work/b.der",
+  "private_key": "/work/b.key",
+  "peer_certificate": "/work/a.der",
+  "ready": "/work/b.ready",
+  "monitor": null,
+  "lanes": 1,
+  "remote_mix": "personal"
+}
+JSON
+    start b_peer_pid wavecast-peer.log "${wavecast_b[@]}" /wavecast-peer peer /work/wavecast-b/peer.json
+    wait_command test -s /work/b.ready
+    wait_command grep -q '^WAVECAST_PEER_CONNECTED ' /work/logs/wavecast-peer.log
+    cat > /work/wavecast-b/tone.py <<'PY'
+import math
+import struct
+import sys
+
+frames = (0.125 * math.sin(math.tau * frame / 48) for frame in range(48))
+block = b"".join(struct.pack("<ff", sample, sample) for sample in frames) * 10
+try:
+    while True:
+        sys.stdout.buffer.write(block)
+except BrokenPipeError:
+    pass
+PY
+    start b_tone_pid wavecast-peer-tone.log "${wavecast_b[@]}" bash -o pipefail -c '
+        python3 -Bu /work/wavecast-b/tone.py |
+          pacat --playback --raw --format=float32le --rate=48000 --channels=2 --client-name="Fixture Wave B" --property="application.name=Fixture Wave B" --property="node.name=fixture_wavecast_b" --device=fixture_output
+    '
+    "${b_control[@]}" wait-node fixture_wavecast_b
+    /smoke-control wavecast-ui verify || failed=1
+    "${b_control[@]}" record openwave_capture_wavecast_rx /work/evidence/wavecast-peer-receive.f32 0.25 || failed=1
+    "${wavecast_b[@]}" pw-dump > /work/evidence/wavecast-peer-graph.json
+
+    /smoke-control identity openwave_capture_personal > /work/evidence/wavecast-send-capture-before.json
+    /smoke-control action set-cell-level "('music', 'personal', 0.5)"
+    # Normalized send 0.5 applies a cubic gain to the original 0.25 peak.
+    "${b_control[@]}" record openwave_capture_wavecast_rx /work/evidence/wavecast-peer-adjusted.f32 0.03125 || failed=1
+    /smoke-control identity openwave_capture_personal > /work/evidence/wavecast-send-capture-after.json
+    cmp /work/evidence/wavecast-send-capture-{before,after}.json
+
+    /smoke-control wavecast-ui stop
+    wait_command child_exited "$b_peer_pid"
+    finish b_peer_pid || { cat /work/logs/wavecast-peer.log >&2; return 1; }
+    grep -Eq '^WAVECAST_PEER_STOPPED sent=[1-9][0-9]* received=[1-9][0-9]* ' /work/logs/wavecast-peer.log
+    stop b_tone_pid
+    /smoke-control tray /work/tray-item.json quit
+    wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
+    finish app_pid
+    stop tone_pid
+    sha256sum /wavecast-peer > /work/evidence/wavecast-peer.sha256
+    ((failed == 0)) || return 1
+    cat > /work/evidence/result.txt <<'RESULT'
+PASS: installed GTK Wave Cast connection and disconnect over loopback QUIC.
+The installed app received 0.125 stereo peak on Record and sent 0.25 stereo peak
+from Music via Personal. Changing only the Personal send produced 0.03125 on the
+same connection and capture publication. Disconnect released the listener port
+and ended the peer session. The two sides used separate device-free audio graphs.
+RESULT
+    printf '%s\n' OPENWAVE_SMOKE_WAVECAST_UI_PASSED
+}
+
 start_audio
 if [[ $OPENWAVE_SMOKE_CASE == full ]]; then
 # Exercise the actual soundboard player/worker/output against the private sink.
@@ -515,6 +638,10 @@ wait_command visible_window
 screenshot matrix-startup
 printf '%s\n' OPENWAVE_SMOKE_GUI_READY
 /smoke-control wait-node openwave_capture_personal
+if [[ $OPENWAVE_SMOKE_CASE == wavecast-ui ]]; then
+    run_wavecast_ui
+    exit 0
+fi
 /smoke-control action set-source-level "('music', 0.5)"
 /smoke-control action adjust-source-level "('music', 0.125)"
 assert_state '.sources[] | select(.id == "music") | .level == 0.625'
