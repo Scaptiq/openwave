@@ -1633,6 +1633,67 @@ fn atomic_displayed_mute_supersedes_a_pending_drag() {
 }
 
 #[test]
+fn removing_a_mix_send_checks_its_displayed_state_and_leaves_other_sends_pending() {
+    let mut f = Rig::new(
+        json!({"music":{}, "voice":{}}),
+        json!({
+            "music.personal":{"volume":0.8,"muted":true},
+            "music.record":{"volume":0.5,"muted":false},
+            "voice.personal":{"volume":0.6,"muted":false},
+        }),
+        None,
+    );
+    let sources = std::fs::read(f.root.path().join("sources.json")).unwrap();
+    let target_drag = f.submit(AppCommand::SetCell {
+        source: sid("music"),
+        mix: mid("personal"),
+        level: 0.3,
+        muted: true,
+        timing: EditTiming::Debounced,
+    });
+    let sibling_drag = f.submit(AppCommand::SetCell {
+        source: sid("music"),
+        mix: mid("record"),
+        level: 0.4,
+        muted: false,
+        timing: EditTiming::Debounced,
+    });
+    let stale = f.submit(AppCommand::RemoveMixSend {
+        source: sid("music"),
+        mix: mid("personal"),
+        expected_level: 0.8,
+        expected_muted: true,
+    });
+    let remove = f.submit(AppCommand::RemoveMixSend {
+        source: sid("music"),
+        mix: mid("personal"),
+        expected_level: 0.3,
+        expected_muted: true,
+    });
+    assert!(matches!(f.result(stale), CommandOutcome::Rejected(_)));
+    assert!(matches!(f.result(target_drag), CommandOutcome::Cancelled));
+    assert!(matches!(f.result(remove), CommandOutcome::Applied { .. }));
+    assert!(matches!(
+        f.result(sibling_drag),
+        CommandOutcome::Applied { .. }
+    ));
+    let snapshot = f.handle.snapshot();
+    assert!(snapshot.pending_cells.is_empty());
+    assert!(!snapshot.desired.matrix.cells.contains_key("music.personal"));
+    assert_eq!(snapshot.desired.matrix.cells["music.record"].volume, 0.4);
+    assert_eq!(snapshot.desired.matrix.cells["voice.personal"].volume, 0.6);
+    let persisted = std::fs::read(f.root.path().join("mixes.json")).unwrap();
+    let persisted: Value = serde_json::from_slice(&persisted).unwrap();
+    assert!(persisted.get("music.personal").is_none());
+    assert_eq!(persisted["music.record"]["volume"], 0.4);
+    assert_eq!(persisted["voice.personal"]["volume"], 0.6);
+    assert_eq!(
+        std::fs::read(f.root.path().join("sources.json")).unwrap(),
+        sources
+    );
+}
+
+#[test]
 fn offered_capture_marker_survives_removal_of_the_last_source() {
     let node = "alsa_input.usb-Elgato_Systems_Elgato_Wave_XLR_shared.analog-stereo";
     let mut f = Rig::new(

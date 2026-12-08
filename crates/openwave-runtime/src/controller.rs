@@ -177,6 +177,12 @@ pub enum AppCommand {
         muted: bool,
         timing: EditTiming,
     },
+    RemoveMixSend {
+        source: SourceId,
+        mix: MixId,
+        expected_level: f64,
+        expected_muted: bool,
+    },
     SetCellLevel {
         source: SourceId,
         mix: MixId,

@@ -661,6 +661,34 @@ impl Controller {
                     .volume = level;
                 self.commit_matrix(matrix)?;
             }
+            AppCommand::RemoveMixSend {
+                source,
+                mix,
+                expected_level,
+                expected_muted,
+            } => {
+                self.require_cell(&source, &mix)?;
+                let current = self.effective_cell(&source, &mix);
+                if current.volume <= 0.0
+                    || current.volume != expected_level
+                    || current.muted != expected_muted
+                {
+                    return Err(OperationError::unavailable(
+                        "The send has changed. Open the mix source list again.",
+                    ));
+                }
+                let mut matrix = self.store.matrix.value().clone();
+                if matrix
+                    .cells
+                    .shift_remove(&format!("{source}.{mix}"))
+                    .is_some()
+                {
+                    self.commit_matrix(matrix)?;
+                }
+                self.cancel_pending(
+                    |key| matches!(key, PendingKey::Cell(s, m) if *s == source && *m == mix),
+                );
+            }
             AppCommand::SetCellMute { source, mix, muted } => {
                 self.edit_cell_mute(source, mix, Some(muted))?;
             }

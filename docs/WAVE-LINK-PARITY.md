@@ -2532,6 +2532,19 @@ In the installed smoke at
 Record's menu published continuous stereo PCM at the expected level.
 Personal kept its existing 40% send and Record stayed unmonitored.
 
+The mix menu also offers Remove Source for existing sends. It includes muted
+sends with a saved level and removes only the chosen mix connection. The
+controller compares the displayed send against the current level and mute
+state, then cancels the pending edit for that connection after any required
+save. The focused GTK and controller tests checked that another mix's send
+and its pending edits are preserved.
+[Elgato's guide to removing a monitoring route](https://www.elgato.com/us/en/explorer/products/wave/double-audio-detected-in-wave-link/)
+
+In the installed PipeWire smoke at
+`target/evidence/source-removal-installed.W8zX4l/installed`, Music reached
+Record in stereo after it was added. Removing the send silenced Record while
+Personal continued delivering the expected stereo PCM at its original level.
+
 ## Monitor directly from a mix
 
 The headphones button on each matrix card selects that mix for listening. The
@@ -2664,3 +2677,24 @@ an experiment.
 [PipeWire's raw playback code](https://raw.githubusercontent.com/PipeWire/pipewire/1.6.12/src/tools/pw-cat.c)
 uses buffered reads. The fixture used nonblocking reads directly into the
 stream buffer to compare that boundary.
+
+The same CPU-isolated fixture also compared a nominal playback pipe lead of
+six blocks (15 ms) and eight blocks (20 ms). Both peer binaries came from
+the same copied workspace. The lead constant was the only source difference.
+The valid six-block runs failed 10 and 2 of 20 receive-channel checks. The
+eight-block runs failed 10, 2 and 0. One additional six-block run had an
+incomplete direct reference and was excluded. All four reference channels
+passed in the five valid runs. Route holds varied between runs. The default
+stays at six blocks while the throughput and latency trade-off is measured.
+Evidence is in `target/evidence/wavecast-playback-lead-ab.PEAMb8` and
+`target/evidence/wavecast-playback-lead-repeat.Y5hfM9`.
+
+A direct-playback run with full callback traces
+(`target/evidence/wavecast-full-callbacks.3zt87nbi`) kept both routes available.
+One scored gap of 128 frames matched byte for byte before the mix and at the
+published source. About 10.2 ms before the source-monitor gap, the helper
+recorded 1,024 bytes in its pipe for a 256-frame stereo quantum. It supplied
+128 PCM frames and filled the other 128 with zeros. The zeros reached the
+publication one 256-frame quantum after the source monitor. The helper's
+callbacks were 4.65 ms apart at that point. The trace shows a partially filled
+pipe at a normally serviced callback in this prototype.

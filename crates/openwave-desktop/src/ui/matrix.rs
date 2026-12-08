@@ -108,12 +108,26 @@ struct MixHeader {
     output_entries: RefCell<Vec<(String, String)>>,
     output_selected: Rc<RefCell<Vec<String>>>,
     add_source: gtk::MenuButton,
+    remove_source: gtk::MenuButton,
     listen: gtk::Button,
     menu: gtk::MenuButton,
     remove: gtk::Button,
     delete_hint: gtk::Label,
     meter_key: String,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MixSourcePicker {
+    Add,
+    Remove,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum MixSourceChoice {
+    Add,
+    Remove { level: f64, muted: bool },
+}
+
 fn css(widget: &impl IsA<gtk::Widget>, class: &str, enabled: bool) {
     if enabled {
         widget.add_css_class(class);
@@ -1648,7 +1662,7 @@ impl MatrixState {
         });
         let meter = meter(-1, 6);
         column.append(&meter);
-        let add_source = self.build_mix_source_picker(&mix.id);
+        let add_source = self.build_mix_source_picker(&mix.id, MixSourcePicker::Add);
         add_source.set_hexpand(true);
         let listen = self.build_listen_button(mix);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -1708,6 +1722,8 @@ impl MatrixState {
         published.add_css_class("dim-label");
         body.append(&published);
         body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let remove_source = self.build_mix_source_picker(&mix.id, MixSourcePicker::Remove);
+        body.append(&remove_source);
         let (mid, weak) = (mix.id.clone(), Rc::downgrade(self));
         menu_button(&pop, &body, "Rename Mix…", move || {
             if let Some(state) = weak.upgrade() {
@@ -1777,6 +1793,7 @@ impl MatrixState {
                 output_entries: RefCell::new(Vec::new()),
                 output_selected: Rc::new(RefCell::new(Vec::new())),
                 add_source,
+                remove_source,
                 listen,
                 menu,
                 remove,
@@ -1813,7 +1830,11 @@ impl MatrixState {
         button
     }
 
-    fn build_mix_source_picker(self: &Rc<Self>, mix: &MixId) -> gtk::MenuButton {
+    fn build_mix_source_picker(
+        self: &Rc<Self>,
+        mix: &MixId,
+        picker: MixSourcePicker,
+    ) -> gtk::MenuButton {
         const PICKER_WIDTH: i32 = 240;
         let choices = gtk::Box::new(gtk::Orientation::Vertical, 0);
         choices.add_css_class("card");
@@ -1842,6 +1863,7 @@ impl MatrixState {
             .child(&body)
             .build();
         let popover = gtk::Popover::new();
+        popover.set_cascade_popdown(picker == MixSourcePicker::Remove);
         popover.set_child(Some(&scroll));
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -1874,15 +1896,20 @@ impl MatrixState {
                 return;
             };
             let snapshot = state.latest.borrow();
-            empty.set_label(&tr(if snapshot.desired.sources.is_empty() {
-                "matrix-add-to-mix-no-sources"
-            } else {
-                "matrix-add-to-mix-all-sources"
+            let Some(mix) = snapshot.desired.mixes.get(&mix_id) else {
+                return;
+            };
+            empty.set_label(&tr(match picker {
+                MixSourcePicker::Add if snapshot.desired.sources.is_empty() => {
+                    "matrix-add-to-mix-no-sources"
+                }
+                MixSourcePicker::Add => "matrix-add-to-mix-all-sources",
+                MixSourcePicker::Remove => "matrix-no-sources",
             }));
             for source in snapshot.desired.sources.values() {
-                if !source_can_be_added(&snapshot, &source.id, &mix_id) {
+                let Some(choice) = mix_source_choice(&snapshot, &source.id, &mix_id, picker) else {
                     continue;
-                }
+                };
                 let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
                 content.append(&state.icons.image(&source.icon_name, 16));
                 let name = label(&source.name, 22, "");
@@ -1894,7 +1921,14 @@ impl MatrixState {
                     .child(&content)
                     .build();
                 row.add_css_class("flat");
-                row.update_property(&[gtk::accessible::Property::Label(&source.name)]);
+                let action_name = match picker {
+                    MixSourcePicker::Add => source.name.clone(),
+                    MixSourcePicker::Remove => tr_args(
+                        "matrix-remove-from-mix-source",
+                        &[("source", &source.name), ("mix", &mix.name)],
+                    ),
+                };
+                row.update_property(&[gtk::accessible::Property::Label(&action_name)]);
                 let (source, mix) = (source.id.clone(), mix_id.clone());
                 let (state, popover) = (weak_state.clone(), popover.downgrade());
                 row.connect_clicked(move |_| {
@@ -1904,35 +1938,50 @@ impl MatrixState {
                     let Some(state) = state.upgrade() else {
                         return;
                     };
-                    let can_add = source_can_be_added(&state.latest.borrow(), &source, &mix);
-                    if can_add {
-                        (state.submit)(AppCommand::SetCell {
+                    let current = mix_source_choice(&state.latest.borrow(), &source, &mix, picker);
+                    if current != Some(choice) {
+                        return;
+                    }
+                    (state.submit)(match choice {
+                        MixSourceChoice::Add => AppCommand::SetCell {
                             source: source.clone(),
                             mix: mix.clone(),
                             level: 1.0,
                             muted: false,
                             timing: EditTiming::Immediate,
-                        });
-                    }
+                        },
+                        MixSourceChoice::Remove { level, muted } => AppCommand::RemoveMixSend {
+                            source: source.clone(),
+                            mix: mix.clone(),
+                            expected_level: level,
+                            expected_muted: muted,
+                        },
+                    });
                 });
                 choices.append(&row);
             }
             let first = choices.first_child();
             let has_choices = first.is_some();
             choices.set_visible(has_choices);
-            level.set_visible(has_choices);
+            level.set_visible(has_choices && picker == MixSourcePicker::Add);
             empty.set_visible(!has_choices);
             if let Some(first) = first {
                 first.grab_focus();
             }
         });
+        let (label_key, name) = match picker {
+            MixSourcePicker::Add => ("matrix-add-to-mix", format!("mix-{mix}-add-source")),
+            MixSourcePicker::Remove => {
+                ("matrix-remove-from-mix", format!("mix-{mix}-remove-source"))
+            }
+        };
         let button = gtk::MenuButton::builder()
-            .label(tr("matrix-add-to-mix"))
+            .label(tr(label_key))
             .halign(gtk::Align::Start)
             .popover(&popover)
             .build();
         button.add_css_class("flat");
-        button.set_widget_name(&format!("mix-{mix}-add-source"));
+        button.set_widget_name(&name);
         button
     }
 
@@ -2018,11 +2067,14 @@ impl MatrixState {
                 // An empty subtitle still holds its line, so every header's
                 // fader and meter sit at the same height across the row.
                 header.subtitle.set_label(&mix.subtitle);
-                let add_source = tr_args("matrix-add-to-mix-tooltip", &[("mix", &mix.name)]);
-                header.add_source.set_tooltip_text(Some(&add_source));
-                header
-                    .add_source
-                    .update_property(&[gtk::accessible::Property::Label(&add_source)]);
+                for (button, key) in [
+                    (&header.add_source, "matrix-add-to-mix-tooltip"),
+                    (&header.remove_source, "matrix-remove-from-mix-tooltip"),
+                ] {
+                    let text = tr_args(key, &[("mix", &mix.name)]);
+                    button.set_tooltip_text(Some(&text));
+                    button.update_property(&[gtk::accessible::Property::Label(&text)]);
+                }
                 render_listen_button(&header.listen, mix, listening_mix.as_ref());
                 let master_label = format!("{} master volume", mix.name);
                 header.fader.scale.set_tooltip_text(Some(&master_label));
@@ -2330,16 +2382,35 @@ fn render_listen_button(button: &gtk::Button, mix: &Mix, listening_mix: Option<&
         gtk::AccessibleTristate::False
     })]);
 }
-fn source_can_be_added(snapshot: &AppSnapshot, source: &SourceId, mix: &MixId) -> bool {
+fn mix_source_choice(
+    snapshot: &AppSnapshot,
+    source: &SourceId,
+    mix: &MixId,
+    picker: MixSourcePicker,
+) -> Option<MixSourceChoice> {
+    if !matches!(snapshot.lifecycle, Lifecycle::Starting | Lifecycle::Running)
+        || !snapshot.desired.sources.contains_key(source)
+        || !snapshot.desired.mixes.contains_key(mix)
+    {
+        return None;
+    }
     let key = format!("{source}.{mix}");
-    matches!(snapshot.lifecycle, Lifecycle::Starting | Lifecycle::Running)
-        && snapshot.desired.sources.contains_key(source)
-        && snapshot.desired.mixes.contains_key(mix)
-        && snapshot
-            .pending_cells
-            .get(&key)
-            .or_else(|| snapshot.desired.matrix.cells.get(&key))
-            .is_none_or(|send| send.volume == 0.0)
+    let send = snapshot
+        .pending_cells
+        .get(&key)
+        .or_else(|| snapshot.desired.matrix.cells.get(&key));
+    match (picker, send) {
+        (MixSourcePicker::Add, send) if send.is_none_or(|send| send.volume == 0.0) => {
+            Some(MixSourceChoice::Add)
+        }
+        (MixSourcePicker::Remove, Some(send)) if send.volume > 0.0 => {
+            Some(MixSourceChoice::Remove {
+                level: send.volume,
+                muted: send.muted,
+            })
+        }
+        _ => None,
+    }
 }
 fn source_status(
     source: &Source,
@@ -2630,6 +2701,38 @@ mod tests {
             matches!(submitted.borrow().as_slice(), [AppCommand::SetCell {
             source, mix, level: 1.0, muted: false, timing: EditTiming::Immediate,
         }] if source == &fresh && mix == &record)
+        );
+        until(&|| !popover.is_mapped());
+
+        let (menu, remove) = {
+            let headers = view.state.headers.borrow();
+            let header = &headers[&record];
+            (header.menu.clone(), header.remove_source.clone())
+        };
+        menu.popup();
+        until(&|| remove.is_mapped());
+        let remove_popover = remove.popover().unwrap();
+        remove.popup();
+        until(&|| remove_popover.is_mapped() && remove_popover.width() >= 240);
+        let choices = descendants::<gtk::Button>(&remove_popover);
+        assert_eq!(choices.len(), 3);
+        assert!(
+            choices
+                .iter()
+                .all(|choice| choice.tooltip_text().as_deref() != Some("fresh"))
+        );
+        let muted = choices
+            .into_iter()
+            .find(|row| row.tooltip_text().as_deref() == Some("muted"))
+            .unwrap();
+        assert!(muted.grab_focus());
+        assert_eq!(submitted.borrow().len(), 1);
+        assert!(muted.activate());
+        until(&|| submitted.borrow().len() == 2);
+        assert!(
+            matches!(submitted.borrow().last(), Some(AppCommand::RemoveMixSend {
+            source, mix, expected_level: 0.35, expected_muted: true,
+        }) if source.as_str() == "muted" && mix == &record)
         );
         window.destroy();
     }
