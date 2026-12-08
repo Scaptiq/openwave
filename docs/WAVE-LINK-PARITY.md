@@ -2489,3 +2489,17 @@ The rebuilt installed one-lane GTK case passed again at full affinity
 (`target/evidence/wavecast-ui-cadence-ordinary.TOo3U6`) and on one vCPU
 (`target/evidence/wavecast-ui-cadence-pinned.e6HBq8`). Both endpoints retained
 PCM and PipeWire traces, with no Wave Cast route gates in either run.
+
+## Application appearance
+
+The application settings offer Dark, Follow system and Light. Dark is the
+default for new and existing profiles without an appearance preference.
+Changes apply live across OpenWave, including the detached compact mixers,
+and are saved with the other UI settings. The choice is available in English
+and German. The same three modes are available in
+[Wave Link 3's personalization settings](https://www.elgato.com/us/en/explorer/products/wave/wave-link-3-0-software-overview/#settings).
+
+The CachyOS GTK test changed all three modes with a detached compact mixer
+open. It verified the stored preference, the live palette on both windows
+and that the audio routing revision stayed the same. The screenshots are
+in `target/evidence/appearance-gtk.jjiXzB`.

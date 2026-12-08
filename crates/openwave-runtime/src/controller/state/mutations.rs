@@ -957,6 +957,9 @@ impl Controller {
                 if let Some(window) = changes.compact_horizontal_window {
                     preferences.compact_horizontal_window = window.normalized();
                 }
+                if let Some(appearance) = changes.appearance {
+                    preferences.appearance = appearance;
+                }
                 if let Some(language) = changes.language {
                     preferences.language = language;
                 }

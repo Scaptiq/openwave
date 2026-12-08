@@ -48,6 +48,30 @@ fn obs_connection_preferences_default_safely_and_never_admit_password_fields() {
 }
 
 #[test]
+fn appearance_preference_defaults_to_dark_and_roundtrips() {
+    let legacy = Preferences::from_value(json!({"custom":"keep"})).unwrap();
+    assert_eq!(legacy.appearance, AppearancePreference::Dark);
+    assert_eq!(
+        Preferences::default().appearance,
+        AppearancePreference::Dark
+    );
+    for (wire, choice) in [
+        ("dark", AppearancePreference::Dark),
+        ("system", AppearancePreference::System),
+        ("light", AppearancePreference::Light),
+    ] {
+        let preferences =
+            Preferences::from_value(json!({"appearance":wire,"custom":"keep"})).unwrap();
+        assert_eq!(preferences.appearance, choice);
+        let encoded = serde_json::to_value(&preferences).unwrap();
+        assert_eq!(encoded["appearance"], wire);
+        assert_eq!(encoded["custom"], "keep");
+        assert_eq!(Preferences::from_value(encoded).unwrap(), preferences);
+    }
+    assert!(Preferences::from_value(json!({"appearance": "unknown"})).is_err());
+}
+
+#[test]
 fn language_preference_is_typed_roundtrips_and_preserves_extension_fields() {
     let defaults = Preferences::from_value(json!({"custom":"keep"})).unwrap();
     assert_eq!(defaults.language, LanguagePreference::System);

@@ -10,8 +10,8 @@ use openwave_core::{
     effects::{capture_channels, validate_raw_node},
     hardware_dsp::DspParameter,
     model::{
-        AppSnapshot, DeviceSetting, LanguagePreference, Lifecycle, NodeIdentity, PreferencesEdit,
-        Source, SourceKind, UnitId, UnitSnapshot,
+        AppSnapshot, AppearancePreference, DeviceSetting, LanguagePreference, Lifecycle,
+        NodeIdentity, PreferencesEdit, Source, SourceKind, UnitId, UnitSnapshot,
     },
     protocol::{ConnectedIdentity, KnobMode, device_for_capture},
 };
@@ -62,6 +62,7 @@ pub struct Sidebar {
     hidden_autostart: adw::SwitchRow,
     tray_color: adw::ComboRow,
     language: adw::ComboRow,
+    appearance: adw::ComboRow,
     info: adw::ExpanderRow,
     hardware_status: adw::ExpanderRow,
     hardware_meters: HardwareMeters,
@@ -424,6 +425,38 @@ impl Sidebar {
             .title(tr("settings-group"))
             .build();
         content.append(&settings);
+        let appearance_names = gtk::StringList::new(&[
+            &tr("settings-appearance-dark"),
+            &tr("settings-appearance-system"),
+            &tr("settings-appearance-light"),
+        ]);
+        let appearance = adw::ComboRow::builder()
+            .title(tr("settings-appearance"))
+            .model(&appearance_names)
+            .build();
+        appearance.set_widget_name("application-appearance");
+        settings.add(&appearance);
+        {
+            let interaction = interaction.clone();
+            let submit = submit.clone();
+            appearance.connect_selected_notify(move |row| {
+                if !interaction.accepting() {
+                    return;
+                }
+                let choice = match row.selected() {
+                    0 => AppearancePreference::Dark,
+                    1 => AppearancePreference::System,
+                    2 => AppearancePreference::Light,
+                    _ => return,
+                };
+                submit(AppCommand::SetPreferences {
+                    changes: PreferencesEdit {
+                        appearance: Some(choice),
+                        ..Default::default()
+                    },
+                });
+            });
+        }
         let autostart = adw::SwitchRow::builder()
             .title(tr("settings-autostart"))
             .subtitle(tr("settings-autostart-description"))
@@ -721,6 +754,7 @@ impl Sidebar {
             hidden_autostart,
             tray_color,
             language,
+            appearance,
             info,
             hardware_status,
             hardware_meters,
@@ -883,6 +917,13 @@ impl Sidebar {
             .set_sensitive(accepting && snapshot.autostart);
         self.tray_color.set_sensitive(accepting);
         self.language.set_sensitive(accepting);
+        self.appearance.set_sensitive(accepting);
+        self.appearance
+            .set_selected(match snapshot.preferences.appearance {
+                AppearancePreference::Dark => 0,
+                AppearancePreference::System => 1,
+                AppearancePreference::Light => 2,
+            });
         self.language
             .set_selected(match snapshot.preferences.language {
                 LanguagePreference::System => 0,
@@ -1152,7 +1193,7 @@ impl Sidebar {
 
     pub fn focus_settings(&self) {
         // The application reveals its existing split sidebar before this idle runs.
-        let row = self.tray_color.downgrade();
+        let row = self.appearance.downgrade();
         glib::idle_add_local_once(move || {
             if let Some(row) = row.upgrade() {
                 row.grab_focus();

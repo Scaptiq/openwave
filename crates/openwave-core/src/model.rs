@@ -733,6 +733,8 @@ pub struct Preferences {
     #[serde(default = "CompactWindowPreferences::horizontal")]
     pub compact_horizontal_window: CompactWindowPreferences,
     #[serde(default)]
+    pub appearance: AppearancePreference,
+    #[serde(default)]
     pub language: LanguagePreference,
     #[serde(default)]
     pub obs: ObsPreferences,
@@ -753,6 +755,7 @@ impl Default for Preferences {
             compact_horizontal: false,
             compact_vertical_window: CompactWindowPreferences::vertical(),
             compact_horizontal_window: CompactWindowPreferences::horizontal(),
+            appearance: AppearancePreference::Dark,
             language: LanguagePreference::System,
             obs: ObsPreferences::default(),
             extra: Map::new(),
@@ -806,6 +809,9 @@ impl Preferences {
             prefs.compact_horizontal_window =
                 serde_json::from_value::<CompactWindowPreferences>(value)?.normalized();
         }
+        if let Some(value) = map.remove("appearance") {
+            prefs.appearance = serde_json::from_value(value)?;
+        }
         if let Some(value) = map.remove("language") {
             prefs.language = serde_json::from_value(value)?;
         }
@@ -828,8 +834,18 @@ pub struct PreferencesEdit {
     pub compact_view: Option<CompactMixerView>,
     pub compact_vertical_window: Option<CompactWindowPreferences>,
     pub compact_horizontal_window: Option<CompactWindowPreferences>,
+    pub appearance: Option<AppearancePreference>,
     pub language: Option<LanguagePreference>,
     pub obs: Option<ObsPreferences>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppearancePreference {
+    #[default]
+    Dark,
+    System,
+    Light,
 }
 
 /// Connection preferences contain no credentials. Passwords belong to the

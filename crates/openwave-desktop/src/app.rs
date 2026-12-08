@@ -54,11 +54,6 @@ pub fn run(args: Vec<String>) -> i32 {
     let state_start = state.clone();
     let failed_start = failed.clone();
     application.connect_startup(move |application| {
-        // Keep the mixer and all Adwaita dialogs in the same dark appearance,
-        // including on desktops that do not expose a color-scheme preference.
-        application
-            .style_manager()
-            .set_color_scheme(adw::ColorScheme::ForceDark);
         let owner = application
             .dbus_connection()
             .and_then(|connection| connection.unique_name())
@@ -316,6 +311,7 @@ impl AppUi {
         }
         let icons = Rc::new(Icons::new(paths.clone()));
         let snapshot = handle.snapshot();
+        apply_appearance(&application, snapshot.preferences.appearance);
         i18n::select(snapshot.preferences.language);
         let ui = Rc::new_cyclic(|weak: &std::rc::Weak<Self>| {
             let target = weak.clone();
@@ -1316,6 +1312,7 @@ impl AppUi {
         }
     }
     fn refresh(self: &Rc<Self>, snapshot: Arc<AppSnapshot>) {
+        apply_appearance(&self.application, snapshot.preferences.appearance);
         let language_changed = i18n::select(snapshot.preferences.language);
         if language_changed
             || self.latest.borrow().preferences.layout != snapshot.preferences.layout
@@ -2117,6 +2114,18 @@ fn backup_recovery_preview_text(preview: &RecoveryPreview) -> String {
     )
 }
 
+fn apply_appearance(application: &adw::Application, preference: AppearancePreference) {
+    let scheme = match preference {
+        AppearancePreference::Dark => adw::ColorScheme::ForceDark,
+        AppearancePreference::System => adw::ColorScheme::Default,
+        AppearancePreference::Light => adw::ColorScheme::ForceLight,
+    };
+    let style = application.style_manager();
+    if style.color_scheme() != scheme {
+        style.set_color_scheme(scheme);
+    }
+}
+
 fn update_mixer_view_button(button: &gtk::Button, layout: MixerLayout) {
     let (icon, label) = match layout {
         MixerLayout::Matrix => ("view-restore-symbolic", "app-open-compact-mixer"),
@@ -2224,6 +2233,24 @@ mod tests {
         });
         until(rig, ui, || frames.get() >= 3);
         assert!(dialog.is_mapped());
+    }
+
+    fn save_screenshot(window: &adw::ApplicationWindow, name: &str) {
+        let Some(directory) = std::env::var_os("OPENWAVE_TEST_SCREENSHOT_DIR") else {
+            return;
+        };
+        let directory = std::path::PathBuf::from(directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let paintable = gtk::WidgetPaintable::new(Some(window));
+        let snapshot = gtk::Snapshot::new();
+        paintable.snapshot(&snapshot, window.width().into(), window.height().into());
+        let node = snapshot.to_node().expect("mapped window render node");
+        window
+            .renderer()
+            .expect("native window renderer")
+            .render_texture(&node, None)
+            .save_to_png(directory.join(name))
+            .expect("GTK test screenshot");
     }
 
     #[test]
@@ -2901,6 +2928,99 @@ mod tests {
 
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]
+    fn appearance_selector_applies_to_open_windows_and_persists_without_audio_changes() {
+        let (rig, ui) = fixture();
+        gtk::Settings::default()
+            .unwrap()
+            .set_gtk_enable_animations(false);
+        ui.activate();
+        until(&rig, &ui, || {
+            ui.main_presented.get() && !ui.render_pending.get()
+        });
+        WidgetExt::activate_action(&ui.window, "win.compact-vertical", None).unwrap();
+        let compact = ui.compact_mixer(MixerLayout::CompactVertical).unwrap();
+        until(&rig, &ui, || compact.window.is_mapped());
+        WidgetExt::activate_action(&ui.window, "win.settings", None).unwrap();
+        let row = descendants::<adw::ComboRow>(&ui.sidebar.borrow().widget)
+            .into_iter()
+            .find(|row| row.widget_name() == "application-appearance")
+            .expect("appearance preference row");
+        until(&rig, &ui, || {
+            row.is_mapped()
+                && row.is_sensitive()
+                && ui
+                    .sidebar
+                    .borrow()
+                    .widget
+                    .compute_bounds(&ui.window)
+                    .is_some_and(|bounds| {
+                        bounds.width() > 0.0
+                            && bounds.x() >= 0.0
+                            && bounds.x() + bounds.width() <= ui.window.width() as f32 + 1.0
+                    })
+        });
+        assert!(row.grab_focus());
+        assert_eq!(row.title(), tr("settings-appearance"));
+        assert_eq!(row.selected(), 0);
+
+        let before = rig.snapshot();
+        assert_eq!(before.preferences.appearance, AppearancePreference::Dark);
+        let style = ui.application.style_manager();
+        let display_style = adw::StyleManager::for_display(&WidgetExt::display(&ui.window));
+        assert_eq!(style.color_scheme(), adw::ColorScheme::ForceDark);
+        assert!(display_style.is_dark());
+        for (index, preference, scheme, dark, filename) in [
+            (
+                2,
+                AppearancePreference::Light,
+                adw::ColorScheme::ForceLight,
+                Some(false),
+                "appearance-light.png",
+            ),
+            (
+                1,
+                AppearancePreference::System,
+                adw::ColorScheme::Default,
+                None,
+                "appearance-system.png",
+            ),
+            (
+                0,
+                AppearancePreference::Dark,
+                adw::ColorScheme::ForceDark,
+                Some(true),
+                "appearance-dark.png",
+            ),
+        ] {
+            row.set_selected(index);
+            until(&rig, &ui, || {
+                ui.latest.borrow().preferences.appearance == preference
+                    && style.color_scheme() == scheme
+                    && !ui.render_pending.get()
+                    && dark.is_none_or(|dark| {
+                        display_style.is_dark() == dark
+                            && (ui.window.color().red() > 0.5) == dark
+                            && (compact.window.color().red() > 0.5) == dark
+                    })
+            });
+            assert_eq!(row.selected(), index);
+            assert!(compact.window.is_mapped());
+            let saved = std::fs::read(rig.paths().identity.join("ui-state.json")).unwrap();
+            let preferences = Preferences::from_value(serde_json::from_slice(&saved).unwrap());
+            assert_eq!(preferences.unwrap().appearance, preference);
+            save_screenshot(&ui.window, filename);
+        }
+        let after = rig.snapshot();
+        assert!(Arc::ptr_eq(&before.desired, &after.desired));
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(after.lifecycle, Lifecycle::Running);
+        assert_eq!(rig.shutdown_attempts(), 0);
+        compact.window.destroy();
+        ui.window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
     fn language_selector_rebuilds_english_german_english_without_restarting_runtime() {
         let (rig, ui) = fixture();
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
@@ -3034,24 +3154,10 @@ mod tests {
             assert_eq!(after.revision, before.revision);
             assert_eq!(rig.shutdown_attempts(), 0);
             assert!(ui.window.visible_dialog().is_none());
-            if let Some(directory) = std::env::var_os("OPENWAVE_TEST_SCREENSHOT_DIR") {
-                let directory = std::path::PathBuf::from(directory);
-                std::fs::create_dir_all(&directory).unwrap();
-                let paintable = gtk::WidgetPaintable::new(Some(&ui.window));
-                let snapshot = gtk::Snapshot::new();
-                paintable.snapshot(
-                    &snapshot,
-                    ui.window.width().into(),
-                    ui.window.height().into(),
-                );
-                let node = snapshot.to_node().expect("mapped window render node");
-                ui.window
-                    .renderer()
-                    .expect("native window renderer")
-                    .render_texture(&node, None)
-                    .save_to_png(directory.join(format!("language-{}.png", i18n::current().tag())))
-                    .expect("language UI screenshot");
-            }
+            save_screenshot(
+                &ui.window,
+                &format!("language-{}.png", i18n::current().tag()),
+            );
         }
         ui.window.destroy();
     }

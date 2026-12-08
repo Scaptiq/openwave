@@ -5,12 +5,12 @@
 }
 
 .openwave-mix-slider highlight {
-    background-color: #4ade80;
+    background-color: @success_color;
     border-radius: 4px;
 }
 
 .openwave-mix-slider:disabled highlight {
-    background-color: alpha(#4ade80, 0.35);
+    background-color: alpha(@success_color, 0.35);
 }
 
 .openwave-mix-slider slider {
