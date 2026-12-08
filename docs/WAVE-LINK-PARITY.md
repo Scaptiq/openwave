@@ -2522,3 +2522,15 @@ edits when activated. This follows the mix-scoped assignment workflow in
 The isolated CachyOS GTK test at `target/evidence/boundaries-integrated.wpDeDl`
 checked the selected mix, preservation of existing sends, and a pending edit
 that arrives while the chooser is open.
+
+## MK.2 control change probe
+
+`openwave-probe watch --mk2-controls` takes a read-only sample of the settings,
+headphones, monitor and status blocks on supported Wave XLR MK.2 firmware.
+It reports changed bytes after a complete sample and omits the identity block
+from the output. The ten CachyOS probe tests covered the existing commands,
+the new read sequence, firmware checks and incomplete transfers.
+
+The dial mode remains unmapped. A physical comparison can cycle the four dial
+modes using short presses while leaving all levels fixed, then check whether one
+byte follows both cycles and returns to its starting value. [Elgato's Wave XLR MK.2 controls guide](https://www.elgato.com/us/en/explorer/products/wave/wave-xlr-mk2-give-your-mic-superpowers/)

@@ -6,9 +6,10 @@ use crate::{
 };
 use clap::{Parser, Subcommand};
 use openwave_core::{
+    hardware_status,
     model::{OperationError, Result, UnitId},
     profiles::ProfileId,
-    protocol::{DOCK_BLOCKS, MAX_CONFIG_LEN, WAVE_XLR_MK2_BLOCKS},
+    protocol::{DOCK_BLOCKS, MAX_CONFIG_LEN, WAVE_XLR_MK2_BLOCKS, decode_wave_xlr_mk2_info},
 };
 use std::{
     io::{self, BufRead, Read, Write},
@@ -85,10 +86,13 @@ pub enum ProbeCommand {
         #[arg(long, default_value = "512", value_parser = length)]
         len: u16,
     },
-    /// Observe config byte changes until Ctrl+C; no writes.
+    /// Observe control byte changes until Ctrl+C; no writes.
     Watch {
         #[arg(long, default_value = "0.1", value_parser = interval)]
         interval: Duration,
+        /// Observe Wave XLR MK.2 settings, headphones, monitor and status together.
+        #[arg(long)]
+        mk2_controls: bool,
     },
     /// Dangerous real full-block write, including --noop. Never use to test phantom power.
     Poke {
@@ -106,15 +110,18 @@ impl ProbeCommand {
     /// Validate again for non-CLI callers, before any config read or write.
     pub fn validate(&self, profile: ProfileId) -> Result<()> {
         match self {
-            Self::Status | Self::Meters | Self::CaptureTap if profile != ProfileId::WaveXlrMk2 => {
-                Err(OperationError::invalid(
-                    "Telemetry decoding is only available for Wave XLR MK.2",
-                ))
-            }
+            Self::Status
+            | Self::Meters
+            | Self::CaptureTap
+            | Self::Watch {
+                mk2_controls: true, ..
+            } if profile != ProfileId::WaveXlrMk2 => Err(OperationError::invalid(
+                "Telemetry decoding is only available for Wave XLR MK.2",
+            )),
             Self::Dump { len: 0, .. } => Err(OperationError::invalid(
                 "USB read length must be in 1..65535",
             )),
-            Self::Watch { interval } if interval.is_zero() => {
+            Self::Watch { interval, .. } if interval.is_zero() => {
                 Err(OperationError::invalid("Watch interval must be positive"))
             }
             Self::Poke {
@@ -168,13 +175,36 @@ fn config_block(profile: ProfileId) -> (u16, usize) {
 }
 fn read_config(device: &mut dyn ProbeDevice, bytes: &mut [u8]) -> Result<()> {
     let (selector, expected) = config_block(device.profile());
-    let count = device.read_raw(selector, &mut bytes[..expected])?;
+    read_exact_block(device, "config", selector, &mut bytes[..expected])
+}
+fn read_exact_block(
+    device: &mut dyn ProbeDevice,
+    name: &str,
+    selector: u16,
+    bytes: &mut [u8],
+) -> Result<()> {
+    let expected = bytes.len();
+    let count = device.read_raw(selector, bytes)?;
     if count != expected {
         return Err(OperationError::unavailable(format!(
-            "USB config transfer returned {count} bytes; expected {expected}"
+            "USB {name} transfer returned {count} bytes; expected {expected}"
         )));
     }
     Ok(())
+}
+fn mk2_telemetry_firmware(device: &mut dyn ProbeDevice) -> Result<String> {
+    let mut identity = [0; 117];
+    let count = device.read_raw(0, &mut identity)?;
+    if count != identity.len() {
+        return Err(OperationError::unavailable("Incomplete MK.2 identity read"));
+    }
+    let info = decode_wave_xlr_mk2_info(&identity)?;
+    if !hardware_status::supported(device.profile(), &info.firmware) {
+        return Err(OperationError::invalid(
+            "Telemetry requires MK.2 firmware 1.0.15 or newer in the 1.x family",
+        ));
+    }
+    Ok(info.firmware)
 }
 pub fn execute(
     device: &mut dyn ProbeDevice,
@@ -188,18 +218,7 @@ pub fn execute(
     let primary = &mut primary[..config_block(device.profile()).1];
     match command {
         ProbeCommand::Status | ProbeCommand::Meters | ProbeCommand::CaptureTap => {
-            use openwave_core::{hardware_status, protocol::decode_wave_xlr_mk2_info};
-            let mut identity = [0; 117];
-            let count = device.read_raw(0, &mut identity)?;
-            if count != identity.len() {
-                return Err(OperationError::unavailable("Incomplete MK.2 identity read"));
-            }
-            let info = decode_wave_xlr_mk2_info(&identity)?;
-            if !hardware_status::supported(device.profile(), &info.firmware) {
-                return Err(OperationError::invalid(
-                    "Telemetry requires MK.2 firmware 1.0.15 or newer in the 1.x family",
-                ));
-            }
+            let firmware = mk2_telemetry_firmware(device)?;
             if matches!(command, ProbeCommand::CaptureTap) {
                 use openwave_core::capture_tap::{self, CaptureTap};
                 let mut bytes = [0; capture_tap::LENGTH];
@@ -210,7 +229,7 @@ pub fn execute(
                     ));
                 }
                 let tap = capture_tap::decode(&bytes)?;
-                writeln!(output, "Firmware: {}", info.firmware)?;
+                writeln!(output, "Firmware: {firmware}")?;
                 match tap {
                     CaptureTap::BeforeDsp => {
                         writeln!(output, "USB capture tap: before hardware DSP (0)")?
@@ -233,7 +252,7 @@ pub fn execute(
                 let level = |value: Option<f32>| {
                     value.map_or_else(|| "floor".to_owned(), |db| format!("{db:.2} dBFS"))
                 };
-                writeln!(output, "Firmware: {}", info.firmware)?;
+                writeln!(output, "Firmware: {firmware}")?;
                 for (name, pair) in [
                     ("Input", meters.input),
                     ("Headphones", meters.headphones),
@@ -270,7 +289,7 @@ pub fn execute(
                 return Err(OperationError::unavailable("Incomplete MK.2 status read"));
             }
             let status = hardware_status::decode(&bytes)?;
-            writeln!(output, "Firmware: {}", info.firmware)?;
+            writeln!(output, "Firmware: {firmware}")?;
             writeln!(
                 output,
                 "Microphone connected: {}",
@@ -345,14 +364,52 @@ pub fn execute(
                 return Err(error);
             }
         }
-        ProbeCommand::Watch { interval } => {
-            read_config(device, primary)?;
-            writeln!(
-                output,
-                "config: {} bytes — twiddle controls, Ctrl+C to stop\n{}",
-                primary.len(),
-                hexdump(primary)
-            )?;
+        ProbeCommand::Watch {
+            interval,
+            mk2_controls,
+        } => {
+            let firmware = if *mk2_controls {
+                Some(mk2_telemetry_firmware(device)?)
+            } else {
+                None
+            };
+            let (selector, length) = config_block(device.profile());
+            let blocks = if *mk2_controls {
+                WAVE_XLR_MK2_BLOCKS
+                    .into_iter()
+                    .filter(|&(_, selector, _)| selector != 0) // Keep identity out of the trace.
+                    .chain([("status", hardware_status::BLOCK, hardware_status::LENGTH)])
+                    .collect::<Vec<_>>()
+            } else {
+                vec![("config", selector, length)]
+            };
+            let mut previous = blocks
+                .iter()
+                .map(|&(_, _, length)| vec![0; length])
+                .collect::<Vec<_>>();
+            let mut current = previous.clone();
+            let mut read_sample = |sample: &mut [Vec<u8>]| -> Result<()> {
+                for (&(name, selector, _), bytes) in blocks.iter().zip(sample) {
+                    read_exact_block(device, name, selector, bytes)?;
+                }
+                Ok(())
+            };
+            read_sample(&mut previous)?;
+            if let Some(firmware) = firmware {
+                writeln!(output, "Firmware: {firmware}")?;
+                writeln!(
+                    output,
+                    "Watching settings, headphones, monitor and status; Ctrl+C to stop"
+                )?;
+            } else {
+                let config = &previous[0];
+                writeln!(
+                    output,
+                    "config: {} bytes — twiddle controls, Ctrl+C to stop\n{}",
+                    config.len(),
+                    hexdump(config)
+                )?;
+            }
             output.flush()?;
             while !cancelled.load(Ordering::Acquire) {
                 let start = Instant::now();
@@ -366,20 +423,26 @@ pub fn execute(
                 if cancelled.load(Ordering::Acquire) {
                     break;
                 }
-                let mut current = [0; MAX_CONFIG_LEN];
-                let current = &mut current[..primary.len()];
-                read_config(device, current)?;
-                if current != primary {
+                read_sample(&mut current)?;
+                if current != previous {
                     let stamp = glib::DateTime::now_local()
                         .and_then(|d| d.format("%H:%M:%S"))
                         .map_err(|e| OperationError::unavailable(e.to_string()))?;
-                    for (off, (a, b)) in primary.iter().zip(current.iter()).enumerate() {
-                        if a != b {
-                            writeln!(output, "{stamp}  off {off:2}: {a:02x} -> {b:02x}")?;
+                    for (&(name, selector, _), (before, after)) in
+                        blocks.iter().zip(previous.iter().zip(&current))
+                    {
+                        for (off, (a, b)) in before.iter().zip(after).enumerate() {
+                            if a != b {
+                                write!(output, "{stamp}  ")?;
+                                if *mk2_controls {
+                                    write!(output, "{name} (0x{selector:04X}) ")?;
+                                }
+                                writeln!(output, "off {off:2}: {a:02x} -> {b:02x}")?;
+                            }
                         }
                     }
                     output.flush()?;
-                    primary.copy_from_slice(current);
+                    std::mem::swap(&mut previous, &mut current);
                 }
             }
         }

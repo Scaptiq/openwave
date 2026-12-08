@@ -4,7 +4,11 @@ use openwave_core::{
     profiles::ProfileId,
 };
 use openwave_runtime::probe::{Args, ProbeCommand, ProbeDevice, execute};
-use std::{io::Cursor, sync::atomic::AtomicBool, time::Duration};
+use std::{
+    io::Cursor,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 struct Device {
     profile: ProfileId,
     selectors: Vec<u16>,
@@ -15,6 +19,96 @@ struct Device {
     fail_read: bool,
     fail_write: bool,
     mismatch: bool,
+}
+
+#[test]
+fn mk2_control_watch_reads_only_known_blocks_and_traces_complete_changes() {
+    struct ControlDevice<'a> {
+        profile: ProfileId,
+        version: [u8; 3],
+        calls: Vec<(u16, usize)>,
+        short: Option<(usize, u16)>,
+        cancelled: &'a AtomicBool,
+    }
+    impl ProbeDevice for ControlDevice<'_> {
+        fn profile(&self) -> ProfileId {
+            self.profile
+        }
+        fn read_raw(&mut self, selector: u16, bytes: &mut [u8]) -> Result<usize> {
+            self.calls.push((selector, bytes.len()));
+            bytes.fill(0);
+            if selector == 0 {
+                assert_eq!(bytes.len(), 117);
+                bytes[5..8].copy_from_slice(&self.version);
+                bytes[35..41].copy_from_slice(b"SECRET");
+                return Ok(bytes.len() - usize::from(self.short == Some((0, 0))));
+            }
+            let sample = (self.calls.len() - 2) / 4;
+            match selector {
+                4 if sample == 1 => bytes[8] = 0x11,
+                1 if sample == 1 => bytes[4] = 0x05,
+                6 if sample == 2 => self.cancelled.store(true, Ordering::Release),
+                4 | 5 | 1 | 6 => {}
+                _ => panic!("unexpected block"),
+            }
+            Ok(bytes.len() - usize::from(self.short == Some((sample, selector))))
+        }
+        fn write_config(&mut self, _: &[u8]) -> Result<()> {
+            panic!("control watch must never write")
+        }
+    }
+    let command = Args::try_parse_from(["probe", "watch", "--mk2-controls", "--interval", "0.001"])
+        .unwrap()
+        .command;
+    let blocks = [(4, 38), (5, 2), (1, 6), (6, 17)];
+    for (profile, version, short, expected_calls, success) in [
+        (ProfileId::WaveXlrMk2, [1, 0, 15], None, 13, true),
+        (ProfileId::XlrDockMk2, [1, 0, 15], None, 0, false),
+        (ProfileId::WaveXlrMk2, [1, 0, 14], None, 1, false),
+        (ProfileId::WaveXlrMk2, [2, 0, 0], None, 1, false),
+        (ProfileId::WaveXlrMk2, [1, 0, 15], Some((0, 0)), 1, false),
+        (ProfileId::WaveXlrMk2, [1, 0, 15], Some((0, 6)), 5, false),
+        (ProfileId::WaveXlrMk2, [1, 0, 15], Some((1, 6)), 9, false),
+    ] {
+        let cancelled = AtomicBool::new(false);
+        let mut device = ControlDevice {
+            profile,
+            version,
+            calls: vec![],
+            short,
+            cancelled: &cancelled,
+        };
+        let mut output = Vec::new();
+        let result = execute(
+            &mut device,
+            &command,
+            &mut Cursor::new(""),
+            &mut output,
+            &cancelled,
+        );
+        assert_eq!(result.is_ok(), success);
+        assert_eq!(
+            device.calls,
+            std::iter::once((0, 117))
+                .chain(blocks.into_iter().cycle())
+                .take(expected_calls)
+                .collect::<Vec<_>>(),
+        );
+        let output = String::from_utf8(output).unwrap();
+        assert!(!output.contains("SECRET"));
+        if success {
+            assert!(output.contains("Firmware: 1.0.15"));
+            assert!(output.contains("settings (0x0004) off  8: 00 -> 11"));
+            assert!(output.contains("settings (0x0004) off  8: 11 -> 00"));
+            assert!(output.contains("monitor (0x0001) off  4: 00 -> 05"));
+            assert!(output.contains("monitor (0x0001) off  4: 05 -> 00"));
+        } else if short == Some((1, 6)) {
+            assert!(output.contains("Firmware: 1.0.15"));
+            assert!(!output.contains(" -> "), "discard the incomplete sample");
+        } else {
+            assert!(output.is_empty(), "report only after a complete baseline");
+        }
+    }
 }
 
 #[test]
@@ -461,7 +555,7 @@ fn cli_rejects_invalid_ranges_conflicts_and_nonfinite_intervals_without_io() {
     ));
     let args = Args::try_parse_from(["openwave-probe", "watch"]).unwrap();
     assert!(
-        matches!(args.command, ProbeCommand::Watch { interval } if interval == Duration::from_millis(100))
+        matches!(args.command, ProbeCommand::Watch { interval, mk2_controls: false } if interval == Duration::from_millis(100))
     );
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_openwave-probe"))
         .env_clear()
@@ -509,6 +603,7 @@ fn dock_dump_uses_known_blocks_and_poke_preserves_primary_settings() {
         &mut device,
         &ProbeCommand::Watch {
             interval: Duration::from_millis(1),
+            mk2_controls: false,
         },
         &mut Cursor::new(""),
         &mut output,
@@ -529,6 +624,7 @@ fn dock_dump_uses_known_blocks_and_poke_preserves_primary_settings() {
             &mut device,
             ProbeCommand::Watch {
                 interval: Duration::from_millis(1),
+                mk2_controls: false,
             },
             ""
         )
