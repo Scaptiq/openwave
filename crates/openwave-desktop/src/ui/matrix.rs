@@ -224,6 +224,59 @@ impl MatrixView {
         listening_output.update_property(&[gtk::accessible::Property::Label(&tr(
             "matrix-listening-output",
         ))]);
+        // The default popup exposes the label but can leave its selectable
+        // row unnamed. Keep the visual and accessible names in sync on bind.
+        let output_rows = gtk::SignalListItemFactory::new();
+        // The popup has its own selection while navigating. Compare item
+        // identity against the dropdown's committed selection for the check.
+        let committed_item = gtk::PropertyExpression::new(
+            gtk::DropDown::static_type(),
+            Some(gtk::ObjectExpression::new(&listening_output)),
+            "selected-item",
+        );
+        let row_item = gtk::PropertyExpression::new(
+            gtk::ListItem::static_type(),
+            gtk::Expression::NONE,
+            "item",
+        );
+        let check_opacity = gtk::ClosureExpression::new::<f64>(
+            [committed_item, row_item],
+            glib::closure_local!(|_row: glib::Object,
+                                  committed: Option<glib::Object>,
+                                  item: Option<glib::Object>| {
+                if item.is_some() && committed == item {
+                    1.0
+                } else {
+                    0.0
+                }
+            }),
+        );
+        output_rows.connect_setup(move |_, object| {
+            let row = object.downcast_ref::<gtk::ListItem>().unwrap();
+            let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            content.append(&gtk::Label::builder().xalign(0.0).build());
+            let check = gtk::Image::builder()
+                .icon_name("object-select-symbolic")
+                .accessible_role(gtk::AccessibleRole::Presentation)
+                .opacity(0.0)
+                .build();
+            check_opacity.bind(&check, "opacity", Some(row));
+            content.append(&check);
+            row.set_child(Some(&content));
+        });
+        output_rows.connect_bind(|_, object| {
+            let row = object.downcast_ref::<gtk::ListItem>().unwrap();
+            let item = row.item().and_downcast::<gtk::StringObject>().unwrap();
+            let label = row
+                .child()
+                .and_then(|content| content.first_child())
+                .and_downcast::<gtk::Label>()
+                .unwrap();
+            let name = item.string();
+            label.set_label(&name);
+            row.set_accessible_label(&name);
+        });
+        listening_output.set_list_factory(Some(&output_rows));
         listening_toolbar.append(&listening_output);
         let smart_switch_body = gtk::Box::new(gtk::Orientation::Vertical, 0);
         padding(&smart_switch_body, 8, 8);

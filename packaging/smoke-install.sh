@@ -531,9 +531,9 @@ exercise_smart_switch() {
     /smoke-control fixture-output secondary > /work/evidence/fixture-output-secondary-module.txt
     assert_state '.smart_switch.enabled and .outputs.personal == "fixture_output_secondary"'
     /smoke-control record fixture_output_secondary /work/evidence/smart-switch-replug.f32 0.00025
-    # GTK's internal drop-down rows have no stable accessible names on all
-    # supported versions. The isolated GTK test covers manual row selection.
-    /smoke-control action set-listening-output "'fixture_output_secondary'"
+    # Open the real GtkDropDown with a pointer gesture and select its popup row.
+    /smoke-control ui pointer 'Smart Switch — Fixture Secondary Output' 'combo box'
+    /smoke-control ui choose 'Fixture Secondary Output'
     assert_state '.smart_switch.enabled == false and .outputs.personal == "fixture_output_secondary"'
     /smoke-control ui click 'Personal output' 'toggle button'
     /smoke-control ui click 'Not monitored' 'check box'

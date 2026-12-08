@@ -1369,16 +1369,71 @@ fn accessible_activate(bus: &gio::DBusConnection, destination: &str, path: &str)
     }
     Err(format!("Accessible has no unique click/activate/press action: {actions:?}").into())
 }
+fn accessible_pointer_click(
+    bus: &gio::DBusConnection,
+    destination: &str,
+    path: &str,
+    name: &str,
+) -> Result {
+    // GTK exposes its widgets in window coordinates. Resolve the real X11
+    // window so the pointer also lands correctly when that window is moved.
+    const WINDOW_COORDINATES: u32 = 1;
+    let (x, y, width, height) = wait_for("mapped accessible bounds", || {
+        let ((x, y, width, height),) = call(
+            bus,
+            destination,
+            path,
+            "org.a11y.atspi.Component",
+            "GetExtents",
+            Some(&(WINDOW_COORDINATES,).to_variant()),
+        )?
+        .get::<((i32, i32, i32, i32),)>()
+        .ok_or("Invalid accessible bounds")?;
+        if width <= 0 || height <= 0 {
+            return Err(
+                format!("Empty accessible bounds for {path}: {x},{y} {width}x{height}").into(),
+            );
+        }
+        Ok((x, y, width, height))
+    })?;
+    let windows = command(
+        "xdotool",
+        &["search", "--onlyvisible", "--name", "^OpenWave$"],
+    )?;
+    let mut windows = windows.split_whitespace();
+    let window = windows.next().ok_or("No visible OpenWave X11 window")?;
+    if windows.next().is_some() {
+        return Err("More than one visible OpenWave X11 window".into());
+    }
+    let center_x = x.checked_add(width / 2).ok_or("Accessible X overflow")?;
+    let center_y = y.checked_add(height / 2).ok_or("Accessible Y overflow")?;
+    eprintln!(
+        "Pointer click {name:?} {path}: window {window}, bounds {x},{y} {width}x{height}, center {center_x},{center_y}"
+    );
+    command(
+        "xdotool",
+        &[
+            "mousemove",
+            "--window",
+            window,
+            &center_x.to_string(),
+            &center_y.to_string(),
+            "click",
+            "1",
+        ],
+    )?;
+    Ok(())
+}
 fn ui(operation: &str, name: &str, value: Option<&str>) -> Result {
     ui_inner(operation, name, value)
         .map_err(|error| format!("UI {operation} {name:?}: {error}").into())
 }
 fn ui_inner(operation: &str, name: &str, value: Option<&str>) -> Result {
     let bus = accessibility_bus()?;
-    let role = if matches!(operation, "click" | "focus") {
-        value
-    } else {
-        None
+    let role = match operation {
+        "click" | "focus" | "pointer" => value,
+        "choose" => Some("list item"),
+        _ => None,
     };
     let (destination, path, actual_role) = wait_for("real accessible widget", || {
         let (destination, path) = accessible_find(&bus, name, operation == "dump", role)?;
@@ -1401,6 +1456,28 @@ fn ui_inner(operation: &str, name: &str, value: Option<&str>) -> Result {
     })?;
     match operation {
         "dump" => {}
+        "pointer" => accessible_pointer_click(&bus, &destination, &path, name)?,
+        "choose" => {
+            // GtkDropDown keeps its own popup selection. AT-SPI SelectChild
+            // may highlight the choice without committing it to the control.
+            let (index,) = call(
+                &bus,
+                &destination,
+                &path,
+                "org.a11y.atspi.Accessible",
+                "GetIndexInParent",
+                None,
+            )?
+            .get::<(i32,)>()
+            .ok_or("Invalid popup choice index")?;
+            if !(0..64).contains(&index) {
+                return Err(format!("Popup choice index outside smoke bound: {index}").into());
+            }
+            let mut keys = vec!["key", "--clearmodifiers", "Home"];
+            keys.extend(std::iter::repeat_n("Down", index as usize));
+            keys.push("Return");
+            command("xdotool", &keys)?;
+        }
         "focus" => {
             for _ in 0..64 {
                 let (destination, path) = accessible_find(&bus, name, false, role)?;

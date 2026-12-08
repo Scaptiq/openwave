@@ -2203,6 +2203,13 @@ preferred, fallback, and recovered outputs. The installed manual action
 disabled Smart Switch while retaining the same selected output. The GTK
 regression separately exercised the dropdown choice.
 
+The listening-output dropdown now gives each selectable row an accessible
+name and keeps the check mark beside the committed output. The installed
+smoke opens the real dropdown and chooses the named output by keyboard,
+then verifies that manual selection disables Smart Switch and that switching
+off monitoring yields silence. The installed CachyOS case passed at
+`target/evidence/goal-native-ui.o5WUS6/smart-switch`.
+
 ## Opt-in Wave Cast PCM diagnosis
 
 `OPENWAVE_WAVECAST_PCM_DIAGNOSTICS=1` retains bounded per-lane events at PCM
