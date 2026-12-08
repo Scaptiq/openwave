@@ -1311,6 +1311,12 @@ struct Reconciled {
     silence_blocked: HashSet<SourceId>,
     mix_publications: IndexMap<MixId, NodeIdentity>,
 }
+#[derive(Clone)]
+struct MovedStream {
+    original: Option<String>,
+    intake: String,
+    absent_once: bool,
+}
 struct Reconciler {
     backend: Box<dyn GraphBackend>,
     readiness: CaptureReadiness,
@@ -1335,7 +1341,7 @@ struct Reconciler {
     plugin_retry: HashMap<SourceId, (plugins::Spec, Instant)>,
     effect_retry: HashMap<SourceId, (EffectSpec, Instant)>,
     masters: HashMap<MixId, Master>,
-    moved: HashMap<NodeIdentity, Option<String>>,
+    moved: HashMap<NodeIdentity, MovedStream>,
     pending_masters: Vec<(MixId, NodeIdentity, f64, bool)>,
     graph_trace: Option<GraphTrace>,
 }
@@ -2653,11 +2659,19 @@ impl Reconciler {
                     if stream.sink.as_deref() != Some(&name) {
                         match self.backend.move_stream(stream, &name) {
                             Ok(()) => {
-                                self.moved
+                                let moved = self
+                                    .moved
                                     .entry(stream.identity.clone())
-                                    .or_insert_with(|| {
-                                        stream.sink.clone().filter(|s| !s.starts_with("openwave_"))
+                                    .or_insert_with(|| MovedStream {
+                                        original: stream
+                                            .sink
+                                            .clone()
+                                            .filter(|s| !s.starts_with("openwave_")),
+                                        intake: name.clone(),
+                                        absent_once: false,
                                     });
+                                moved.intake.clone_from(&name);
+                                moved.absent_once = false;
                             }
                             Err(error) => errors.push(issue(
                                 format!("stream:{}", stream.identity.object_serial),
@@ -2858,7 +2872,7 @@ impl Reconciler {
             self.drop_route(&key)?;
         }
         let kept = wanted_sinks.clone();
-        wanted_sinks.extend(self.restore_streams(graph, &wanted_moves, &kept, errors));
+        wanted_sinks.extend(self.restore_streams(graph, &wanted_moves, &kept, errors, true));
         self.cleanup_sinks(&wanted_sinks, errors, 1)?;
         Ok(Reconciled {
             silence_blocked,
@@ -2871,12 +2885,13 @@ impl Reconciler {
         wanted: &HashMap<NodeIdentity, String>,
         kept: &HashSet<String>,
         errors: &mut Vec<OperationIssue>,
+        attempt_move: bool,
     ) -> HashSet<String> {
         let mut retained = HashSet::new();
         let mut moved: Vec<_> = self
             .moved
             .iter()
-            .map(|(id, sink)| (id.clone(), sink.clone()))
+            .map(|(id, moved)| (id.clone(), Some(moved.clone())))
             .collect();
         // Stream restore can place a stream on an owned sink without an OpenWave move.
         // It has no recorded original, but must not keep a released sink alive.
@@ -2892,21 +2907,43 @@ impl Reconciler {
                 })
                 .map(|s| (s.identity.clone(), None)),
         );
-        for (identity, original) in moved {
+        for (identity, previous) in moved {
             if wanted.contains_key(&identity) {
                 continue;
             }
             let Some(stream) = graph.streams.iter().find(|s| s.identity == identity) else {
-                self.moved.remove(&identity);
+                if let Some(record) = self.moved.get_mut(&identity) {
+                    let absent = graph.identity(&identity).is_none();
+                    if absent && record.absent_once {
+                        self.moved.remove(&identity);
+                    } else {
+                        record.absent_once = absent;
+                        retained.insert(record.intake.clone());
+                    }
+                }
                 continue;
             };
-            let Some(intake) = stream.sink.as_deref().filter(|s| {
-                s.starts_with("openwave_src_")
-                    || (self.sinks.contains_key(*s) && !kept.contains(*s))
-            }) else {
-                self.moved.remove(&identity);
+            if let Some(record) = self.moved.get_mut(&identity) {
+                record.absent_once = false;
+            }
+            let Some(intake) = stream.sink.as_deref() else {
+                if let Some(record) = previous {
+                    retained.insert(record.intake);
+                }
                 continue;
             };
+            if !(intake.starts_with("openwave_src_")
+                || (self.sinks.contains_key(intake) && !kept.contains(intake)))
+            {
+                // Retain the original until the final empty-intake check can
+                // also rule out a stream that returned between observations.
+                if previous.is_some_and(|record| {
+                    kept.contains(&record.intake) || !self.sinks.contains_key(&record.intake)
+                }) {
+                    self.moved.remove(&identity);
+                }
+                continue;
+            }
             // Never restore a stream out of another owner's replacement intake.
             let proven = self.sinks.get(intake).is_some_and(|handle| {
                 graph.cookie == handle.cookie && graph.owned(intake, &handle.owner).is_some()
@@ -2916,8 +2953,13 @@ impl Reconciler {
                 retained.insert(intake.into());
                 continue;
             }
-            let target = original
-                .as_deref()
+            retained.insert(intake.into());
+            if !attempt_move {
+                continue;
+            }
+            let target = previous
+                .as_ref()
+                .and_then(|record| record.original.as_deref())
                 .filter(|s| {
                     !s.starts_with("openwave_")
                         && graph.outputs.iter().filter(|o| o.node_name == *s).count() == 1
@@ -2952,10 +2994,18 @@ impl Reconciler {
                 .and_then(|target| self.backend.move_stream(stream, &target));
             match result {
                 Ok(()) => {
-                    self.moved.remove(&identity);
+                    // A successful Pulse request acknowledges the move, but
+                    // the session policy may not have settled its route yet.
+                    let record = self.moved.entry(identity).or_insert_with(|| MovedStream {
+                        original: None,
+                        intake: intake.into(),
+                        absent_once: false,
+                    });
+                    if record.intake != intake {
+                        record.intake = intake.into();
+                    }
                 }
                 Err(error) => {
-                    retained.insert(intake.into());
                     errors.push(issue(
                         format!("stream:{}", identity.object_serial),
                         format!("{} remains on {intake}: {error}", stream.app_name),
@@ -2998,7 +3048,7 @@ impl Reconciler {
         wanted: &HashSet<String>,
         errors: &mut Vec<OperationIssue>,
         attempts: usize,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let removed: Vec<_> = self
             .removed
             .iter()
@@ -3039,6 +3089,7 @@ impl Reconciler {
             self.removed.remove(&name);
             self.persistent.remove(&name);
         }
+        let mut occupied = false;
         let stale: Vec<_> = self
             .sinks
             .iter()
@@ -3062,6 +3113,7 @@ impl Reconciler {
                     .map(|s| s.app_name.as_str())
                     .collect();
                 if !held.is_empty() {
+                    occupied = true;
                     errors.push(issue(
                         &name,
                         format!(
@@ -3069,6 +3121,11 @@ impl Reconciler {
                             held.join(", ")
                         ),
                     ));
+                    continue;
+                }
+                if current.incoming_links(node.id).next().is_some() {
+                    occupied = true;
+                    errors.push(issue(&name, "Intake still has native input links"));
                     continue;
                 }
                 if let Err(error) = self.backend.unload_module(handle.module) {
@@ -3080,8 +3137,9 @@ impl Reconciler {
                 continue;
             }
             self.sinks.remove(&name);
+            self.moved.retain(|_, record| record.intake != name);
         }
-        Ok(())
+        Ok(occupied)
     }
     fn mix_node<'a>(&self, graph: &'a GraphSnapshot, mix: &Mix) -> Option<&'a GraphNode> {
         let node = graph.node(&mix.sink)?;
@@ -3214,9 +3272,12 @@ impl Reconciler {
                     .join("; "),
             ));
         }
-        let mut retained = HashSet::new();
+        // Shutdown never removes persistent definitions, only proven runtime modules.
+        self.removed.clear();
+        let wanted = HashMap::new();
+        let kept = HashSet::new();
         let mut restoration_errors = Vec::new();
-        for _ in 0..3 {
+        for attempt in 0..=CLEANUP_ATTEMPTS {
             let graph = match self.fresh_cleanup_graph(CLEANUP_ATTEMPTS) {
                 Ok(graph) => graph,
                 Err(error) => {
@@ -3230,22 +3291,41 @@ impl Reconciler {
                     ));
                 }
             };
-            restoration_errors.clear();
-            retained = self.restore_streams(
-                &graph,
-                &HashMap::new(),
-                &HashSet::new(),
-                &mut restoration_errors,
-            );
-            if retained.is_empty() {
-                break;
+            // After the final move request, reserve one observation for
+            // verification so its acknowledgement cannot end cleanup early.
+            let attempt_move = attempt < CLEANUP_ATTEMPTS;
+            let mut observed_errors = Vec::new();
+            let retained =
+                self.restore_streams(&graph, &wanted, &kept, &mut observed_errors, attempt_move);
+            if attempt_move || retained.is_empty() {
+                restoration_errors = observed_errors;
+            } else {
+                restoration_errors.extend(observed_errors);
             }
-        }
-        errors.extend(restoration_errors);
-        // Shutdown never removes persistent definitions, only proven runtime modules.
-        self.removed.clear();
-        if let Err(error) = self.cleanup_sinks(&retained, &mut errors, CLEANUP_ATTEMPTS) {
-            errors.push(issue("cleanup", error));
+            if retained.is_empty() || !attempt_move {
+                let mut cleanup_errors = Vec::new();
+                let occupied =
+                    match self.cleanup_sinks(&retained, &mut cleanup_errors, CLEANUP_ATTEMPTS) {
+                        Ok(occupied) => occupied,
+                        Err(error) => {
+                            cleanup_errors.push(issue("cleanup", error));
+                            false
+                        }
+                    };
+                if !occupied || !attempt_move {
+                    let mut retained: Vec<_> = retained.into_iter().collect();
+                    retained.sort_unstable();
+                    restoration_errors.extend(
+                        retained
+                            .into_iter()
+                            .map(|name| issue(name, "Waiting for confirmed stream restoration")),
+                    );
+                    errors.extend(restoration_errors);
+                    errors.extend(cleanup_errors);
+                    break;
+                }
+            }
+            thread::sleep(CLEANUP_SETTLE);
         }
         if errors.is_empty() {
             Ok(())

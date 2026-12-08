@@ -70,6 +70,9 @@ struct World {
     fail_write: bool,
     fail_links: usize,
     fail_moves: usize,
+    defer_moves: usize,
+    move_requests: Vec<(u32, String)>,
+    omit_stream_once: Option<u32>,
     fail_levels: usize,
     fail_volumes: usize,
     level_calls: usize,
@@ -301,7 +304,11 @@ impl GraphBackend for FakeBackend {
             }
             Err(failed())
         } else {
-            w.snapshot()
+            let mut graph = w.snapshot()?;
+            if let Some(omitted) = w.omit_stream_once.take() {
+                graph.streams.retain(|stream| stream.node_id != omitted);
+            }
+            Ok(graph)
         }
     }
     fn write_definitions(&mut self, mixes: &Mixes) -> Result<()> {
@@ -342,6 +349,11 @@ impl GraphBackend for FakeBackend {
             return Err(failed());
         }
         let index = stream.pulse_index.ok_or_else(failed)?;
+        w.move_requests.push((index, sink.into()));
+        if w.defer_moves > 0 {
+            w.defer_moves -= 1;
+            return Ok(());
+        }
         let sink_index = w.sinks.get(sink).ok_or_else(failed)?["index"].clone();
         w.inputs.get_mut(&index).ok_or_else(failed)?["sink"] = sink_index;
         w.mutations += 1;
@@ -2717,6 +2729,87 @@ fn shutdown_releases_foreign_stream_that_landed_on_an_intake() {
     assert_eq!(w.destination(claimed), Some("headphones"));
     assert_eq!(w.destination(foreign), Some("headphones"));
     assert!(!w.sinks.contains_key("openwave_src_music"));
+}
+
+#[test]
+fn shutdown_verifies_an_acknowledged_restore_after_an_omitted_stream() {
+    let mut f = Fixture::quiet();
+    let stream = {
+        let mut world = f.world.lock().unwrap();
+        world.sink("speakers", None, None);
+        world.stream("Music", "Music", "speakers")
+    };
+    f.app("music", "Music");
+    f.converge(|world| world.destination(stream) == Some("openwave_src_music"));
+    f.observation(|observation| observation.revision == f.revision);
+    {
+        let mut world = f.world.lock().unwrap();
+        world.move_requests.clear();
+        world.omit_stream_once = Some(stream);
+        world.defer_moves = 1;
+    }
+
+    f.mixer.stop().unwrap();
+    let world = f.world.lock().unwrap();
+    assert_eq!(
+        world.move_requests,
+        [(stream, "speakers".into()), (stream, "speakers".into())]
+    );
+    assert_eq!(world.destination(stream), Some("speakers"));
+    assert!(!world.sinks.contains_key("openwave_src_music"));
+}
+
+#[test]
+fn shutdown_retains_an_occupied_intake_and_original_after_acknowledged_moves() {
+    let mut f = Fixture::quiet();
+    let stream = {
+        let mut world = f.world.lock().unwrap();
+        world.sink("speakers", None, None);
+        world.stream("Music", "Music", "speakers")
+    };
+    f.app("music", "Music");
+    f.converge(|world| world.destination(stream) == Some("openwave_src_music"));
+    f.observation(|observation| observation.revision == f.revision);
+    let module = {
+        let mut world = f.world.lock().unwrap();
+        let intake = world.node_id("openwave_src_music").unwrap();
+        let module = world
+            .modules
+            .iter()
+            .find_map(|(&module, &node)| (node == intake).then_some(module))
+            .unwrap();
+        world.move_requests.clear();
+        world.defer_moves = usize::MAX;
+        module
+    };
+
+    let error = f.mixer.stop().unwrap_err().to_string();
+    assert!(
+        error.contains("Waiting for confirmed stream restoration"),
+        "{error}"
+    );
+    {
+        let mut world = f.world.lock().unwrap();
+        assert_eq!(world.move_requests.len(), 3);
+        assert!(
+            world
+                .move_requests
+                .iter()
+                .all(|(id, sink)| *id == stream && sink == "speakers")
+        );
+        assert_eq!(world.destination(stream), Some("openwave_src_music"));
+        assert!(!world.unloads.contains(&module));
+        world.defer_moves = 0;
+    }
+
+    f.mixer.stop().unwrap();
+    let world = f.world.lock().unwrap();
+    assert_eq!(
+        world.move_requests.last(),
+        Some(&(stream, "speakers".into()))
+    );
+    assert_eq!(world.destination(stream), Some("speakers"));
+    assert!(world.unloads.contains(&module));
 }
 
 #[test]

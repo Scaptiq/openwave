@@ -2523,6 +2523,15 @@ The isolated CachyOS GTK test at `target/evidence/boundaries-integrated.wpDeDl`
 checked the selected mix, preservation of existing sends, and a pending edit
 that arrives while the chooser is open.
 
+The picker uses native buttons with source names and full-name tooltips. Its
+minimum width leaves room for labels independently of the mix-card button.
+The GTK regression also checks the allocated width, short labels without
+ellipsis, initial focus and activation without a routing change on focus alone.
+In the installed smoke at
+`target/evidence/mix-source-installed.lTcG1Z/installed`, choosing Music in
+Record's menu published continuous stereo PCM at the expected level.
+Personal kept its existing 40% send and Record stayed unmonitored.
+
 ## MK.2 control change probe
 
 `openwave-probe watch --mk2-controls` takes a read-only sample of the settings,
@@ -2558,3 +2567,43 @@ With just the native taps and the app trace
 complete PCM and clock ranges. Fourteen strict receive-channel checks failed.
 The [PipeWire stream clock](https://docs.pipewire.org/structpw__time.html)
 identifies where the audio passed each graph boundary.
+
+One scored 256-frame dropout matched byte for byte before the mix, at the
+published source one quantum later, and in the strict recorder. The native
+callbacks carried continuous graph ticks. The retained app trace shows no
+replacement run or stalled write at that time. Some low-lead observations
+rolled out of its history, so playback buffering and native receive scheduling
+remain possible upstream causes. On the other observed lane, two later
+app-generated replacement runs appeared at both native taps with the same
+length.
+
+A prototype checked the already-queued QUIC datagrams before consuming an
+empty receiver slot during an ordinary timer wake. The second prototype run
+confirmed that this admitted five due packets across both peers. The installed
+one-lane GTK case passed, but the prototype's runs failed 20 and 16 of 20 strict
+receive-channel checks. The matching fixture with the existing receive policy
+failed 14 and 10. Route-gate durations varied between runs. The prototype was
+left out of the release. The evidence is in
+`target/evidence/wavecast-ready-packet.hrSHwZ` and
+`target/evidence/ready-packet-repeat.x9WJTL`.
+
+## Stream restoration when closing the mixer
+
+The CachyOS recording smoke at
+`target/evidence/mix-source-installed.1Rk4QH/installed` delivered the expected
+stereo PCM and then reported an occupied mixer intake when OpenWave closed.
+Its final graph showed the fixture stream still linked to that intake.
+
+The mixer now keeps the stream's original destination until it observes the
+restored route. Shutdown retries within a bounded interval and takes a fresh
+observation after the last move request. A fresh owner and occupancy check
+still protects the intake, including active native links that lack a matching
+Pulse stream row. All 69 CachyOS routing tests passed. The added cases cover a
+first scan with a missing Pulse row, delayed move confirmation and an occupied
+intake after repeated acknowledged moves. They verify that retries keep the
+original output even when it differs from the current default.
+
+The rebuilt installed recording smoke at
+`target/evidence/source-and-shutdown.Fw8ZuQ/audio-flow-recording` delivered
+stereo PCM, detected the client joining and leaving, and closed OpenWave with
+the fixture sender still playing.

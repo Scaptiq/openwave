@@ -1769,14 +1769,12 @@ impl MatrixState {
     }
 
     fn build_mix_source_picker(self: &Rc<Self>, mix: &MixId) -> gtk::MenuButton {
-        let choices = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .build();
-        choices.add_css_class("boxed-list");
-        let empty = gtk::Label::builder().wrap(true).build();
+        const PICKER_WIDTH: i32 = 240;
+        let choices = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        choices.add_css_class("card");
+        let empty = gtk::Label::builder().wrap(true).max_width_chars(28).build();
         padding(&empty, 12, 12);
         empty.add_css_class("dim-label");
-        choices.set_placeholder(Some(&empty));
 
         let level = gtk::Label::builder()
             .label(tr("matrix-add-to-mix-level"))
@@ -1788,26 +1786,49 @@ impl MatrixState {
         let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
         padding(&body, 6, 6);
         body.append(&level);
+        body.append(&empty);
         body.append(&choices);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
-            .min_content_width(240)
+            .width_request(PICKER_WIDTH)
             .max_content_height(320)
             .propagate_natural_height(true)
+            .propagate_natural_width(true)
             .child(&body)
             .build();
         let popover = gtk::Popover::new();
         popover.set_child(Some(&scroll));
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let key_choices = choices.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let focused = key_choices.focus_child();
+            let next = match key {
+                gdk::Key::Home | gdk::Key::KP_Home => key_choices.first_child(),
+                gdk::Key::End | gdk::Key::KP_End => key_choices.last_child(),
+                gdk::Key::Down | gdk::Key::KP_Down => focused
+                    .and_then(|row| row.next_sibling())
+                    .or_else(|| key_choices.first_child()),
+                gdk::Key::Up | gdk::Key::KP_Up => focused
+                    .and_then(|row| row.prev_sibling())
+                    .or_else(|| key_choices.last_child()),
+                _ => return glib::Propagation::Proceed,
+            };
+            if let Some(next) = next {
+                next.grab_focus();
+            }
+            glib::Propagation::Stop
+        });
+        popover.add_controller(keys);
         let (mix_id, weak_state) = (mix.clone(), Rc::downgrade(self));
         popover.connect_show(move |popover| {
-            while let Some(row) = choices.row_at_index(0) {
+            while let Some(row) = choices.first_child() {
                 choices.remove(&row);
             }
             let Some(state) = weak_state.upgrade() else {
                 return;
             };
             let snapshot = state.latest.borrow();
-            level.set_visible(false);
             empty.set_label(&tr(if snapshot.desired.sources.is_empty() {
                 "matrix-add-to-mix-no-sources"
             } else {
@@ -1817,18 +1838,21 @@ impl MatrixState {
                 if !source_can_be_added(&snapshot, &source.id, &mix_id) {
                     continue;
                 }
-                level.set_visible(true);
-                let row = adw::ActionRow::builder()
-                    .use_markup(false)
-                    .title(&source.name)
-                    .title_lines(1)
-                    .activatable(true)
+                let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                content.append(&state.icons.image(&source.icon_name, 16));
+                let name = label(&source.name, 22, "");
+                name.set_hexpand(true);
+                content.append(&name);
+                let row = gtk::Button::builder()
+                    .focusable(true)
+                    .tooltip_text(&source.name)
+                    .child(&content)
                     .build();
-                row.set_tooltip_text(Some(&source.name));
-                row.add_prefix(&state.icons.image(&source.icon_name, 16));
+                row.add_css_class("flat");
+                row.update_property(&[gtk::accessible::Property::Label(&source.name)]);
                 let (source, mix) = (source.id.clone(), mix_id.clone());
                 let (state, popover) = (weak_state.clone(), popover.downgrade());
-                row.connect_activated(move |_| {
+                row.connect_clicked(move |_| {
                     if let Some(popover) = popover.upgrade() {
                         popover.popdown();
                     }
@@ -1847,6 +1871,14 @@ impl MatrixState {
                     }
                 });
                 choices.append(&row);
+            }
+            let first = choices.first_child();
+            let has_choices = first.is_some();
+            choices.set_visible(has_choices);
+            level.set_visible(has_choices);
+            empty.set_visible(!has_choices);
+            if let Some(first) = first {
+                first.grab_focus();
             }
         });
         let button = gtk::MenuButton::builder()
@@ -2351,17 +2383,22 @@ mod tests {
         let add = view.state.headers.borrow()[&record].add_source.clone();
         let popover = add.popover().unwrap();
         let rows = || {
-            let mut rows = descendants::<adw::ActionRow>(&popover);
+            let mut rows = descendants::<gtk::Button>(&popover);
             rows.reverse();
             rows
         };
         let names = || {
             rows()
                 .iter()
-                .map(|row| row.title().to_string())
+                .map(|row| row.tooltip_text().unwrap().to_string())
                 .collect::<Vec<_>>()
         };
-        let row = |name| rows().into_iter().find(|row| row.title() == name).unwrap();
+        let row = |name| {
+            rows()
+                .into_iter()
+                .find(|row| row.tooltip_text().as_deref() == Some(name))
+                .unwrap()
+        };
         let until = |condition: &dyn Fn() -> bool| {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
             let context = glib::MainContext::default();
@@ -2386,17 +2423,31 @@ mod tests {
         add.popup();
         until(&|| popover.is_mapped());
         assert_eq!(names(), ["fresh", "stale", "zero"]);
+        let first = row("fresh");
+        until(&|| popover.width() >= 240 && first.has_focus());
+        for choice in rows() {
+            assert!(choice.is_focusable());
+            let name = descendants::<gtk::Label>(&choice).pop().unwrap();
+            assert!(name.width() > 0);
+            assert!(!name.layout().is_ellipsized());
+        }
+        assert!(submitted.borrow().is_empty());
 
         Arc::make_mut(&mut snapshot.pending_cells).insert("stale.record".into(), send(0.3, false));
         view.render(Arc::new(snapshot));
-        row("stale").emit_by_name::<()>("activated", &[]);
-        assert!(submitted.borrow().is_empty());
+        let stale = row("stale");
+        assert!(stale.grab_focus());
+        assert!(stale.activate());
         until(&|| !popover.is_mapped());
+        assert!(submitted.borrow().is_empty());
 
         add.popup();
         until(&|| popover.is_mapped());
         assert_eq!(names(), ["fresh", "zero"]);
-        row("fresh").emit_by_name::<()>("activated", &[]);
+        let first = row("fresh");
+        until(&|| first.has_focus());
+        assert!(first.activate());
+        until(&|| !submitted.borrow().is_empty());
         assert!(
             matches!(submitted.borrow().as_slice(), [AppCommand::SetCell {
             source, mix, level: 1.0, muted: false, timing: EditTiming::Immediate,
