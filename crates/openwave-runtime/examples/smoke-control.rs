@@ -17,6 +17,9 @@ use std::{
 #[path = "smoke_control/audio_flow.rs"]
 mod audio_flow;
 #[cfg(target_os = "linux")]
+#[path = "smoke_control/microphone_fx.rs"]
+mod microphone_fx;
+#[cfg(target_os = "linux")]
 #[path = "smoke_control/plugin_editor.rs"]
 mod plugin_editor;
 #[path = "smoke_control/backup.rs"]
@@ -702,6 +705,31 @@ fn verify_tone_continuity(samples: &[f32], expected_peak: f64) -> Result {
     }
     Ok(())
 }
+fn start_pcm_recorder(
+    recorder: &str,
+    output: fs::File,
+    timeout_seconds: &str,
+) -> Result<std::process::Child> {
+    let properties = format!("--properties={{ node.name = {recorder} node.autoconnect = false }}");
+    let raw = openwave_runtime::audio::pw_cat_raw_supported()?.then_some("--raw");
+    Ok(Command::new("timeout")
+        .args([
+            "--signal=INT",
+            "--kill-after=2",
+            timeout_seconds,
+            "pw-cat",
+            "--record",
+            "--format=f32",
+            "--rate=48000",
+            "--channels=2",
+            "--target=0",
+            &properties,
+            "-",
+        ])
+        .args(raw)
+        .stdout(Stdio::from(output))
+        .spawn()?)
+}
 fn record(source: &str, file: &str, expected: f64) -> Result {
     if !expected.is_finite() || expected < 0.0 {
         return Err("Invalid expected PCM peak".into());
@@ -714,25 +742,7 @@ fn record(source: &str, file: &str, expected: f64) -> Result {
         .open(file)?;
     // Independent taps must never attach to another recording's input ports.
     let recorder = format!("smoke_recorder_{}", std::process::id());
-    let properties = format!("--properties={{ node.name = {recorder} node.autoconnect = false }}");
-    let raw = openwave_runtime::audio::pw_cat_raw_supported()?.then_some("--raw");
-    let mut child = Command::new("timeout")
-        .args([
-            "--signal=INT",
-            "--kill-after=2",
-            "10",
-            "pw-cat",
-            "--record",
-            "--format=f32",
-            "--rate=48000",
-            "--channels=2",
-            "--target=0",
-            &properties,
-            "-",
-        ])
-        .args(raw)
-        .stdout(Stdio::from(output))
-        .spawn()?;
+    let mut child = start_pcm_recorder(&recorder, output, "10")?;
     let outcome = (|| -> Result {
         wait_for("measurement stereo links", || {
             link_fixture(source, &recorder)
@@ -1619,6 +1629,8 @@ fn run() -> Result {
         #[cfg(target_os = "linux")]
         "audio-flow" => audio_flow::run(arg(1)?),
         #[cfg(target_os = "linux")]
+        "microphone-fx" => microphone_fx::run(arg(1)?),
+        #[cfg(target_os = "linux")]
         "plugin-editor" => plugin_editor::run(args.get(1).map_or("worker", String::as_str)),
         #[cfg(target_os = "linux")]
         "wavecast-ui" => wavecast_ui::run(&args[1..]),
@@ -1636,7 +1648,7 @@ fn run() -> Result {
         "watcher" => watcher(arg(1)?,arg(2)?),
         "tray" => tray(arg(1)?,arg(2)?),
         "ui" => ui(arg(1)?,args.get(2).map_or("",String::as_str),args.get(3).map(String::as_str)),
-        _ => Err("Commands: fixtures, fixture-output, tone, soundboard-backup, audio-flow, plugin-editor, wavecast-ui, state, action, window-action, activate, identity, wait-node, link-fixture, record, assert-routes, break-link, external-unmute, watcher, tray, ui".into()),
+        _ => Err("Commands: fixtures, fixture-output, tone, soundboard-backup, audio-flow, microphone-fx, plugin-editor, wavecast-ui, state, action, window-action, activate, identity, wait-node, link-fixture, record, assert-routes, break-link, external-unmute, watcher, tray, ui".into()),
     }
 }
 fn main() {

@@ -10,7 +10,7 @@ Usage: smoke-install.sh --stage DIR [--output-dir DIR] [--driver FILE]
                         [--gtk-tests FILE] [--source-archive FILE --sha256 HEX]
                         [--plugin-worker FILE --plugin-fixture FILE]
                         [--wavecast-peer FILE]
-                        [--case full|audio-flow|soundboard-backup|plugin-editor|wavecast-ui]
+                        [--case full|audio-flow|microphone-fx|soundboard-backup|plugin-editor|wavecast-ui]
 
 DIR is either an installed prefix or a DESTDIR containing usr/bin/openwave.
 Build the external driver beforehand (not during a concurrent source edit):
@@ -24,6 +24,8 @@ archive/digest pair ties installed supplied artwork/CSS/VERSION to the single
 prepared release source archive. No package publication or build occurs here.
 The audio-flow case exercises the installed Audio Flow UI as a configured
 PipeWire output disconnects and reconnects, and measures both fanout branches.
+The microphone-fx case requires the worker and native gain fixture. It measures
+wet, bypassed and wet PCM on the same installed capture and recording links.
 The soundboard-backup case runs a separate installed media export/restore/cold
 playback acceptance; it does not claim the full routing/plugin/GTK suite.
 The plugin-editor case requires the worker and native gain fixture. It tests
@@ -54,7 +56,7 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
             *) echo "Unknown smoke argument: $1" >&2; usage >&2; exit 2;;
         esac
     done
-    case $smoke_case in full|audio-flow|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
+    case $smoke_case in full|audio-flow|microphone-fx|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
     # SSH/job launchers can propagate SCHED_IDLE into every audio child. A
     # continuity failure under that policy is not a valid native-session test.
     while read -r field separator value rest; do
@@ -82,8 +84,8 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
         plugin_worker=$(realpath "$plugin_worker")
         plugin_fixture=$(realpath "$plugin_fixture")
     fi
-    if [[ $smoke_case == plugin-editor && -z $plugin_worker ]]; then
-        echo 'The plugin-editor case requires --plugin-worker and --plugin-fixture.' >&2
+    if [[ ( $smoke_case == plugin-editor || $smoke_case == microphone-fx ) && -z $plugin_worker ]]; then
+        printf 'The %s case requires --plugin-worker and --plugin-fixture.\n' "$smoke_case" >&2
         exit 2
     fi
     if [[ $smoke_case == wavecast-ui ]]; then
@@ -198,7 +200,7 @@ fi
 
 # The internal entry points are not a user-selectable host execution mode.
 [[ ${OPENWAVE_SMOKE_SANDBOX-} == 1 && $HOME == /work/home && $XDG_RUNTIME_DIR == /work/run && ! -e /dev/snd && ! -e /dev/bus/usb ]] || { echo 'Private sandbox guard failed.' >&2; exit 1; }
-case ${OPENWAVE_SMOKE_CASE-} in full|audio-flow|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
+case ${OPENWAVE_SMOKE_CASE-} in full|audio-flow|microphone-fx|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
 if [[ $1 == --inside ]]; then
     # Activate only the accessibility bus required by the GTK checks. Importing
     # host service directories advertises unrelated services, including a
@@ -325,6 +327,9 @@ done
 cmp /installed/share/openwave/icons/openwave.svg /installed/share/doc/openwave/icons/openwave.svg
 [[ -x /installed/libexec/openwave-maintenance ]]
 /smoke-control fixtures /work/config/openwave
+if [[ $OPENWAVE_SMOKE_CASE == microphone-fx ]]; then
+    /smoke-control microphone-fx prepare
+fi
 
 # The server has no udev, ALSA, JACK, systemd or host discovery.
 cat > /work/private-pipewire.conf <<'PIPEWIRE'
@@ -692,6 +697,33 @@ wait_command visible_window
 screenshot matrix-startup
 printf '%s\n' OPENWAVE_SMOKE_GUI_READY
 /smoke-control wait-node openwave_capture_personal
+if [[ $OPENWAVE_SMOKE_CASE == microphone-fx ]]; then
+    cmp /plugin-worker /installed/libexec/openwave-plugin-live
+    sha256sum /installed/libexec/openwave-plugin-live /plugin-gain.so > /work/evidence/microphone-fx-binaries.sha256
+    pactl get-default-source > /work/evidence/microphone-fx-default-before.txt
+    start microphone_tone_pid microphone-tone.log bash -o pipefail -c '
+        /smoke-control tone | pacat --playback --raw --format=float32le --rate=48000 --channels=2 --client-name="Fixture Microphone Feed" --device=fixture_capture_a
+    '
+    /smoke-control record fixture_mic_a /work/evidence/microphone-fx-raw.f32 0.25
+    /smoke-control microphone-fx verify
+    /smoke-control record fixture_mic_a /work/evidence/microphone-fx-raw-with-vst.f32 0.25
+    pactl get-default-source > /work/evidence/microphone-fx-default-after.txt
+    cmp /work/evidence/microphone-fx-default-{before,after}.txt
+    /smoke-control tray /work/tray-item.json quit
+    wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
+    finish app_pid
+    stop microphone_tone_pid
+    cat > /work/evidence/result.txt <<'RESULT'
+PASS: one native recording client retained the installed MicrophoneFX source
+and its stereo links while the VST went from active to bypassed and active.
+Measured PCM retains the built-in EQ in all three stages. The unprocessed
+source retained its peak while the VST was active and the default source stayed
+the same.
+Scope: private PipeWire with a virtual microphone and native VST3 gain fixture.
+RESULT
+    printf '%s\n' OPENWAVE_SMOKE_MICROPHONE_FX_PASSED
+    exit 0
+fi
 if [[ $OPENWAVE_SMOKE_CASE == wavecast-ui ]]; then
     run_wavecast_ui
     exit 0

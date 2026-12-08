@@ -938,7 +938,7 @@ Soundboard import also needs undo/redo. Earlier macOS releases and Windows
 | MK.2 base controls | VID/PID and vendor interface supported. Settings-block transport and four DSP switch bits were read back/restored on firmware 1.0.15 under Windows. The sidebar identifies the physical dial as device-controlled; its selected mode is not reported. The headphone-mode switch now uses Wave Link's High Power Mode label and inverse UI mapping over the shared low-impedance wire boolean. | Linux reads/writes, gain/mute/phantom/headphones/crossfade, physical controls and reconnect verified on the actual device. Confirm headphone-mode readback/acoustics and determine whether dial-mode state can be read from a documented interface. |
 | MK.2 onboard DSP and Clipguard | Low cut, expander, Voice Tune strength, compressor parameters, four-band EQ and Clipguard controls implemented with firmware/layout guards. | Current Linux/GTK tests pass; controlled hardware readback and acoustic comparisons for each effect, bypass, band type and parameter range. |
 | Auto Gain | Host PCM calibration can propose gain and source DSP with explicit acceptance. | Verify MK.2 raw measurement tap, gain mapping and the resulting hardware DSP proposal against the intended Auto Gain workflow. Current software proposal is not full Wave FX initialization. |
-| VST Insert | Hardware-input VST3 chains publish an additional PipeWire `Audio/Source` named `OpenWave MicrophoneFX`; apps must select it explicitly, and the physical `Mic In` endpoint remains unprocessed by the host plugin. The driver package also contains a generic `Wave Link MicrophoneFX` (`Mic Wet 1/2`) virtual profile, but that is not evidence that MK.2 VST Insert uses that endpoint. Elgato's [VST Insert description](https://www.elgato.com/ca/en/explorer/products/wave/what-is-vst-insert/) says supported Wave FX devices return VST audio to the hardware signal path, so every app continues using the same mic endpoint. OpenWave does not yet reproduce that insertion or its low-latency monitor points. | Verify the additional source's node/PCM/latency, active and all-bypassed chains, and recovery. Then implement/validate processed audio on the original MK.2 capture endpoint and monitor source selection among raw, post-DSP and post-VST; the optional PipeWire source alone is not VST Insert parity. |
+| VST Insert | Hardware-input VST3 chains publish an additional PipeWire recording source called `OpenWave MicrophoneFX`. Its identity and client links persist across VST bypass and reactivation. Applications select this source to record the host-processed signal. | Measure latency on physical hardware and verify the MK.2 hardware return path and raw, post-DSP and post-VST monitor points. Elgato's [VST Insert description](https://www.elgato.com/ca/en/explorer/products/wave/what-is-vst-insert/) describes the return to the physical signal path. |
 | Hardware meters, status and LEDs | PCM meters exist. MK.2 status diagnostics, serialized polling and sidebar indicators passed Linux/GTK acceptance at 22345d7. Hardware meter diagnostics passed the Nix source transport/probe regressions; the read-only hardware/dynamics display passed installed GTK acceptance at b8d5883. LED codec/transport/controller tests passed; the lighting UI passed installed GTK and screenshot acceptance at a8fd98b. Physical LED behavior and dial-mode feedback remain open. | Firmware-scoped decoding and controls, physical mode/color/level checks and loss-of-device behavior. |
 | Remote / Stream Deck controls | The Linux StreamController add-on binds source level and mute, scene recall and Soundboard playback to stable IDs. Private Gio session-bus tests cover action delivery, state readback and offline input. | FakeDeck and physical deck acceptance, per-mix controls, effects, monitor modes, headphone level and official plugin compatibility. |
 | Scenes | Source DSP, mixes and serial-bound hardware settings including EQ are saved/recalled; phantom excluded. | Current integration tests plus real multi-device recall, including pending edits and partial device failures. |
@@ -1031,21 +1031,35 @@ return bus. It does **not** establish the USB audio packet format, the live
 Wave Link routing between the physical mic and virtual capture bus, exact
 latency, or the MK.2 control block encoding for `IsVSTEnabled`.
 
-The first Linux implementation component is now in the existing live VST3
-worker: configured hardware-input chains expose the processed output as an
-additional PipeWire capture source, without changing the raw device capture or
-the system default. An all-bypassed hardware chain publishes dry input while
-leaving internal mix sends on their existing upstream node. This is an optional
-host-side source, not Wave Link's hardware insertion. Elgato describes VST Insert
-as routing audio over a dedicated high-speed interface to Wave Link and
+OpenWave publishes configured hardware-input chains as an additional owned
+PipeWire source. A private VST3 worker supplies that source while the hardware
+capture remains available. With every VST bypassed, the private worker passes
+the signal after built-in DSP. The publication survives worker replacements
+and holds its input muted while a new feed is confirmed. Elgato describes VST
+Insert as routing audio over a dedicated high-speed interface to Wave Link and
 reinserting it into the hardware path; apps continue using the same physical
 microphone, and monitoring can select raw, post-DSP or post-VST audio. See the
 [VST Insert description](https://www.elgato.com/ca/en/explorer/products/wave/what-is-vst-insert/).
 The driver's generic `Wave Link MicrophoneFX` virtual profile does not prove
-that the MK.2 VST Insert path uses it. Linux node enumeration, consumer PCM,
-stable bypass transitions, hardware reinsertion, monitoring behavior, latency
-and recovery still require acceptance. No writes or device/service changes were
-made during the Windows inspection.
+that the MK.2 VST Insert path uses it. Hardware reinsertion, monitor-point
+selection and physical end-to-end latency still require acceptance.
+
+The installed CachyOS `--case microphone-fx` run at
+`target/evidence/microphone-fx-installed.FrSARG` verified one real PipeWire
+recording client with a virtual microphone. The publication, client, and both
+stereo links retained their PipeWire identities across VST, bypass, and VST
+again. The measured peaks were 0.031324, 0.125297, and 0.031324, with built-in
+EQ in all three phases. The raw source stayed at 0.250000 and the configured
+default source did not change. The verification windows began 1.5 and 1.6
+seconds after the two scene changes, down from 4.9 and 4.8 seconds in the
+earlier run. This measures switching and settling time in the fixture.
+
+The routing regression also preserves the application links if a worker fails
+to start or stop. It checks that an unsuccessful worker replacement mutes the
+old feed and that an active chain stays silent until its worker recovers.
+All 66 routing tests passed. The installed native and GTK VST3 editor
+acceptance at `target/evidence/microphone-fx-editor-regression.aDS7Dj` also
+passed, including live gain edits and recall after restarting OpenWave.
 
 ## Plugin host investigation
 

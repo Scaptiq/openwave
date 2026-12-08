@@ -3,9 +3,11 @@ use super::*;
 use openwave_core::plugins::validate_chain;
 
 mod editor;
+mod microphone;
 use editor::Endpoint;
 pub use editor::LivePluginSession;
 pub(super) use editor::ReadyEditor;
+pub(super) use microphone::MicrophoneFx;
 
 pub(super) fn same_chain(left: &[PluginEntry], right: &[PluginEntry]) -> bool {
     left.len() == right.len()
@@ -39,8 +41,17 @@ impl Drop for RunningChain {
         }
     }
 }
-pub(super) fn node_name(id: &SourceId) -> String {
+fn capture_name(id: &SourceId) -> String {
     format!("{}_vst3", effects::fx_node_name(id))
+}
+
+pub(super) fn worker_name(id: &SourceId, kind: SourceKind) -> String {
+    let name = capture_name(id);
+    if kind == SourceKind::Device {
+        format!("{name}_worker")
+    } else {
+        name
+    }
 }
 impl Reconciler {
     pub(super) fn drop_plugins(&mut self, id: &SourceId) -> Result<()> {
@@ -68,9 +79,10 @@ impl Reconciler {
         graph: &mut GraphSnapshot,
         errors: &mut Vec<OperationIssue>,
         effective: &mut HashMap<SourceId, Option<NodeIdentity>>,
-    ) -> Result<()> {
+    ) -> Result<HashMap<SourceId, NodeIdentity>> {
         let desired = self.desired.clone();
         let mut wanted = HashSet::new();
+        let mut microphone_feeds = HashMap::new();
         for (id, source) in &desired.sources {
             let active = source.plugins.iter().any(|entry| !entry.bypassed);
             // Keep the app-facing microphone capture source available for a
@@ -163,8 +175,9 @@ impl Reconciler {
             }
             if replace {
                 self.drop_plugins(id)?;
+                self.microphone_followup |= source.kind == SourceKind::Device;
             }
-            let name = node_name(id);
+            let name = worker_name(id, source.kind);
             if !self.plugins.contains_key(id) {
                 if self
                     .plugin_retry
@@ -196,23 +209,14 @@ impl Reconciler {
                     // The worker rejects an incompatible graph rate instead of pitch-shifting.
                     {
                         let mut output = std::io::BufWriter::new(&mut request);
-                        crate::plugins::write_live_request(
-                            &mut output,
-                            &spec.entries,
-                            source.kind == SourceKind::Device,
-                        )?;
+                        crate::plugins::write_live_request(&mut output, &spec.entries, false)?;
                         output.flush()?;
                     }
-                    let description = if source.kind == SourceKind::Device {
-                        format!("OpenWave MicrophoneFX ({})", source.name)
-                    } else {
-                        "OpenWave VST3".into()
-                    };
                     let (child, control) = self.backend.spawn_plugins_with_control(
                         request.path(),
                         &name,
                         &owner,
-                        &description,
+                        "OpenWave VST3",
                     )?;
                     Ok(RunningChain {
                         child,
@@ -226,6 +230,7 @@ impl Reconciler {
                 match started {
                     Ok(chain) => {
                         self.plugins.insert(id.clone(), chain);
+                        self.microphone_followup |= source.kind == SourceKind::Device;
                     }
                     Err(error) => {
                         errors.push(issue(format!("plugins:{id}"), error));
@@ -239,12 +244,23 @@ impl Reconciler {
             let node = graph
                 .owned(&name, &chain.owner)
                 .map(|node| node.identity.clone());
+            // A newly requested upstream link is not proof of an exclusive
+            // feed for an application-facing capture.
+            let microphone_ready = source.kind == SourceKind::Device
+                && graph.identity(&spec.raw).is_some_and(|raw| {
+                    node.as_ref()
+                        .and_then(|id| graph.identity(id))
+                        .is_some_and(|worker| graph.has_exclusive_feed(raw.id, worker.id))
+                });
+            let link_count = graph.links.len();
             let health = match node {
                 Some(node) => self
                     .link_nodes(graph, &spec.raw, &node)
                     .map(|linked| linked.then_some(node)),
                 None => Ok(None),
             };
+            self.microphone_followup |=
+                source.kind == SourceKind::Device && graph.links.len() > link_count;
             match health {
                 Ok(Some(node)) => {
                     if let Some(editor) = editor {
@@ -258,6 +274,9 @@ impl Reconciler {
                                 .plugin_endpoints
                                 .insert(id.clone(), ReadyEditor::new(editor, spec.entries.clone()));
                         }
+                    }
+                    if microphone_ready {
+                        microphone_feeds.insert(id.clone(), node.clone());
                     }
                     if active {
                         effective.insert(id.clone(), Some(node));
@@ -293,6 +312,6 @@ impl Reconciler {
             self.drop_plugins(&id)?;
         }
         self.plugin_retry.retain(|id, _| wanted.contains(id));
-        Ok(())
+        Ok(microphone_feeds)
     }
 }

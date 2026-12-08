@@ -34,6 +34,9 @@ pub use plugins::LivePluginSession;
 // A full pass costs two pw-dumps and five pactl calls (~190 ms live), so a held
 // dial retunes routes in place and the verifying pass waits for it to settle.
 const RETUNE_SETTLE: Duration = Duration::from_millis(250);
+// Verify new MicrophoneFX nodes and links promptly after an actual graph change.
+// Idle or failing devices keep the ordinary mixer poll interval.
+const MICROPHONE_CHECK_DELAY: Duration = Duration::from_millis(150);
 fn unavailable(message: impl Into<String>) -> OperationError {
     OperationError::new(ErrorCode::Unavailable, message)
 }
@@ -219,6 +222,23 @@ impl GraphSnapshot {
                 (origin.id, dest.id)
             })
             .collect()
+    }
+
+    fn incoming_links(&self, target: u32) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.links.iter().copied().filter(move |edge| {
+            self.ports
+                .iter()
+                .any(|port| port.node == target && !port.output && port.id == edge.1)
+        })
+    }
+
+    fn has_exclusive_feed(&self, source: u32, target: u32) -> bool {
+        let expected = self.mapped_links(source, target);
+        !expected.is_empty()
+            && expected.iter().all(|edge| self.links.contains(edge))
+            && self
+                .incoming_links(target)
+                .all(|edge| expected.contains(&edge))
     }
     pub fn core_cookie(objects: &Value) -> Result<u32> {
         let objects = objects
@@ -1133,6 +1153,8 @@ struct Reconciler {
     routes: HashMap<RouteKey, Route>,
     effects: HashMap<SourceId, Effect>,
     plugins: HashMap<SourceId, plugins::RunningChain>,
+    microphone_fx: HashMap<SourceId, plugins::MicrophoneFx>,
+    microphone_followup: bool,
     plugin_retry: HashMap<SourceId, (plugins::Spec, Instant)>,
     effect_retry: HashMap<SourceId, (EffectSpec, Instant)>,
     masters: HashMap<MixId, Master>,
@@ -1165,6 +1187,8 @@ impl Reconciler {
             routes: HashMap::new(),
             effects: HashMap::new(),
             plugins: HashMap::new(),
+            microphone_fx: HashMap::new(),
+            microphone_followup: false,
             plugin_retry: HashMap::new(),
             effect_retry: HashMap::new(),
             masters: HashMap::new(),
@@ -1224,10 +1248,16 @@ impl Reconciler {
                 break;
             }
             if !control.wake {
-                let timeout = owed.map_or(interval, |(first, quiet)| {
+                let poll = if self.microphone_followup {
+                    interval.min(MICROPHONE_CHECK_DELAY)
+                } else {
+                    interval
+                };
+                let timeout = owed.map_or(poll, |(first, quiet)| {
                     quiet
                         .min(first + interval)
                         .saturating_duration_since(Instant::now())
+                        .min(poll)
                 });
                 let _guard = self
                     .shared
@@ -1351,6 +1381,7 @@ impl Reconciler {
         self.revision = Some(revision);
     }
     fn cycle(&mut self) {
+        self.microphone_followup = false;
         let observed_at = Instant::now();
         self.pending_masters.clear();
         self.discovery_error = None;
@@ -1869,19 +1900,12 @@ impl Reconciler {
         }
         let intake = graph.owned(&format!("{}_cap", route.name), &route.owner)?;
         let master_node = graph.identity(&master.identity)?;
-        let links = graph.mapped_links(master_node.id, intake.id);
         // Inspect before calling route(): a newly requested link is not yet a
         // graph observation. Each capture input must have only its expected
         // master feed, with no external stream summed into the publication.
-        (!links.is_empty()
-            && links.iter().all(|edge| {
-                graph.links.contains(edge)
-                    && graph
-                        .links
-                        .iter()
-                        .all(|other| other.1 != edge.1 || other == edge)
-            }))
-        .then(|| output.identity.clone())
+        graph
+            .has_exclusive_feed(master_node.id, intake.id)
+            .then(|| output.identity.clone())
     }
     fn drop_route(&mut self, key: &RouteKey) -> Result<()> {
         if let Some(route) = self.routes.get_mut(key) {
@@ -1914,6 +1938,11 @@ impl Reconciler {
     fn stop_effects(&mut self) -> Result<()> {
         let ids: Vec<_> = self.effects.keys().cloned().collect();
         let mut errors = Vec::new();
+        for id in self.microphone_fx.keys().cloned().collect::<Vec<_>>() {
+            if let Err(error) = self.drop_microphone_fx(&id) {
+                errors.push(error.to_string());
+            }
+        }
         for id in ids {
             if let Err(error) = self.drop_effect(&id) {
                 errors.push(error.to_string());
@@ -1958,7 +1987,7 @@ impl Reconciler {
                             && node.name == effects::fx_node_name(source))
                             || (!self.plugins.contains_key(source)
                                 && desired.plugins.iter().all(|entry| entry.bypassed)
-                                && node.name == plugins::node_name(source))
+                                && node.name == plugins::worker_name(source, desired.kind))
                     })
                 })
             {
@@ -2281,8 +2310,19 @@ impl Reconciler {
                 }
             }
         }
-        let mut effective = self.sync_effects(graph, errors)?;
-        self.sync_plugins(graph, errors, &mut effective)?;
+        let processing: Result<_> = (|| {
+            let mut effective = self.sync_effects(graph, errors)?;
+            let feeds = self.sync_plugins(graph, errors, &mut effective)?;
+            Ok((effective, feeds))
+        })();
+        // If a worker cannot stop or be verified, silence existing public
+        // captures before returning the failure from this reconciliation.
+        let unavailable_feeds = HashMap::new();
+        let microphone_feeds = processing
+            .as_ref()
+            .map_or(&unavailable_feeds, |(_, feeds)| feeds);
+        self.sync_microphone_fx(graph, microphone_feeds, errors);
+        let (effective, _) = processing?;
 
         // Silencing is a global barrier: even a failed TERM or mute forbids opening
         // another member. Pending DSP and missing exact captures also retire old audio.
@@ -2921,6 +2961,8 @@ impl Reconciler {
             && self.sinks.is_empty()
             && self.routes.is_empty()
             && self.effects.is_empty()
+            && self.plugins.is_empty()
+            && self.microphone_fx.is_empty()
         {
             return Ok(());
         }
@@ -2931,7 +2973,11 @@ impl Reconciler {
         if let Err(error) = self.stop_effects() {
             errors.push(issue("effects", error));
         }
-        if !self.routes.is_empty() || !self.effects.is_empty() {
+        if !self.routes.is_empty()
+            || !self.effects.is_empty()
+            || !self.plugins.is_empty()
+            || !self.microphone_fx.is_empty()
+        {
             return Err(unavailable(
                 errors
                     .iter()

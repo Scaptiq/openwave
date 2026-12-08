@@ -59,9 +59,11 @@ struct World {
     sources: HashMap<String, Value>,
     inputs: HashMap<u32, Value>,
     links: HashSet<(u32, u32)>,
+    overlapping_link_inputs: HashSet<u32>,
     levels: HashMap<u32, (f64, bool)>,
     modules: HashMap<u32, u32>,
     children: HashMap<u32, Vec<u32>>,
+    plugin_requests: HashMap<u32, Value>,
     definitions: Mixes,
     fail_snapshot: bool,
     first_failed_snapshot_mutations: Option<usize>,
@@ -203,6 +205,7 @@ impl World {
         self.sinks.remove(&name);
         self.sources.remove(&name);
         self.levels.remove(&id);
+        self.plugin_requests.remove(&id);
     }
     fn route(&self, source: &str, target: &str, expected: Option<(f64, bool)>) -> bool {
         let (Some(source), Some(target)) = (self.node_id(source), self.node_id(target)) else {
@@ -350,6 +353,12 @@ impl GraphBackend for FakeBackend {
             w.fail_links -= 1;
             return Err(failed());
         }
+        if w.links
+            .iter()
+            .any(|&(other, input)| input == target && other != source)
+        {
+            w.overlapping_link_inputs.insert(target);
+        }
         w.links.insert((source, target));
         w.mutations += 1;
         Ok(())
@@ -468,6 +477,7 @@ impl GraphBackend for FakeBackend {
         }
         let node = w.node(name, props(json!({"openwave.owner": owner})));
         w.children.insert(node, vec![node]);
+        w.plugin_requests.insert(node, request);
         Ok(Box::new(FakeChild {
             world: self.0.clone(),
             id: node,
@@ -3016,4 +3026,160 @@ fn explicit_plugin_bypass_preserves_live_send_identity_and_gain_for_all_mixes() 
             "bypass must not restart a live mix send"
         );
     }
+}
+
+#[test]
+fn hardware_microphone_fx_keeps_capture_identity_and_switches_exclusive_feeds() {
+    const PUBLIC: &str = "openwave_fx_mic_vst3";
+    const INTAKE: &str = "openwave_fx_mic_vst3_cap";
+
+    let mut f = Fixture::new();
+    let raw = f.world.lock().unwrap().capture("fixture_mic", 2);
+    f.device("mic", "fixture_mic", 1);
+    let source = f.desired.sources.get_mut(&sid("mic")).unwrap();
+    source.fx = Some(FxSettings {
+        eq_low: 3.0,
+        ..Default::default()
+    });
+    source.plugins = serde_json::from_value(json!([{
+        "id":"gain", "module":"/fixture.vst3", "class_id":"4F50454E574156454741494E00000001"
+    }]))
+    .unwrap();
+
+    let feeds = |world: &World, intake: u32| {
+        world
+            .links
+            .iter()
+            .filter_map(|&(output, input)| (input == intake + 1).then_some(output - 2))
+            .collect::<Vec<_>>()
+    };
+    let ready_worker = |world: &World, bypassed: bool| {
+        let intake = world.node_id(INTAKE)?;
+        let upstream = world.node_id("openwave_fx_mic")?;
+        let candidates = feeds(world, intake);
+        let [worker] = candidates.as_slice() else {
+            return None;
+        };
+        let request = world.plugin_requests.get(worker)?;
+        let has_active_plugin = request["effects"]
+            .as_array()?
+            .iter()
+            .any(|plugin| plugin["bypassed"] != true);
+        (has_active_plugin != bypassed
+            && request["publish_capture_source"] == false
+            && world.links.contains(&(upstream + 2, *worker + 1))
+            && world.levels.get(&intake).is_some_and(|&(_, muted)| !muted))
+        .then_some(*worker)
+    };
+
+    f.apply();
+    f.until(|world| ready_worker(world, false).is_some());
+    let (identity, publication, intake, consumer, first_worker) = {
+        let mut world = f.world.lock().unwrap();
+        let publication = world.node_id(PUBLIC).unwrap();
+        let intake = world.node_id(INTAKE).unwrap();
+        assert_eq!(
+            world.objects[&publication]["info"]["props"]["media.class"],
+            "Audio/Source"
+        );
+        let consumer = world.node(
+            "fixture_recorder",
+            props(json!({"media.class":"Stream/Input/Audio"})),
+        );
+        world.links.insert((publication + 2, consumer + 1));
+        world.set_node_level(publication, 0.6, false);
+        (
+            world.identity(PUBLIC),
+            publication,
+            intake,
+            consumer,
+            ready_worker(&world, false).unwrap(),
+        )
+    };
+    let assert_publication = |world: &World| {
+        assert_eq!(world.identity(PUBLIC), identity);
+        assert_eq!(world.node_id(INTAKE), Some(intake));
+        assert!(world.links.contains(&(publication + 2, consumer + 1)));
+        assert_eq!(world.levels[&publication], (0.6, false));
+        assert_eq!(world.node_id("fixture_mic"), Some(raw));
+        assert!(!world.overlapping_link_inputs.contains(&(intake + 1)));
+    };
+
+    let first_worker_name = {
+        let mut world = f.world.lock().unwrap();
+        let name = world.name(first_worker);
+        world.fail_terminate.insert(name.clone());
+        name
+    };
+    f.desired.sources.get_mut(&sid("mic")).unwrap().plugins[0].bypassed = true;
+    f.apply();
+    f.observation(|o| {
+        o.revision == f.revision
+            && o.errors.iter().any(|error| {
+                error.target == "routing" && error.message.contains("injected graph failure")
+            })
+    });
+    {
+        let mut world = f.world.lock().unwrap();
+        assert_publication(&world);
+        assert_eq!(feeds(&world, intake), vec![first_worker]);
+        assert!(
+            world.levels[&intake].1,
+            "failed worker replacement must mute the old feed"
+        );
+        world.fail_terminate.remove(&first_worker_name);
+    }
+    f.until(|world| ready_worker(world, true).is_some());
+    let bypass_worker = {
+        let world = f.world.lock().unwrap();
+        assert_publication(&world);
+        assert!(!world.objects.contains_key(&first_worker));
+        ready_worker(&world, true).unwrap()
+    };
+
+    f.desired.sources.get_mut(&sid("mic")).unwrap().plugins[0].bypassed = false;
+    f.apply();
+    f.until(|world| ready_worker(world, false).is_some());
+    let failed_worker = {
+        let mut world = f.world.lock().unwrap();
+        assert_publication(&world);
+        assert!(!world.objects.contains_key(&bypass_worker));
+        let worker = ready_worker(&world, false).unwrap();
+        assert_ne!(worker, first_worker);
+        world.fail_filter = true;
+        world.children.remove(&worker);
+        world.remove_node(worker);
+        worker
+    };
+
+    // A changed request attempts launch immediately, regardless of the previous retry deadline.
+    f.desired.sources.get_mut(&sid("mic")).unwrap().plugins[0]
+        .parameters
+        .insert(0, 0.5);
+    f.apply();
+    f.observation(|o| {
+        o.revision == f.revision
+            && o.errors.iter().any(|error| {
+                error.target == "plugins:mic" && error.message.contains("injected graph failure")
+            })
+    });
+    {
+        let mut world = f.world.lock().unwrap();
+        assert_publication(&world);
+        assert!(
+            feeds(&world, intake).is_empty(),
+            "the active chain must not fall back to dry while its worker fails"
+        );
+        world.fail_filter = false;
+    }
+
+    // A changed request can recover immediately without waiting for the retry deadline.
+    f.desired.sources.get_mut(&sid("mic")).unwrap().plugins[0]
+        .parameters
+        .insert(0, 0.25);
+    f.apply();
+    f.until(|world| ready_worker(world, false).is_some());
+    let world = f.world.lock().unwrap();
+    assert_publication(&world);
+    assert_ne!(ready_worker(&world, false), Some(failed_worker));
 }
