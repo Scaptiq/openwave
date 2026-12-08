@@ -2996,3 +2996,24 @@ The installed app opened the Music card's menu with an X11 secondary click.
 Cancel preserved both Music sends. Confirmation removed Music and its sends,
 and Voice was still present. See
 `target/evidence/wavecast-packet-source-menu.s9L0MO/installed`.
+
+## Wave Cast startup receive window
+
+During the first pre-roll, a full receive window can now advance by one
+position when the incoming sequence immediately follows all buffered
+packets. This retains the newest contiguous audio during a slow playback
+start. The core regression crosses sequence wraparound and checks the
+retained audio, duplicates, retired packets and packets beyond the edge.
+
+A private CachyOS comparison withheld one playback reader for about 320 ms
+in each arm. The baseline rejected 74 incoming packets at a full receive
+window and later concealed sequences 32 through 63. The candidate kept
+admitting contiguous packets and reported zero of those startup
+concealments. Both arms passed their later scored stereo windows.
+See `target/evidence/wavecast-startup-skew.hm7cejdx`.
+
+The candidate's five-lane run showed no repetition of the initial full-window
+rejection on the traced lane. Six of twenty PCM channel checks still failed
+on other lanes. The trace also recorded a route-evidence interruption after
+the scored window. See
+`target/evidence/wavecast-packet-provenance.8dsnjvhk`.

@@ -238,17 +238,33 @@ impl Lane {
                     }
                 }
                 ahead if ahead as usize >= RECEIVE_WINDOW_PACKETS => {
-                    if !self.repeated_near_overflow(sequence, next, ahead) {
-                        return Enqueue::TooFarAhead;
+                    if ahead as usize == RECEIVE_WINDOW_PACKETS
+                        && self.last_audio.is_none()
+                        && self.queued == RECEIVE_WINDOW_PACKETS
+                        && let Some(warmup) = &mut self.pre_roll
+                    {
+                        // While the playback pipe starts, keep a contiguous
+                        // window of the newest audio instead of saving an old
+                        // burst and rejecting everything that follows it.
+                        let oldest = self.slots[slot(next)].take();
+                        debug_assert!(oldest.is_some_and(|item| item.sequence == next));
+                        self.queued -= 1;
+                        self.retired = Some(next);
+                        warmup.first = next.wrapping_add(1);
+                        self.next = Some(warmup.first);
+                    } else {
+                        if !self.repeated_near_overflow(sequence, next, ahead) {
+                            return Enqueue::TooFarAhead;
+                        }
+                        // The lane's playout cursor can fall an entire receive
+                        // window behind. Continuing to discard its newest packets
+                        // would leave recurring holes in the next window as well.
+                        self.slots.iter_mut().for_each(|slot| *slot = None);
+                        self.queued = 0;
+                        self.next = Some(sequence);
+                        self.retired = Some(sequence.wrapping_sub(1));
+                        self.start_rebuffer(sequence, true);
                     }
-                    // The lane's playout cursor can fall an entire receive
-                    // window behind. Continuing to discard its newest packets
-                    // would leave recurring holes in the next window as well.
-                    self.slots.iter_mut().for_each(|slot| *slot = None);
-                    self.queued = 0;
-                    self.next = Some(sequence);
-                    self.retired = Some(sequence.wrapping_sub(1));
-                    self.start_rebuffer(sequence, true);
                 }
                 _ => {}
             },
@@ -521,6 +537,41 @@ mod tests {
             assert_eq!(receiver.enqueue(ready.clone()), Ok(Enqueue::Queued));
             assert_eq!(receiver.playout(0), Ok(Playout::Audio(ready.samples)));
             next += 1;
+        }
+    }
+
+    #[test]
+    fn full_startup_window_keeps_the_latest_contiguous_audio() {
+        let mut receiver = Receiver::new();
+        let window = RECEIVE_WINDOW_PACKETS as u32;
+        let start = u32::MAX - window / 2;
+        let block = |offset| {
+            packet(
+                0,
+                start.wrapping_add(offset),
+                (offset + 1) as f32 / (2 * window) as f32,
+            )
+        };
+        for offset in 0..window {
+            assert_eq!(receiver.enqueue(block(offset)), Ok(Enqueue::Queued));
+        }
+        for ahead in [window + 1, window + 1000] {
+            assert_eq!(receiver.enqueue(block(ahead)), Ok(Enqueue::TooFarAhead));
+        }
+        for offset in window..2 * window {
+            assert_eq!(receiver.enqueue(block(offset)), Ok(Enqueue::Queued));
+            assert_eq!(receiver.buffered_packets(0), Ok(RECEIVE_WINDOW_PACKETS));
+        }
+        assert_eq!(receiver.enqueue(block(window - 1)), Ok(Enqueue::Late));
+        assert_eq!(receiver.enqueue(block(window)), Ok(Enqueue::Duplicate));
+        for _ in 0..PRE_ROLL_PACKETS {
+            assert_eq!(receiver.playout(0), Ok(Playout::Waiting));
+        }
+        for offset in window..2 * window {
+            assert_eq!(
+                receiver.playout(0),
+                Ok(Playout::Audio(block(offset).samples))
+            );
         }
     }
 
