@@ -477,24 +477,60 @@ mod tests {
         assert!(
             matches!(commands.borrow_mut().remove(0), AppCommand::RemoveSound { expected } if expected.id == "applause" && expected.name == "Applause")
         );
-        let mut literal = (*removal.latest.borrow().clone()).clone();
-        let mut library = (**literal.soundboard.known().unwrap()).clone();
-        library.sounds[0].name = "<b>Applause</b> & echo".into();
-        library.categories[0].name = "<Music> & effects".into();
-        literal.soundboard = Observation::Known(Arc::new(library));
-        removal.render(Arc::new(literal));
-        for title in ["<b>Applause</b> & echo", "<Music> & effects"] {
-            let row = descendants::<adw::ActionRow>(&removal.window)
+        // Cover both invalid markup and valid markup/entities: either must be
+        // displayed verbatim, including while creating the native widgets.
+        for (sound_name, category_name) in [
+            ("<b>Applause</b> & echo", "<Music> & effects"),
+            ("<b>Applause</b> &amp; echo", "<b>Music</b> &amp; effects"),
+        ] {
+            let mut literal = (*removal.latest.borrow().clone()).clone();
+            let mut library = (**literal.soundboard.known().unwrap()).clone();
+            library.sounds[0].name = sound_name.into();
+            library.categories[0].name = category_name.into();
+            let expected = Arc::new(library);
+            literal.soundboard = Observation::Known(expected.clone());
+            removal.render(Arc::new(literal));
+            for title in [sound_name, category_name] {
+                let row = descendants::<adw::ActionRow>(&removal.window)
+                    .into_iter()
+                    .find(|row| row.title() == title)
+                    .unwrap();
+                assert!(
+                    descendants::<gtk::Label>(&row)
+                        .iter()
+                        .any(|label| label.text() == title),
+                    "user-provided names must render literally, including markup characters"
+                );
+            }
+            let group = descendants::<adw::PreferencesGroup>(&removal.window)
                 .into_iter()
-                .find(|row| row.title() == title)
+                .find(|group| group.widget_name() == "soundboard-group-music")
                 .unwrap();
             assert!(
-                descendants::<gtk::Label>(&row)
+                descendants::<gtk::Label>(&group)
                     .iter()
-                    .any(|label| label.text() == title),
-                "user-provided names must render literally, including markup characters"
+                    .any(|label| label.has_css_class("heading") && label.text() == category_name),
+                "the category group heading must display the original name, not parse its markup"
+            );
+            assert!(Arc::ptr_eq(
+                removal.latest.borrow().soundboard.known().unwrap(),
+                &expected
+            ));
+            assert_eq!(expected.sounds[0].name, sound_name);
+            assert_eq!(expected.categories[0].name, category_name);
+            assert!(
+                commands.borrow().is_empty(),
+                "escaping presentation must not edit names or IDs"
             );
         }
+        descendants::<gtk::Button>(&removal.window)
+            .into_iter()
+            .find(|button| button.widget_name() == "soundboard-play-applause")
+            .unwrap()
+            .emit_clicked();
+        assert!(
+            matches!(commands.borrow_mut().remove(0), AppCommand::PlaySound { sound } if sound == "applause")
+        );
         assert!(commands.borrow().is_empty());
         removal.window.destroy();
     }
@@ -948,10 +984,12 @@ impl SoundboardWindow {
                 .title("Manage categories")
                 .build();
             for (index, category) in library.categories.iter().enumerate() {
-                let row = adw::ActionRow::builder()
-                    .use_markup(false)
-                    .title(&category.name)
-                    .build();
+                // Apply the label mode before the user text. Builder property
+                // notifications can otherwise publish the title to a label
+                // that still has the native markup default enabled.
+                let row = adw::ActionRow::new();
+                row.set_use_markup(false);
+                row.set_title(&category.name);
                 for (direction, icon, enabled, before) in [
                     (
                         "up",
@@ -1097,7 +1135,11 @@ impl SoundboardWindow {
                 continue;
             };
             let group = adw::PreferencesGroup::builder()
-                .title(category.map_or("Uncategorized", |category| category.name.as_str()))
+                // PreferencesGroup always interprets its heading as markup.
+                // Escape only this presentation boundary, never library names.
+                .title(glib::markup_escape_text(
+                    category.map_or("Uncategorized", |category| category.name.as_str()),
+                ))
                 .build();
             group.set_widget_name(&format!(
                 "soundboard-group-{}",
@@ -1127,14 +1169,13 @@ impl SoundboardWindow {
             list.set_selection_mode(gtk::SelectionMode::None);
             list.add_css_class("boxed-list");
             for (index, &sound) in sounds.iter().enumerate() {
-                let row = adw::ActionRow::builder()
-                    .use_markup(false)
-                    .title(&sound.name)
-                    .subtitle(format!(
-                        "{:.1} seconds",
-                        (sound.playback.end - sound.playback.start) as f64 / 48000.0
-                    ))
-                    .build();
+                let row = adw::ActionRow::new();
+                row.set_use_markup(false);
+                row.set_title(&sound.name);
+                row.set_subtitle(&format!(
+                    "{:.1} seconds",
+                    (sound.playback.end - sound.playback.start) as f64 / 48000.0
+                ));
                 row.set_widget_name(&format!("soundboard-row-{}", sound.id));
                 self.artwork.add(&row, sound);
                 self.progress_rows.borrow_mut().insert(

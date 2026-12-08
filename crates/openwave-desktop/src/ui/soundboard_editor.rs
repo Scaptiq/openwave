@@ -767,7 +767,7 @@ mod tests {
         adw::init().unwrap();
         let sound = Sound {
             id: "sound".into(),
-            name: "Applause".into(),
+            name: "<b>Applause</b> &amp; echo".into(),
             category: None,
             asset: "a".repeat(64),
             image: None,
@@ -792,7 +792,7 @@ mod tests {
         window.present();
         let categories = vec![Category {
             id: "effects".into(),
-            name: "Effects".into(),
+            name: "<Music> & effects".into(),
         }];
         let dialog = edit(
             &window,
@@ -803,6 +803,15 @@ mod tests {
             None,
         );
         mapped(&dialog);
+        assert_eq!(
+            descendants::<adw::EntryRow>(&dialog)
+                .into_iter()
+                .find(|row| row.widget_name() == "soundboard-edit-name")
+                .unwrap()
+                .text(),
+            sound.name,
+            "editable sound names are literal text"
+        );
         let button = |dialog: &adw::Dialog| {
             descendants::<gtk::Button>(dialog)
                 .into_iter()
@@ -843,11 +852,17 @@ mod tests {
         assert!(!button(&dialog).is_sensitive());
         shortcut.set_text("F8");
         assert!(button(&dialog).is_sensitive());
-        descendants::<adw::ComboRow>(&dialog)
+        let category = descendants::<adw::ComboRow>(&dialog)
             .into_iter()
             .find(|row| row.widget_name() == "soundboard-edit-category")
-            .unwrap()
-            .set_selected(1);
+            .unwrap();
+        category.set_selected(1);
+        assert!(
+            descendants::<gtk::Label>(&category)
+                .iter()
+                .any(|label| label.text() == categories[0].name),
+            "selected category names are literal text"
+        );
         let spin = |name: &str| {
             descendants::<gtk::SpinButton>(&dialog)
                 .into_iter()
@@ -890,6 +905,10 @@ mod tests {
             panic!("expected sound edit");
         };
         assert_eq!(changed.category.as_deref(), Some("effects"));
+        assert_eq!(
+            changed.name, sound.name,
+            "presentation must not escape the stored name"
+        );
         assert_eq!(changed.shortcut.as_deref(), Some("F8"));
         assert_eq!(
             (
