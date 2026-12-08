@@ -89,6 +89,7 @@ struct World {
     snapshots: usize,
     restart_on_terminate: bool,
     fail_snapshots: usize,
+    changed_snapshot_identities: usize,
     fail_snapshots_on_terminate: usize,
     panic_snapshot: bool,
     mute_gate: Option<(String, mpsc::Sender<()>, mpsc::Receiver<()>)>,
@@ -297,6 +298,10 @@ impl GraphBackend for FakeBackend {
         if w.fail_snapshots > 0 {
             w.fail_snapshots -= 1;
             return Err(failed());
+        }
+        if w.changed_snapshot_identities > 0 {
+            w.changed_snapshot_identities -= 1;
+            return Err(OperationError::new(ErrorCode::Identity, "changed graph"));
         }
         if w.fail_snapshot {
             if w.first_failed_snapshot_mutations.is_none() {
@@ -1467,6 +1472,35 @@ fn unknown_discovery_retains_snapshot_and_does_not_mutate() {
         (w.mutations, w.first_failed_snapshot_mutations)
     };
     assert_eq!(Some(mutations), baseline);
+}
+
+#[test]
+fn snapshot_identity_failure_revokes_routes_and_retries_once_without_an_edit() {
+    let mut f = Fixture::quiet();
+    f.app("music", "Player");
+    f.converge(|world| world.node_id("openwave_src_music").is_some());
+    f.apply();
+    f.observation(|o| o.revision == f.revision && o.source_inputs.contains_key(&sid("music")));
+
+    f.world.lock().unwrap().changed_snapshot_identities = 1;
+    f.apply();
+    let unknown = f.observation(|o| matches!(o.observation, Observation::Unknown(_)));
+    assert!(unknown.mix_publications.is_empty());
+    assert!(unknown.source_inputs.is_empty());
+    let recovered = f.observation(|o| o.source_inputs.contains_key(&sid("music")));
+    assert_eq!(recovered.revision, f.revision);
+
+    f.world.lock().unwrap().changed_snapshot_identities = 2;
+    f.apply();
+    for _ in 0..2 {
+        f.observation(|o| matches!(o.observation, Observation::Unknown(_)));
+    }
+    let snapshots = f.world.lock().unwrap().snapshots;
+    assert!(matches!(
+        f.events.recv_timeout(Duration::from_millis(450)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    assert_eq!(f.world.lock().unwrap().snapshots, snapshots);
 }
 
 #[test]

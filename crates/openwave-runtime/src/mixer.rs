@@ -1394,6 +1394,11 @@ struct Reconciled {
     silence_blocked: HashSet<SourceId>,
     mix_publications: IndexMap<MixId, NodeIdentity>,
 }
+enum GraphCycle {
+    Verified(Instant),
+    SnapshotIdentityError,
+    Unverified,
+}
 #[derive(Clone)]
 struct MovedStream {
     original: Option<String>,
@@ -1468,6 +1473,7 @@ impl Reconciler {
         // A full pass owed after in-place retunes: (first retune, quiet deadline).
         // Capped at one interval so a dial held forever still gets verified.
         let mut owed: Option<(Instant, Instant)> = None;
+        let mut retrying_identity = false;
         loop {
             let (woken, captures_pending, update) = {
                 let mut control = self
@@ -1490,7 +1496,7 @@ impl Reconciler {
                 (woken, pending, update)
             };
             let now = Instant::now();
-            let mut verified_sample = None;
+            let mut poll = interval;
             if let Some((revision, desired)) = update {
                 let first = owed.map_or(now, |(first, _)| first);
                 // A capture mute rides only on the full pass; never defer it.
@@ -1504,7 +1510,22 @@ impl Reconciler {
                 } else if woken
                     || owed.is_none_or(|(first, quiet)| now >= quiet.min(first + interval))
                 {
-                    verified_sample = self.cycle();
+                    match self.cycle() {
+                        GraphCycle::SnapshotIdentityError if !retrying_identity => {
+                            // Unknown has already revoked route witnesses. Verify once
+                            // sooner, then return to ordinary polling if churn persists.
+                            retrying_identity = true;
+                            poll = interval.min(MIN_GRAPH_POLL_IDLE);
+                        }
+                        GraphCycle::Verified(sampled_at) => {
+                            retrying_identity = false;
+                            // The verified observation ages from the start of sampling.
+                            poll = graph_poll_delay(interval, sampled_at.elapsed());
+                        }
+                        GraphCycle::SnapshotIdentityError | GraphCycle::Unverified => {
+                            retrying_identity = false;
+                        }
+                    }
                     owed = None;
                 }
             }
@@ -1517,15 +1538,9 @@ impl Reconciler {
                 break;
             }
             if !control.wake {
-                let poll = if self.microphone_followup {
-                    interval.min(MICROPHONE_CHECK_DELAY)
-                } else if let Some(sampled_at) = verified_sample {
-                    // This observation ages from the start of sampling. A
-                    // long successful pass already consumed part of the interval.
-                    graph_poll_delay(interval, sampled_at.elapsed())
-                } else {
-                    interval
-                };
+                if self.microphone_followup {
+                    poll = interval.min(MICROPHONE_CHECK_DELAY);
+                }
                 let timeout = owed.map_or(poll, |(first, quiet)| {
                     quiet
                         .min(first + interval)
@@ -1653,7 +1668,7 @@ impl Reconciler {
         self.desired = desired;
         self.revision = Some(revision);
     }
-    fn cycle(&mut self) -> Option<Instant> {
+    fn cycle(&mut self) -> GraphCycle {
         self.microphone_followup = false;
         let observed_at = Instant::now();
         self.pending_masters.clear();
@@ -1666,6 +1681,7 @@ impl Reconciler {
         let mut graph = match result {
             Ok(graph) => graph,
             Err(error) => {
+                let retry = error.code == ErrorCode::Identity;
                 let mut observation = self.last.clone();
                 observation.observation = Observation::Unknown(error.clone());
                 observation.mix_publications.clear();
@@ -1686,7 +1702,12 @@ impl Reconciler {
                         enqueued,
                     );
                 }
-                return None; // Unknown means no mutation, including cleanup.
+                // Unknown means no mutation, including cleanup.
+                return if retry {
+                    GraphCycle::SnapshotIdentityError
+                } else {
+                    GraphCycle::Unverified
+                };
             }
         };
         // Reconciliation can add optimistic links to this graph. Client
@@ -1729,7 +1750,7 @@ impl Reconciler {
                     enqueued,
                 );
             }
-            return None;
+            return GraphCycle::Unverified;
         }
         let meter_targets = self.meter_targets(&graph, &mut errors);
         let mix_identities = self
@@ -1854,7 +1875,11 @@ impl Reconciler {
                 }
             }
         }
-        (!obsolete && enqueued && failure.is_none()).then_some(observed_at)
+        if !obsolete && enqueued && failure.is_none() {
+            GraphCycle::Verified(observed_at)
+        } else {
+            GraphCycle::Unverified
+        }
     }
     fn silent_sources(
         &self,
