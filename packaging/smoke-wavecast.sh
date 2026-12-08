@@ -258,48 +258,160 @@ for side in a b; do
         recorders+=("$recent")
     done
 done
-for recorder in "${recorders[@]}"; do wait "$recorder"; done
+status=0
+for recorder in "${recorders[@]}"; do wait "$recorder" || status=1; done
 # Remove the synthetic senders before mixer shutdown restores app streams.
 # This avoids racing the private Pulse policy with each example's teardown.
-kill -TERM "${tones[@]}"
+kill -TERM "${tones[@]}" || status=1
 for tone in "${tones[@]}"; do wait "$tone" || true; done
 no_fixture_streams() {
     instance "$1" pactl --format=json list sink-inputs |
         jq -e 'all(.[]; (.properties["application.name"] // "") | startswith("Fixture Wave ") | not)' >/dev/null
 }
-wait_for no_fixture_streams a
-wait_for no_fixture_streams b
-status=0
-kill -TERM "$peer_a" "$peer_b"
+wait_for no_fixture_streams a || status=1
+wait_for no_fixture_streams b || status=1
+kill -TERM "$peer_a" "$peer_b" || status=1
 wait "$peer_a" || status=1
 wait "$peer_b" || status=1
 
-python3 -B - <<'PY'
+python3 -B - "$status" <<'PY'
 import array
+import collections
 import json
 import math
 import os
 import pathlib
+import sys
 from signals import signal
 
+RATE = 48000
+START = 2 * RATE
+END = 4 * RATE
+MIN_FRAMES = 5 * RATE
+WINDOW = 480
+RMS_TOLERANCE = 0.05
+FREQUENCY_TOLERANCE = 0.02
+root = pathlib.Path.cwd()
+
+
+def zero_runs(data):
+    """Report exact stereo zero runs, excluding isolated tone zero crossings."""
+    whole = collections.Counter()
+    measured = collections.Counter()
+    start = None
+    first = None
+    measured_frames = 0
+    frames = len(data) // 2
+    for frame in range(frames + 1):
+        if frame < frames and data[2 * frame] == data[2 * frame + 1] == 0.0:
+            if start is None:
+                start = frame
+            continue
+        if start is None:
+            continue
+        length = frame - start
+        if length > 1:
+            whole[length] += 1
+            overlap = min(frame, END) - max(start, START)
+            if overlap > 0:
+                measured[length] += 1
+                measured_frames += overlap
+                if first is None:
+                    first = {"start_frame": start, "length_frames": length}
+        start = None
+    return {
+        "capture_run_counts_by_length_frames": dict(sorted(whole.items())),
+        "overlapping_measurement_run_counts_by_length_frames": dict(sorted(measured.items())),
+        "zero_frames_in_measurement": measured_frames,
+        "first_run_overlapping_measurement": first,
+    }
+
+
+def receive_counters(path):
+    lanes = []
+    invalid = None
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return {"lanes": lanes, "invalid": invalid}
+    for line in lines:
+        marker, _, fields = line.partition(" ")
+        if marker not in ("WAVECAST_RECEIVE_LANE", "WAVECAST_RECEIVE_INVALID"):
+            continue
+        try:
+            values = (field.split("=", 1) for field in fields.split())
+            counters = {key: int(value) for key, value in values}
+        except ValueError:
+            continue
+        if marker == "WAVECAST_RECEIVE_LANE":
+            lanes.append(counters)
+        else:
+            invalid = counters
+    return {"lanes": lanes, "invalid": invalid}
+
+
 report = {}
+diagnostics = {"measurement": {"sample_rate": RATE, "start_frame": START, "end_frame": END,
+                               "rms_window_frames": WINDOW, "minimum_capture_frames": MIN_FRAMES,
+                               "rms_relative_tolerance": RMS_TOLERANCE,
+                               "frequency_relative_tolerance": FREQUENCY_TOLERANCE},
+               "processes_ok": sys.argv[1] == "0"}
+failed_channels = 0
 for side, other in [("a", "b"), ("b", "a")]:
     report[side] = []
+    recordings = []
+    directory = root / side
+    diagnostics[side] = {"recordings": recordings, "receive_counters": receive_counters(directory / "peer.log")}
     for lane in range(int(os.environ["OPENWAVE_WAVECAST_LANES"])):
-        data = array.array("f", pathlib.Path(f"/work/{side}/rx-{lane}.f32").read_bytes())
-        assert len(data) >= 48000 * 10, (side, lane, len(data))
+        data = None
+        recording_error = None
+        try:
+            data = array.array("f", (directory / f"rx-{lane}.f32").read_bytes())
+        except (OSError, ValueError) as error:
+            recording_error = str(error)
+        frames = None if data is None else len(data) // 2
+        if data is not None:
+            if len(data) % 2:
+                recording_error = "incomplete stereo frame"
+            elif frames < MIN_FRAMES:
+                recording_error = f"expected at least {MIN_FRAMES} stereo frames, got {frames}"
+        recordings.append({"lane": lane, "frames": frames, "error": recording_error,
+                           "stereo_zero_runs": None if data is None else zero_runs(data)})
         for channel, (frequency, peak) in enumerate(signal(other, lane)):
-            samples = data[channel + 2 * 96000:channel + 2 * 192000:2]
-            rms = [math.sqrt(sum(v * v for v in samples[i:i+480]) / 480)
-                   for i in range(0, len(samples), 480)]
             expected = peak / math.sqrt(2)
-            frequency_seen = sum(a <= 0 < b for a, b in zip(samples, samples[1:])) / 2
-            actual = {"lane": lane, "channel": channel, "rms_min": min(rms), "rms_max": max(rms),
-                      "frequency": frequency_seen, "expected_rms": expected, "expected_frequency": frequency}
+            actual = {"lane": lane, "channel": channel, "expected_rms": expected,
+                      "expected_frequency": frequency, "rms_min": None, "rms_max": None, "frequency": None,
+                      "failed_rms_windows": None, "first_failed_rms_window": None, "problems": []}
+            if recording_error is not None:
+                actual["problems"].append("capture")
+            else:
+                samples = data[channel + 2 * START:channel + 2 * END:2]
+                rms = [math.sqrt(sum(v * v for v in samples[i:i + WINDOW]) / WINDOW)
+                       for i in range(0, len(samples), WINDOW)]
+                measured_rms = [value for value in rms if math.isfinite(value)]
+                failed_rms = [i for i, value in enumerate(rms)
+                              if not math.isclose(value, expected, rel_tol=RMS_TOLERANCE)]
+                crossings = sum(a <= 0 < b for a, b in zip(samples, samples[1:]))
+                actual.update(rms_min=min(measured_rms, default=None), rms_max=max(measured_rms, default=None),
+                              frequency=crossings / ((END - START) / RATE), failed_rms_windows=len(failed_rms))
+                if not math.isclose(actual["frequency"], frequency, rel_tol=FREQUENCY_TOLERANCE):
+                    actual["problems"].append("frequency")
+                if failed_rms:
+                    index = failed_rms[0]
+                    actual["problems"].append("rms")
+                    actual["first_failed_rms_window"] = {
+                        "index": index,
+                        "start_frame": START + index * WINDOW,
+                        "rms": rms[index] if math.isfinite(rms[index]) else None,
+                    }
             print(side, actual, flush=True)
-            assert math.isclose(frequency_seen, frequency, rel_tol=0.02), (side, actual)
-            assert all(math.isclose(v, expected, rel_tol=0.05) for v in rms), (side, actual)
+            failed_channels += bool(actual["problems"])
             report[side].append(actual)
-pathlib.Path("/work/result.json").write_text(json.dumps(report, indent=2) + "\n")
+diagnostics["failed_channels"] = failed_channels
+(root / "result.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+(root / "diagnostics.json").write_text(json.dumps(diagnostics, indent=2, allow_nan=False) + "\n")
+if failed_channels:
+    print(f"{failed_channels} PCM channel checks failed (result.json, diagnostics.json)", file=sys.stderr)
+    raise SystemExit(1)
 PY
 exit "$status"

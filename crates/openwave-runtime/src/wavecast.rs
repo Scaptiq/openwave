@@ -9,7 +9,8 @@ use crate::paths::RuntimePaths;
 use openwave_core::{
     model::{AppSnapshot, ErrorCode, MixId, NodeIdentity, OperationError, Result, SourceId},
     wavecast::{
-        DATAGRAM_BYTES, FRAMES_PER_PACKET, MAX_STREAMS, MediaPacket, Playout, Receiver, SAMPLE_RATE,
+        DATAGRAM_BYTES, Enqueue, FRAMES_PER_PACKET, MAX_STREAMS, MediaPacket, Playout, Receiver,
+        SAMPLE_RATE,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -161,6 +162,44 @@ pub struct AudioStats {
     pub lost_at_playout: u64,
     pub unavailable_playback_pipe: u64,
     pub discarded_datagrams: u64,
+    pub malformed_datagrams: u64,
+    pub unassigned_datagrams: u64,
+    /// Ordered by the inbound wire lane negotiated at the start of the session.
+    pub receive_lanes: [ReceiveLaneStats; MAX_STREAMS],
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ReceiveLaneStats {
+    pub accepted: u64,
+    pub duplicate: u64,
+    pub late: u64,
+    pub too_far_ahead: u64,
+    pub concealed: u64,
+    pub rebuffered: u64,
+    pub peak_queue: usize,
+}
+
+impl AudioStats {
+    fn record_enqueue(&mut self, stream: u8, outcome: Enqueue, buffered: usize) {
+        let lane = &mut self.receive_lanes[usize::from(stream)];
+        match outcome {
+            Enqueue::Queued => {
+                lane.accepted += 1;
+                lane.peak_queue = lane.peak_queue.max(buffered);
+                self.received += 1;
+                return;
+            }
+            Enqueue::Duplicate => lane.duplicate += 1,
+            Enqueue::Late => lane.late += 1,
+            Enqueue::TooFarAhead => lane.too_far_ahead += 1,
+        }
+        self.discarded_datagrams += 1;
+    }
+
+    fn record_concealment(&mut self, stream: usize) {
+        self.receive_lanes[stream].concealed += 1;
+        self.lost_at_playout += 1;
+    }
 }
 
 /// Run a bidirectional authenticated audio session for the supplied route
@@ -301,7 +340,11 @@ async fn run_audio_inner(
                             Playout::Audio(samples) => samples,
                             Playout::Waiting => &silence,
                             Playout::Concealed => {
-                                stats.lost_at_playout += 1;
+                                stats.record_concealment(slot);
+                                &silence
+                            }
+                            Playout::Rebuffering => {
+                                stats.receive_lanes[slot].rebuffered += 1;
                                 &silence
                             }
                         };
@@ -319,13 +362,26 @@ async fn run_audio_inner(
                 if let Some(bytes) = result.map_err(transport_error)? {
                     match MediaPacket::decode(&bytes) {
                         Ok(packet) if usize::from(packet.stream) < playback.len() => {
-                            if matches!(recv.enqueue(packet), Ok(openwave_core::wavecast::Enqueue::Queued)) {
-                                stats.received += 1;
-                            } else {
-                                stats.discarded_datagrams += 1;
+                            let stream = packet.stream;
+                            match recv.enqueue(packet) {
+                                Ok(outcome) => {
+                                    let buffered = recv.buffered_packets(stream).map_err(|error| OperationError::invalid(error.to_string()))?;
+                                    stats.record_enqueue(stream, outcome, buffered);
+                                }
+                                Err(_) => {
+                                    stats.malformed_datagrams += 1;
+                                    stats.discarded_datagrams += 1;
+                                }
                             }
                         }
-                        _ => stats.discarded_datagrams += 1,
+                        Ok(_) => {
+                            stats.unassigned_datagrams += 1;
+                            stats.discarded_datagrams += 1;
+                        }
+                        Err(_) => {
+                            stats.malformed_datagrams += 1;
+                            stats.discarded_datagrams += 1;
+                        }
                     }
                 }
             }
@@ -348,6 +404,37 @@ fn transport_error(error: transport::TransportError) -> OperationError {
 mod tests {
     use super::*;
     use openwave_core::model::{DesiredState, LevelState, Mix, Source, SourceKind, WaveCastRoutes};
+
+    #[test]
+    fn receive_counters_preserve_totals_and_lane_queue_peaks() {
+        let mut stats = AudioStats::default();
+        stats.record_enqueue(0, Enqueue::Queued, 1);
+        stats.record_enqueue(0, Enqueue::Queued, 2);
+        stats.record_enqueue(1, Enqueue::Queued, 1);
+        stats.record_enqueue(0, Enqueue::Queued, 1);
+        stats.record_enqueue(1, Enqueue::Duplicate, 1);
+        stats.record_enqueue(1, Enqueue::Late, 0);
+        stats.record_enqueue(0, Enqueue::TooFarAhead, 0);
+        stats.record_concealment(0);
+        stats.record_concealment(0);
+        stats.record_concealment(1);
+
+        let first = &stats.receive_lanes[0];
+        let second = &stats.receive_lanes[1];
+        assert_eq!(stats.received, first.accepted + second.accepted);
+        assert_eq!(
+            stats.discarded_datagrams,
+            first.too_far_ahead + second.duplicate + second.late
+        );
+        assert_eq!(stats.lost_at_playout, first.concealed + second.concealed);
+        assert_eq!((first.peak_queue, second.peak_queue), (2, 1));
+        assert_eq!((first.accepted, second.accepted), (3, 1));
+        assert_eq!(
+            (first.too_far_ahead, second.duplicate, second.late),
+            (1, 1, 1)
+        );
+        assert_eq!((first.concealed, second.concealed), (2, 1));
+    }
 
     #[test]
     fn receive_channels_require_live_exclusive_intakes_and_cannot_feed_the_same_peer() {

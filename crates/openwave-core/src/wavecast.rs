@@ -14,6 +14,10 @@ pub const RECEIVE_WINDOW_PACKETS: usize = 32;
 
 const HEADER_BYTES: usize = 12;
 const MAGIC: [u8; 4] = *b"OWC1";
+const RECOVERY_HISTORY_BLOCKS: u32 = u16::BITS;
+const REBUFFER_LATE_MISSES: u32 = 3;
+const REBUFFER_LOW_WATER_PACKETS: usize = 2;
+const REBUFFER_AHEAD_PACKETS: u8 = 3;
 const _: () = assert!(RECEIVE_WINDOW_PACKETS.is_power_of_two());
 
 pub const DATAGRAM_BYTES: usize = HEADER_BYTES + FRAMES_PER_PACKET * 2 * size_of::<f32>();
@@ -111,14 +115,15 @@ pub enum Enqueue {
     TooFarAhead,
 }
 
-/// Waiting and Concealed both request silence. The latter counts a loss in
-/// an active stream. Nothing allocates in the encode, decode or playout paths.
+/// Waiting, Rebuffering and Concealed request silence. Only Concealed retires
+/// a missing packet. Nothing allocates in encode, decode or playout.
 #[derive(Debug, PartialEq)]
 #[allow(clippy::large_enum_variant)] // Inline samples keep playout allocation-free.
 pub enum Playout {
     Audio(StereoBlock),
     Waiting,
     Concealed,
+    Rebuffering,
 }
 
 struct Slot {
@@ -129,15 +134,26 @@ struct Slot {
 struct PreRoll {
     first: u32,
     ticks: usize,
+    report_rebuffer: bool,
+}
+
+struct AheadRun {
+    cursor: u32,
+    last_sequence: u32,
+    count: u8,
 }
 
 struct Lane {
     slots: Box<[Option<Slot>]>,
     queued: usize,
     next: Option<u32>,
-    last_played: Option<u32>,
+    retired: Option<u32>,
+    last_audio: Option<u32>,
     pre_roll: Option<PreRoll>,
-    losses: usize,
+    consecutive_losses: usize,
+    recent_misses: u16,
+    late_misses: u16,
+    ahead_run: Option<AheadRun>,
 }
 
 fn distance(sequence: u32, origin: u32) -> i32 {
@@ -156,9 +172,13 @@ impl Lane {
                 .collect(),
             queued: 0,
             next: None,
-            last_played: None,
+            retired: None,
+            last_audio: None,
             pre_roll: None,
-            losses: 0,
+            consecutive_losses: 0,
+            recent_misses: 0,
+            late_misses: 0,
+            ahead_run: None,
         }
     }
 
@@ -166,17 +186,26 @@ impl Lane {
         self.slots.iter_mut().for_each(|slot| *slot = None);
         self.queued = 0;
         self.next = None;
-        self.last_played = None;
+        self.retired = None;
+        self.last_audio = None;
         self.pre_roll = None;
-        self.losses = 0;
+        self.consecutive_losses = 0;
+        self.recent_misses = 0;
+        self.late_misses = 0;
+        self.ahead_run = None;
     }
 
     fn enqueue(&mut self, packet: MediaPacket) -> Enqueue {
         let sequence = packet.sequence;
-        if self
-            .last_played
-            .is_some_and(|last| distance(sequence, last) <= 0)
+        if let Some(retired) = self.retired
+            && distance(sequence, retired) <= 0
         {
+            let age = distance(sequence, retired).unsigned_abs();
+            if age < RECOVERY_HISTORY_BLOCKS {
+                // Associate a late arrival with the specific missed slot.
+                // Repeated arrivals and already played packets do not count.
+                self.late_misses |= self.recent_misses & (1 << age);
+            }
             return Enqueue::Late;
         }
         match self.next {
@@ -185,6 +214,7 @@ impl Lane {
                 self.pre_roll = Some(PreRoll {
                     first: sequence,
                     ticks: 0,
+                    report_rebuffer: false,
                 });
             }
             Some(next) => match distance(sequence, next) {
@@ -207,7 +237,19 @@ impl Lane {
                         }
                     }
                 }
-                ahead if ahead as usize >= RECEIVE_WINDOW_PACKETS => return Enqueue::TooFarAhead,
+                ahead if ahead as usize >= RECEIVE_WINDOW_PACKETS => {
+                    if !self.repeated_near_overflow(sequence, next, ahead) {
+                        return Enqueue::TooFarAhead;
+                    }
+                    // The lane's playout cursor can fall an entire receive
+                    // window behind. Continuing to discard its newest packets
+                    // would leave recurring holes in the next window as well.
+                    self.slots.iter_mut().for_each(|slot| *slot = None);
+                    self.queued = 0;
+                    self.next = Some(sequence);
+                    self.retired = Some(sequence.wrapping_sub(1));
+                    self.start_rebuffer(sequence, true);
+                }
                 _ => {}
             },
         }
@@ -225,11 +267,54 @@ impl Lane {
         Enqueue::Queued
     }
 
+    fn repeated_near_overflow(&mut self, sequence: u32, next: u32, ahead: i32) -> bool {
+        let edge = RECEIVE_WINDOW_PACKETS as i32;
+        if self.pre_roll.is_some()
+            || self.queued < PRE_ROLL_PACKETS
+            || !(edge..edge + PRE_ROLL_PACKETS as i32).contains(&ahead)
+        {
+            return false;
+        }
+        match &mut self.ahead_run {
+            Some(run) if distance(next, run.cursor) < RECOVERY_HISTORY_BLOCKS as i32 => {
+                if distance(sequence, run.last_sequence) > 0 {
+                    run.last_sequence = sequence;
+                    run.count += 1;
+                }
+                run.count >= REBUFFER_AHEAD_PACKETS
+            }
+            run => {
+                *run = Some(AheadRun {
+                    cursor: next,
+                    last_sequence: sequence,
+                    count: 1,
+                });
+                false
+            }
+        }
+    }
+
+    fn start_rebuffer(&mut self, next: u32, report_on_next_output: bool) {
+        self.pre_roll = Some(PreRoll {
+            first: next,
+            ticks: usize::from(!report_on_next_output),
+            report_rebuffer: report_on_next_output,
+        });
+        self.consecutive_losses = 0;
+        self.recent_misses = 0;
+        self.late_misses = 0;
+        self.ahead_run = None;
+    }
+
     fn playout(&mut self) -> Playout {
         let Some(next) = self.next else {
             return Playout::Waiting;
         };
         if let Some(warmup) = &mut self.pre_roll {
+            if std::mem::take(&mut warmup.report_rebuffer) {
+                warmup.ticks = 1;
+                return Playout::Rebuffering;
+            }
             // A local FIFO refill can request several blocks in a single
             // wakeup. Allow time for a packet lead and bound the wait even if
             // only a few packets survive at startup.
@@ -241,20 +326,36 @@ impl Lane {
             }
             self.pre_roll = None;
         }
+        if self.queued <= REBUFFER_LOW_WATER_PACKETS
+            && self.late_misses.count_ones() >= REBUFFER_LATE_MISSES
+        {
+            // Hold the next unplayed sequence while packets fill the lane.
+            // This output is the first block of the bounded pre-roll.
+            self.start_rebuffer(next, false);
+            return Playout::Rebuffering;
+        }
         self.next = Some(next.wrapping_add(1));
+        self.retired = Some(next);
+        self.recent_misses <<= 1;
+        self.late_misses <<= 1;
         if let Some(item) = self.slots[slot(next)].take() {
             debug_assert_eq!(item.sequence, next);
             self.queued -= 1;
-            self.losses = 0;
-            self.last_played = Some(next);
+            self.consecutive_losses = 0;
+            self.last_audio = Some(next);
             return Playout::Audio(item.samples);
         }
-        self.losses += 1;
-        if self.losses >= RECEIVE_WINDOW_PACKETS && self.queued == 0 {
-            // After a fully empty loss window, re-anchor on resumed traffic.
-            // Keep the last rendered sequence as a floor against old packets.
+        self.recent_misses |= 1;
+        self.consecutive_losses += 1;
+        if self.consecutive_losses >= RECEIVE_WINDOW_PACKETS && self.queued == 0 {
+            // A stopped sender can resume immediately after its last real
+            // audio packet. Forget the speculative sequence steps in silence.
             self.next = None;
-            self.losses = 0;
+            self.retired = self.last_audio;
+            self.consecutive_losses = 0;
+            self.recent_misses = 0;
+            self.late_misses = 0;
+            self.ahead_run = None;
         }
         Playout::Concealed
     }
@@ -282,6 +383,11 @@ impl Receiver {
 
     pub fn playout(&mut self, stream: u8) -> Result<Playout, PacketError> {
         Ok(self.lanes[index(stream)?].playout())
+    }
+
+    /// Number of packets currently waiting in the lane's reorder window.
+    pub fn buffered_packets(&self, stream: u8) -> Result<usize, PacketError> {
+        Ok(self.lanes[index(stream)?].queued)
     }
 
     pub fn reset(&mut self, stream: u8) -> Result<(), PacketError> {
@@ -312,6 +418,196 @@ mod tests {
         for _ in 0..RECEIVE_WINDOW_PACKETS {
             assert_eq!(receiver.playout(stream), Ok(Playout::Waiting));
         }
+    }
+
+    fn play_initial_lead(receiver: &mut Receiver, first: u32) -> u32 {
+        for offset in 0..PRE_ROLL_PACKETS as u32 {
+            let sequence = first.wrapping_add(offset);
+            assert_eq!(
+                receiver.enqueue(packet(0, sequence, 0.125)),
+                Ok(Enqueue::Queued)
+            );
+        }
+        for _ in 0..PRE_ROLL_PACKETS {
+            assert_eq!(receiver.playout(0), Ok(Playout::Waiting));
+        }
+        for _ in 0..PRE_ROLL_PACKETS {
+            assert_eq!(
+                receiver.playout(0),
+                Ok(Playout::Audio([[0.125, -0.125]; FRAMES_PER_PACKET]))
+            );
+        }
+        first.wrapping_add(PRE_ROLL_PACKETS as u32)
+    }
+
+    #[test]
+    fn recurring_late_misses_restore_lead_without_replaying_retired_packets() {
+        let mut receiver = Receiver::new();
+        let mut next = play_initial_lead(&mut receiver, u32::MAX - PRE_ROLL_PACKETS as u32 - 1);
+        for miss in 0..REBUFFER_LATE_MISSES {
+            let late = packet(0, next, 0.2);
+            assert_eq!(receiver.playout(0), Ok(Playout::Concealed));
+            next = next.wrapping_add(1);
+            if miss + 1 < REBUFFER_LATE_MISSES {
+                let ready = packet(0, next, 0.3);
+                assert_eq!(receiver.enqueue(ready.clone()), Ok(Enqueue::Queued));
+                assert_eq!(receiver.playout(0), Ok(Playout::Audio(ready.samples)));
+                next = next.wrapping_add(1);
+            }
+            assert_eq!(receiver.enqueue(late), Ok(Enqueue::Late));
+        }
+
+        let first = packet(0, next, 0.4);
+        assert_eq!(receiver.enqueue(first.clone()), Ok(Enqueue::Queued));
+        assert_eq!(receiver.playout(0), Ok(Playout::Rebuffering));
+        for _ in 1..PRE_ROLL_PACKETS {
+            assert_eq!(receiver.playout(0), Ok(Playout::Waiting));
+        }
+        assert_eq!(receiver.playout(0), Ok(Playout::Waiting));
+        assert_eq!(receiver.buffered_packets(0), Ok(1));
+        assert_eq!(
+            receiver.enqueue(packet(0, next.wrapping_sub(1), 0.2)),
+            Ok(Enqueue::Late)
+        );
+        for offset in 1..PRE_ROLL_PACKETS as u32 {
+            assert_eq!(
+                receiver.enqueue(packet(0, next.wrapping_add(offset), 0.5)),
+                Ok(Enqueue::Queued)
+            );
+        }
+        assert_eq!(receiver.playout(0), Ok(Playout::Audio(first.samples)));
+
+        // Once the original cadence resumes, the new lead keeps later blocks
+        // in order without recurring silence or an ever-growing backlog.
+        for offset in 1..(RECEIVE_WINDOW_PACKETS as u32 * 2) {
+            let incoming = next.wrapping_add(PRE_ROLL_PACKETS as u32 + offset - 1);
+            assert_eq!(
+                receiver.enqueue(packet(0, incoming, 0.5)),
+                Ok(Enqueue::Queued)
+            );
+            assert_eq!(
+                receiver.playout(0),
+                Ok(Playout::Audio([[0.5, -0.5]; FRAMES_PER_PACKET]))
+            );
+        }
+        assert_eq!(receiver.buffered_packets(0), Ok(PRE_ROLL_PACKETS - 1));
+    }
+
+    #[test]
+    fn missing_packets_and_repeated_late_copies_do_not_force_rebuffering() {
+        let mut receiver = Receiver::new();
+        let first_miss = play_initial_lead(&mut receiver, 0);
+        let mut next = first_miss;
+        for _ in 0..REBUFFER_LATE_MISSES + 1 {
+            assert_eq!(receiver.playout(0), Ok(Playout::Concealed));
+            next += 1;
+            // Only the first missing sequence ever arrives late. Copies of it
+            // and of already played audio cannot turn the other losses late.
+            assert_eq!(
+                receiver.enqueue(packet(0, first_miss, 0.2)),
+                Ok(Enqueue::Late)
+            );
+            assert_eq!(
+                receiver.enqueue(packet(0, next - 2, 0.2)),
+                Ok(Enqueue::Late)
+            );
+            let ready = packet(0, next, 0.3);
+            assert_eq!(receiver.enqueue(ready.clone()), Ok(Enqueue::Queued));
+            assert_eq!(receiver.playout(0), Ok(Playout::Audio(ready.samples)));
+            next += 1;
+        }
+    }
+
+    #[test]
+    fn recurring_near_overflow_reanchors_at_fresh_audio_instead_of_dropping_forever() {
+        let mut receiver = Receiver::new();
+        let start = u32::MAX - RECEIVE_WINDOW_PACKETS as u32 - 1;
+        for offset in 0..RECEIVE_WINDOW_PACKETS as u32 {
+            let sequence = start.wrapping_add(offset);
+            assert_eq!(
+                receiver.enqueue(packet(0, sequence, 0.125)),
+                Ok(Enqueue::Queued)
+            );
+        }
+        for _ in 0..PRE_ROLL_PACKETS {
+            assert_eq!(receiver.playout(0), Ok(Playout::Waiting));
+        }
+        assert_eq!(
+            receiver.playout(0),
+            Ok(Playout::Audio([[0.125, -0.125]; FRAMES_PER_PACKET]))
+        );
+        let edge = start.wrapping_add(RECEIVE_WINDOW_PACKETS as u32 + 1);
+        for offset in 0..3 {
+            assert_eq!(
+                receiver.enqueue(packet(0, edge.wrapping_add(1000 + offset), 0.2)),
+                Ok(Enqueue::TooFarAhead)
+            );
+        }
+        for _ in 0..3 {
+            assert_eq!(
+                receiver.enqueue(packet(0, edge, 0.2)),
+                Ok(Enqueue::TooFarAhead)
+            );
+        }
+        assert_eq!(receiver.buffered_packets(0), Ok(RECEIVE_WINDOW_PACKETS - 1));
+        assert_eq!(
+            receiver.playout(0),
+            Ok(Playout::Audio([[0.125, -0.125]; FRAMES_PER_PACKET]))
+        );
+        assert_eq!(
+            receiver.enqueue(packet(0, edge.wrapping_add(1), 0.3)),
+            Ok(Enqueue::TooFarAhead)
+        );
+        let fresh = packet(0, edge.wrapping_add(2), 0.5);
+        assert_eq!(receiver.enqueue(fresh.clone()), Ok(Enqueue::Queued));
+        assert_eq!(receiver.buffered_packets(0), Ok(1));
+        assert_eq!(
+            receiver.enqueue(packet(0, edge.wrapping_add(1), 0.3)),
+            Ok(Enqueue::Late)
+        );
+        assert_eq!(receiver.playout(0), Ok(Playout::Rebuffering));
+
+        for offset in 1..PRE_ROLL_PACKETS as u32 {
+            assert_eq!(
+                receiver.enqueue(packet(0, fresh.sequence.wrapping_add(offset), 0.625)),
+                Ok(Enqueue::Queued)
+            );
+            assert_eq!(receiver.playout(0), Ok(Playout::Waiting));
+        }
+        assert_eq!(receiver.playout(0), Ok(Playout::Audio(fresh.samples)));
+        for offset in 0..(RECEIVE_WINDOW_PACKETS as u32 * 2) {
+            let incoming = fresh
+                .sequence
+                .wrapping_add(PRE_ROLL_PACKETS as u32 + offset);
+            assert_eq!(
+                receiver.enqueue(packet(0, incoming, 0.625)),
+                Ok(Enqueue::Queued)
+            );
+            assert_eq!(
+                receiver.playout(0),
+                Ok(Playout::Audio([[0.625, -0.625]; FRAMES_PER_PACKET]))
+            );
+        }
+        assert_eq!(receiver.buffered_packets(0), Ok(PRE_ROLL_PACKETS - 1));
+    }
+
+    #[test]
+    fn a_stalled_sender_can_resume_with_its_next_new_sequence() {
+        let mut receiver = Receiver::new();
+        let next = play_initial_lead(&mut receiver, u32::MAX - PRE_ROLL_PACKETS as u32 + 1);
+        assert_eq!(next, 0);
+        for _ in 0..RECEIVE_WINDOW_PACKETS {
+            assert_eq!(receiver.playout(0), Ok(Playout::Concealed));
+        }
+        assert_eq!(receiver.playout(0), Ok(Playout::Waiting));
+        assert_eq!(
+            receiver.enqueue(packet(0, u32::MAX, 0.2)),
+            Ok(Enqueue::Late)
+        );
+        let resumed = packet(0, next, 0.45);
+        assert_eq!(receiver.enqueue(resumed.clone()), Ok(Enqueue::Queued));
+        wait_through_sparse_startup(&mut receiver, 0);
+        assert_eq!(receiver.playout(0), Ok(Playout::Audio(resumed.samples)));
     }
 
     #[test]

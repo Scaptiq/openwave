@@ -476,6 +476,27 @@ async fn run(
     .await;
     endpoint.close("Wave Cast smoke ended");
     let stats = audio?;
+    for (stream, lane) in stats
+        .receive_lanes
+        .iter()
+        .take(plan.receive.len())
+        .enumerate()
+    {
+        println!(
+            "WAVECAST_RECEIVE_LANE stream={stream} accepted={} duplicate={} late={} too_far_ahead={} concealed={} rebuffered={} peak_queue={}",
+            lane.accepted,
+            lane.duplicate,
+            lane.late,
+            lane.too_far_ahead,
+            lane.concealed,
+            lane.rebuffered,
+            lane.peak_queue
+        );
+    }
+    println!(
+        "WAVECAST_RECEIVE_INVALID malformed={} unassigned={}",
+        stats.malformed_datagrams, stats.unassigned_datagrams
+    );
     println!(
         "WAVECAST_PEER_STOPPED sent={} received={} concealed={} backpressure={} discarded={}",
         stats.sent,
