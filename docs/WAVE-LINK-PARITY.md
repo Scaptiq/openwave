@@ -2952,3 +2952,47 @@ in the pre-mix tap, the published mix and the strict recorder. The stock
 playback process queued its buffers at the usual cadence during that span.
 The reason those datagrams were unavailable at playout remains open.
 See `target/evidence/wavecast-stock-consumer-affinity.aeow55zy`.
+
+## Wave Cast packet provenance
+
+Set `OPENWAVE_WAVECAST_PACKET_TRACE=4:4000:1000` on both peers before a
+test to record the fifth lane's sequences 4000 through 4999. Lane numbering
+starts at zero and the trace accepts up to 8192 consecutive sequences.
+It records timestamps and decisions and writes the trace to standard error
+when the session ends.
+
+Match a sender's capture and Quinn offer to the other peer's receipt or
+concealment by lane and sequence. A successful offer identifies when Quinn
+accepted the datagram. The receiver timestamp identifies when the app
+processed it. A concealment row includes the receiver's queue depth and
+whether its timer skipped the pre-playout drain, found it idle or exhausted
+its budget. On separate computers, interpret time differences within each
+peer's monotonic clock. The trace contains packet metadata only.
+[Quinn datagram API](https://docs.rs/quinn/0.11.12/quinn/struct.Connection.html#method.send_datagram)
+
+Two private one-lane CachyOS trials passed their scored stereo checks. In the
+trial with an 85 ms delay increase, nine packets toward the impaired receiver
+had matching Quinn offers, concealment decisions and first reads classified
+as late. The five-lane run failed four receive-channel checks and revealed
+two distinct conditions on the traced lane. One sender discarded packets
+while its route evidence was unavailable. The opposite receiver had earlier
+rejected a contiguous burst beyond its full initial receive window.
+See `target/evidence/wavecast-packet-native-trials.zLwd7m`.
+
+## Source actions from the matrix
+
+Right-click a channel card in the matrix to open its actions. The menu
+offers removal with the same confirmation dialog as the card button.
+The existing actions button also opens the menu from the keyboard.
+[Wave Link 3.5 release notes](https://help.elgato.com/hc/en-us/articles/52924923512977-Elgato-Wave-Link-3-5-Windows-Release-Notes)
+
+The isolated CachyOS GTK test used real X11 pointer input, cancelled the
+removal once and then submitted a single command for the confirmed channel.
+The staged release passed the focused appearance, matrix fader and mix drag
+tests in the same run. See
+`target/evidence/wavecast-packet-context-native.0D7l3d`.
+
+The installed app opened the Music card's menu with an X11 secondary click.
+Cancel preserved both Music sends. Confirmation removed Music and its sends,
+and Voice was still present. See
+`target/evidence/wavecast-packet-source-menu.s9L0MO/installed`.

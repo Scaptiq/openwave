@@ -1725,7 +1725,8 @@ impl MatrixState {
                 );
             }
         });
-        let remove = button(&self.icons, "window-close-symbolic", "Remove source");
+        let remove_label = tr("matrix-remove-source");
+        let remove = button(&self.icons, "window-close-symbolic", &remove_label);
         inner.append(&remove);
         let (sid, weak) = (source.id.clone(), Rc::downgrade(self));
         remove.connect_clicked(move |button| {
@@ -1741,7 +1742,7 @@ impl MatrixState {
         let order_menu = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
             .valign(gtk::Align::Center)
-            .tooltip_text("Source order and group")
+            .tooltip_text(tr("matrix-source-actions"))
             .build();
         order_menu.add_css_class("flat");
         inner.append(&order_menu);
@@ -1766,6 +1767,26 @@ impl MatrixState {
                 });
             }
         });
+        let remove_from_menu = remove.downgrade();
+        menu_button(&pop, &body, &remove_label, move || {
+            if let Some(button) = remove_from_menu.upgrade() {
+                button.emit_clicked();
+            }
+        });
+        let context_click = gtk::GestureClick::builder()
+            .button(gdk::BUTTON_SECONDARY)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let menu = order_menu.downgrade();
+        context_click.connect_pressed(move |gesture, count, _, _| {
+            if count == 1
+                && let Some(menu) = menu.upgrade()
+            {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                menu.popup();
+            }
+        });
+        widget.add_controller(context_click);
         self.drag_source(&widget, &source.id);
         SourceRow {
             widget,
@@ -2226,7 +2247,6 @@ impl MatrixState {
                 css(&row.widget, "openwave-source-waiting", waiting);
                 css(&row.title, "dim-label", !available);
                 reserve(&row.remove, true);
-                row.remove.set_tooltip_text(Some("Remove source"));
                 if let Some(fx) = &row.fx {
                     fx.render(
                         snapshot
@@ -2874,6 +2894,117 @@ mod tests {
         assert_eq!(mix_drop_side(51.0, 100, gtk::TextDirection::Ltr), After);
         assert_eq!(mix_drop_side(49.0, 100, gtk::TextDirection::Rtl), After);
         assert_eq!(mix_drop_side(51.0, 100, gtk::TextDirection::Rtl), Before);
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner and X11 pointer injection"]
+    fn secondary_click_source_menu_removes_only_after_confirmation() {
+        use std::{
+            process::Command,
+            time::{Duration, Instant},
+        };
+
+        adw::init().expect("private GTK display");
+        let rig = Rig::new(serde_json::json!({}), vec![]);
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let collected = commands.clone();
+        let view = MatrixView::new(
+            icons(),
+            Rc::new(move |command| collected.borrow_mut().push(command)),
+        );
+        let mut snapshot = (*rig.snapshot()).clone();
+        let source = Source::new("Player".into(), SourceKind::App);
+        let id = source.id.clone();
+        Arc::make_mut(&mut snapshot.desired)
+            .sources
+            .insert(id.clone(), source);
+        view.render(Arc::new(snapshot));
+
+        let row = view.state.rows.borrow()[&id].widget.clone();
+        let menu = descendants::<gtk::MenuButton>(&row)
+            .into_iter()
+            .find(|button| button.tooltip_text().as_deref() == Some("Source actions"))
+            .expect("source actions menu");
+        let popover = menu.popover().expect("source actions popover");
+        let remove = descendants::<gtk::Button>(&popover)
+            .into_iter()
+            .find(|button| button.label().as_deref() == Some("Remove source"))
+            .expect("source removal action");
+        let window = adw::Window::builder()
+            .title("OpenWave source actions test")
+            .decorated(false)
+            .default_width(1340)
+            .default_height(640)
+            .build();
+        window.set_content(Some(&view.widget));
+        window.present();
+        let until = |ready: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !ready() {
+                let context = glib::MainContext::default();
+                while context.pending() {
+                    context.iteration(false);
+                }
+                assert!(Instant::now() < deadline, "GTK test deadline");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(&|| row.is_mapped() && row.width() > 0);
+        let bounds = row.compute_bounds(&window).expect("channel card bounds");
+        let x = (bounds.x() + 8.0).round().to_string();
+        let y = (bounds.y() + bounds.height() / 2.0).round().to_string();
+        let found = Command::new("xdotool")
+            .args([
+                "search",
+                "--onlyvisible",
+                "--name",
+                "^OpenWave source actions test$",
+            ])
+            .output()
+            .expect("private X11 tooling");
+        assert!(found.status.success());
+        let id_text = String::from_utf8(found.stdout).unwrap();
+        let clicked = Command::new("xdotool")
+            .args([
+                "mousemove",
+                "--window",
+                id_text.trim(),
+                &x,
+                &y,
+                "click",
+                "3",
+            ])
+            .status()
+            .expect("secondary pointer click");
+        assert!(clicked.success());
+        until(&|| popover.is_mapped());
+        assert!(commands.borrow().is_empty());
+
+        let confirm = || {
+            remove.emit_clicked();
+            until(&|| window.visible_dialog().is_some());
+            window
+                .visible_dialog()
+                .unwrap()
+                .downcast::<adw::AlertDialog>()
+                .unwrap()
+        };
+        let dialog = confirm();
+        assert_eq!(dialog.default_response().as_deref(), Some("cancel"));
+        assert!(dialog.body().contains("Player"));
+        assert!(commands.borrow().is_empty());
+        assert!(dialog.close());
+        until(&|| window.visible_dialog().is_none());
+        assert!(commands.borrow().is_empty());
+
+        menu.popup();
+        until(&|| popover.is_mapped());
+        confirm().emit_by_name::<()>("response", &[&"confirm"]);
+        assert!(matches!(
+            commands.borrow().as_slice(),
+            [AppCommand::RemoveSource { source }] if source == &id
+        ));
+        window.destroy();
     }
 
     #[test]
