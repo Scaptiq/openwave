@@ -228,8 +228,8 @@ impl VendorDevice {
             } else {
                 // rusb releases this claim when the captured handle is dropped.
                 handle.claim_interface(3).map_err(usb_error)?;
-                let bank = if unit.profile == ProfileId::XlrDockMk2 {
-                    detect_dock_bank(|bank, selector, bytes| {
+                if unit.profile == ProfileId::XlrDockMk2 {
+                    let bank = detect_dock_bank(|bank, selector, bytes| {
                         handle.read_control(
                             0xc1,
                             1,
@@ -238,23 +238,24 @@ impl VendorDevice {
                             bytes,
                             protocol::TRANSFER_TIMEOUT,
                         )
-                    })?
+                    })?;
+                    let serial = if descriptor.serial_number_string_index().is_some() {
+                        handle
+                            .read_serial_number_string_ascii(&descriptor)
+                            .map_err(usb_error)?
+                    } else {
+                        String::new()
+                    };
+                    let info = DeviceInfo {
+                        api: "Unavailable".into(),
+                        firmware: "Unavailable".into(),
+                        serial,
+                    };
+                    (bank, Some(info))
                 } else {
-                    0x0203
-                };
-                let serial = if descriptor.serial_number_string_index().is_some() {
-                    handle
-                        .read_serial_number_string_ascii(&descriptor)
-                        .map_err(usb_error)?
-                } else {
-                    String::new()
-                };
-                let info = (unit.profile == ProfileId::XlrDockMk2).then(|| DeviceInfo {
-                    api: "Unavailable".into(),
-                    firmware: "Unavailable".into(),
-                    serial,
-                });
-                (bank, info)
+                    // The Wave XLR MK.2 supplies its serial in vendor identity block 0.
+                    (0x0203, None)
+                }
             };
             return Ok(Self {
                 unit,
