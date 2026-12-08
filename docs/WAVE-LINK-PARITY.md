@@ -2891,8 +2891,13 @@ controller test verified persistence without a routing edit. The CachyOS
 release passed 807 workspace tests and five focused GTK cases, including
 appearance checks. The staged application passed Audio Flow, compact
 windows, public StreamController mix actions and bidirectional Wave Cast.
-See
-`target/evidence/mix-faders-clipguard-native.qFeYta`.
+See `target/evidence/mix-faders-clipguard-native.qFeYta`.
+
+The installed dark matrix test opened the hidden send slider by keyboard,
+changed a muted send from 40% to 63%, restarted the app and restored the
+inline slider through the mix menu. Both the send level and the display
+preference survived the restart. See
+`target/evidence/matrix-faders-installed.lY4UEG/installed`.
 
 ## StreamController Clipguard for Wave XLR MK.2
 
@@ -2932,3 +2937,13 @@ route evidence. Broader timing and physical two-computer validation remain
 open.
 See `target/evidence/wavecast-snapshot-recovery.i2gNCp` and
 `target/evidence/wavecast-native-playback-separated-control.pcprlath`.
+
+A follow-up moved one stock playback process between a shared CPU and a
+separate CPU. Three trials had complete direct PCM references. The traced
+lane had no queue gap of 8 ms or longer in those three trials. In one
+separate-CPU trial both channels of the lane still failed their PCM checks,
+and two full playback reads already contained silence. No reported route
+hold overlapped that callback window. The fourth trial had an incomplete
+direct reference and supplies callback timing only. This comparison did
+not establish that CPU placement accounts for the remaining gaps.
+See `target/evidence/wavecast-stock-consumer-affinity.aeow55zy`.
