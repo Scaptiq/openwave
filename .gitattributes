@@ -7,6 +7,8 @@
 *.md text eol=lf
 *.toml text eol=lf
 *.ftl text eol=lf
+*.nix text eol=lf
+flake.lock text eol=lf
 Cargo.lock text eol=lf
 Makefile text eol=lf
 VERSION text eol=lf
