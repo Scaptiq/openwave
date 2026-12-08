@@ -15,6 +15,8 @@ use openwave_runtime::{
         session::{Session, SessionConfig, SessionStatus},
     },
 };
+mod remote_mixer;
+
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
@@ -101,6 +103,8 @@ pub(crate) struct WaveCastWindow {
     local_code_row: adw::ActionRow,
     local_code: gtk::Entry,
     copy_local: gtk::Button,
+    remote_permission: adw::ActionRow,
+    allow_remote_mixer: gtk::Switch,
     outbound: adw::PreferencesGroup,
     add_send: gtk::Button,
     copy_mix_ids: gtk::Button,
@@ -110,6 +114,8 @@ pub(crate) struct WaveCastWindow {
     create_input: gtk::Button,
     start: gtk::Button,
     disconnect: gtk::Button,
+    open_remote_mixer: gtk::Button,
+    remote_mixer: RefCell<Option<Rc<remote_mixer::RemoteMixerWindow>>>,
     status: gtk::Label,
     toast: adw::ToastOverlay,
     sends: RefCell<Vec<SendLane>>,
@@ -183,8 +189,15 @@ impl WaveCastWindow {
         local_code_row.add_suffix(&copy_local);
         let peer_code = adw::EntryRow::new();
         peer_code.set_widget_name("wavecast-peer-code");
+        let remote_permission = adw::ActionRow::new();
+        let allow_remote_mixer = gtk::Switch::new();
+        allow_remote_mixer.set_valign(gtk::Align::Center);
+        allow_remote_mixer.set_widget_name("wavecast-allow-remote-mixer");
+        remote_permission.add_suffix(&allow_remote_mixer);
+        remote_permission.set_activatable_widget(Some(&allow_remote_mixer));
         pairing.add(&local_code_row);
         pairing.add(&peer_code);
+        pairing.add(&remote_permission);
         form.append(&pairing);
 
         let outbound = adw::PreferencesGroup::new();
@@ -229,6 +242,9 @@ impl WaveCastWindow {
         footer.append(&start);
         let disconnect = gtk::Button::new();
         disconnect.set_widget_name("wavecast-disconnect");
+        let open_remote_mixer = gtk::Button::new();
+        open_remote_mixer.set_widget_name("wavecast-open-remote-mixer");
+        footer.append(&open_remote_mixer);
         footer.append(&disconnect);
         let footer = adw::Clamp::builder()
             .maximum_size(560)
@@ -252,6 +268,8 @@ impl WaveCastWindow {
             local_code_row,
             local_code,
             copy_local,
+            remote_permission,
+            allow_remote_mixer,
             outbound,
             add_send,
             copy_mix_ids,
@@ -261,6 +279,8 @@ impl WaveCastWindow {
             create_input,
             start,
             disconnect,
+            open_remote_mixer,
+            remote_mixer: RefCell::new(None),
             status,
             toast,
             sends: RefCell::new(Vec::new()),
@@ -359,15 +379,43 @@ impl WaveCastWindow {
             }
         });
         let weak = Rc::downgrade(self);
+        self.open_remote_mixer.connect_clicked(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.open_remote_mixer();
+            }
+        });
+        let weak = Rc::downgrade(self);
         self.disconnect.connect_clicked(move |_| {
             let Some(view) = weak.upgrade() else { return };
             if let Some(session) = view.session.borrow().as_ref() {
                 view.stopping.set(true);
                 session.request_stop();
             }
+            view.close_remote_mixer();
             view.buttons();
             view.render_status();
         });
+    }
+
+    fn open_remote_mixer(self: &Rc<Self>) {
+        if !self.open_remote_mixer.is_sensitive() {
+            return;
+        }
+        let current = self.remote_mixer.borrow().clone();
+        if let Some(view) = current {
+            view.window.present();
+            return;
+        }
+        let view = remote_mixer::RemoteMixerWindow::new(self);
+        *self.remote_mixer.borrow_mut() = Some(view.clone());
+        view.present();
+    }
+
+    fn close_remote_mixer(&self) {
+        let current = self.remote_mixer.borrow_mut().take();
+        if let Some(view) = current {
+            view.window.destroy();
+        }
     }
 
     fn copy(&self, text: &str) {
@@ -626,6 +674,16 @@ impl WaveCastWindow {
         self.local_code_row.set_title(&local_code);
         accessible_label(&self.local_code, &local_code);
         entry_title(&self.peer_code, "wavecast-peer-code");
+        let permission = tr("wavecast-allow-remote-mixer");
+        self.remote_permission.set_title(&permission);
+        self.remote_permission
+            .set_subtitle(&tr("wavecast-remote-permission-help"));
+        accessible_label(&self.allow_remote_mixer, &permission);
+        self.open_remote_mixer
+            .set_label(&tr("wavecast-open-remote-mixer"));
+        if let Some(view) = self.remote_mixer.borrow().as_ref() {
+            view.retranslate();
+        }
         self.outbound.set_title(&tr("wavecast-send"));
         self.outbound
             .set_description(Some(&tr("wavecast-send-help")));
@@ -661,6 +719,7 @@ impl WaveCastWindow {
         self.peer.set_visible(!listening);
         self.peer.set_sensitive(edit);
         self.peer_code.set_sensitive(edit);
+        self.remote_permission.set_sensitive(edit);
         self.input_name.set_sensitive(edit);
         self.copy_local.set_sensitive(available && paired);
         self.copy_mix_ids.set_sensitive(
@@ -693,6 +752,13 @@ impl WaveCastWindow {
         self.disconnect.set_visible(active);
         self.disconnect
             .set_sensitive(available && !self.stopping.get());
+        let streaming = matches!(
+            self.session_status.borrow().as_ref(),
+            Some(SessionStatus::Running { .. })
+        );
+        self.open_remote_mixer.set_visible(streaming);
+        self.open_remote_mixer
+            .set_sensitive(available && streaming && !self.stopping.get());
     }
 
     fn collect_plan(&self) -> Result<AudioPlan> {
@@ -788,6 +854,7 @@ impl WaveCastWindow {
                     connect,
                     peer_certificate,
                     audio,
+                    allow_remote_mixer: self.allow_remote_mixer.is_active(),
                 },
             )
         })();
@@ -820,6 +887,7 @@ impl WaveCastWindow {
         } else {
             session.status()
         };
+        let changed = self.session_status.borrow().as_ref() != Some(&status);
         *self.session_status.borrow_mut() = Some(status);
         if finished {
             active.take();
@@ -827,6 +895,10 @@ impl WaveCastWindow {
         }
         drop(active);
         if finished {
+            self.allow_remote_mixer.set_active(false);
+            self.close_remote_mixer();
+        }
+        if finished || changed {
             self.buttons();
         }
         self.render_status();
@@ -870,6 +942,7 @@ impl WaveCastWindow {
 
     pub(crate) fn shutdown(&self) {
         self.closing.set(true);
+        self.close_remote_mixer();
         if let Some(mut session) = self.session.borrow_mut().take() {
             session.request_stop();
             match thread::Builder::new()

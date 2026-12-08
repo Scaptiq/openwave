@@ -661,23 +661,10 @@ impl Controller {
                     .volume = level;
                 self.commit_matrix(matrix)?;
             }
-            AppCommand::ToggleCellMute { source, mix } => {
-                self.require_cell(&source, &mix)?;
-                let key = PendingKey::Cell(source.clone(), mix.clone());
-                let pending = self.pending.get(&key).and_then(|edit| match &edit.command {
-                    AppCommand::SetCell { level, muted, .. } => Some((*level, *muted)),
-                    _ => None,
-                });
-                self.cancel_pending(|old| *old == key);
-                let mut matrix = self.store.matrix.value().clone();
-                let cell = matrix.cells.entry(format!("{source}.{mix}")).or_default();
-                if let Some((level, muted)) = pending {
-                    cell.volume = level;
-                    cell.muted = muted;
-                }
-                cell.muted = !cell.muted;
-                self.commit_matrix(matrix)?;
+            AppCommand::SetCellMute { source, mix, muted } => {
+                self.edit_cell_mute(source, mix, Some(muted))?;
             }
+            AppCommand::ToggleCellMute { source, mix } => self.edit_cell_mute(source, mix, None)?,
             AppCommand::SetOutput { mix, choice } => {
                 self.require_mix(&mix)?;
                 routing::validate_output_choice(&choice)?;
@@ -1039,6 +1026,30 @@ impl Controller {
             return Err(OperationError::invalid("Unknown source"));
         }
         Ok(())
+    }
+    pub(super) fn effective_cell(&self, source: &SourceId, mix: &MixId) -> LevelState {
+        let mut cell = self.store.matrix.value().cell(source, mix);
+        let key = PendingKey::Cell(source.clone(), mix.clone());
+        if let Some(PendingEdit {
+            command: AppCommand::SetCell { level, muted, .. },
+            ..
+        }) = self.pending.get(&key)
+        {
+            cell.volume = *level;
+            cell.muted = *muted;
+        }
+        cell
+    }
+    fn edit_cell_mute(&mut self, source: SourceId, mix: MixId, muted: Option<bool>) -> Result<()> {
+        self.require_cell(&source, &mix)?;
+        let mut cell = self.effective_cell(&source, &mix);
+        cell.muted = muted.unwrap_or(!cell.muted);
+        self.cancel_pending(
+            |key| matches!(key, PendingKey::Cell(s, m) if *s == source && *m == mix),
+        );
+        let mut matrix = self.store.matrix.value().clone();
+        matrix.cells.insert(format!("{source}.{mix}"), cell);
+        self.commit_matrix(matrix)
     }
     fn require_fx_source(&self, source: &SourceId) -> Result<()> {
         self.store.sources.require_writable()?;

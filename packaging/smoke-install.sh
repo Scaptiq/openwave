@@ -29,7 +29,8 @@ the installed worker over private IPC and the desktop's native editor workflow
 with X11 and measured PCM.
 The wavecast-ui case requires --wavecast-peer (the wavecast-peer-smoke example)
 and Python 3. It tests the installed GTK controls and measures bidirectional PCM
-between two private audio graphs over authenticated loopback QUIC.
+between two private audio graphs over authenticated loopback QUIC. The peer also
+edits the installed mixer with an explicit permission grant from the GTK app.
 
 Requires bubblewrap with user/PID namespaces, Xvfb, D-Bus/AT-SPI activation,
 xdotool, ImageMagick import, jq, PipeWire/Pulse clients (including pacat), and the
@@ -475,7 +476,7 @@ run_wavecast_ui() {
     start_tone
     /smoke-control wait-node fixture_music
     /wavecast-peer identity /work/b.der /work/b.key
-    /smoke-control wavecast-ui prepare /work/b.der
+    /smoke-control wavecast-ui prepare-remote /work/b.der
     cat > /work/wavecast-b/peer.json <<'JSON'
 {
   "openwave": "/installed/bin/openwave",
@@ -488,7 +489,8 @@ run_wavecast_ui() {
   "ready": "/work/b.ready",
   "monitor": null,
   "lanes": 1,
-  "remote_mix": "personal"
+  "remote_mix": "personal",
+  "remote_mixer_test": true
 }
 JSON
     start b_peer_pid wavecast-peer.log "${wavecast_b[@]}" /wavecast-peer peer /work/wavecast-b/peer.json
@@ -517,13 +519,16 @@ PY
     "${wavecast_b[@]}" pw-dump > /work/evidence/wavecast-peer-graph.json
 
     /smoke-control identity openwave_capture_personal > /work/evidence/wavecast-send-capture-before.json
-    /smoke-control action set-cell-level "('music', 'personal', 0.5)"
+    # Release the pending fixture only after the clean baseline was recorded.
+    (set -o noclobber; : > /work/wavecast-b/remote-start)
+    wait_command grep -Eq '^WAVECAST_REMOTE_MIXER_APPLIED [^ ]+ [^ ]+$' /work/logs/wavecast-peer.log
+    /smoke-control wavecast-ui verify-remote-mixer
     # Normalized send 0.5 applies a cubic gain to the original 0.25 peak.
     "${b_control[@]}" record openwave_capture_wavecast_rx /work/evidence/wavecast-peer-adjusted.f32 0.03125 || failed=1
     /smoke-control identity openwave_capture_personal > /work/evidence/wavecast-send-capture-after.json
     cmp /work/evidence/wavecast-send-capture-{before,after}.json
 
-    /smoke-control wavecast-ui stop
+    /smoke-control wavecast-ui stop-remote
     wait_command child_exited "$b_peer_pid"
     finish b_peer_pid || { cat /work/logs/wavecast-peer.log >&2; return 1; }
     grep -Eq '^WAVECAST_PEER_STOPPED sent=[1-9][0-9]* received=[1-9][0-9]* ' /work/logs/wavecast-peer.log
@@ -537,9 +542,12 @@ PY
     cat > /work/evidence/result.txt <<'RESULT'
 PASS: installed GTK Wave Cast connection and disconnect over loopback QUIC.
 The installed app received 0.125 stereo peak on Record and sent 0.25 stereo peak
-from Music via Personal. Changing only the Personal send produced 0.03125 on the
-same connection and capture publication. Disconnect released the listener port
-and ended the peer session. The two sides used separate device-free audio graphs.
+from Music via Personal. The GTK permission switch started off. With permission,
+the paired peer created a channel and mix and changed send, master and mute states.
+The installed mixer reported the same edits and rejected a return to the same peer.
+The remote Personal send change produced 0.03125 on the same connection and
+capture publication. Disconnect released the listener port, ended the peer
+session and reset the permission. Both sides used separate device-free audio graphs.
 RESULT
     printf '%s\n' OPENWAVE_SMOKE_WAVECAST_UI_PASSED
 }

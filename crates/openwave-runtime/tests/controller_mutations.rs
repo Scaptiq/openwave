@@ -8,12 +8,13 @@ use openwave_runtime::{
     controller::*,
     mixer::MixerObservation,
     uninstall::{UninstallPlan, UninstallResult},
+    wavecast::remote::{MixerRequest, WaveCastLoopProtection},
 };
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -321,6 +322,149 @@ fn create_wave_cast_input_preserves_exclusive_routing() {
     let snapshot = rig.handle.snapshot();
     assert!(snapshot.desired.sources[&id].is_wavecast_input());
     assert_eq!(snapshot.desired.sources[&id].name, "Receiver");
+}
+
+#[test]
+fn wavecast_mixer_receipts_observe_commits_and_preserve_feedback_exclusion() {
+    let mut rig = Rig::new(
+        json!({"music": {}, "peer": {"wavecast_receive": true}}),
+        json!({}),
+        None,
+    );
+    let mix = mid("personal");
+    let music = sid("music");
+    let peer = sid("peer");
+    let protection = Arc::new(WaveCastLoopProtection {
+        sends: vec![mix.clone()],
+        receives: vec![peer.clone()],
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let handle = rig.handle.clone();
+    let edit = |request| {
+        let receipt = handle
+            .submit_wavecast_mixer(request, protection.clone())
+            .unwrap();
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), receipt)
+                .await
+                .expect("mixer receipt deadline")
+                .expect("controller lost the receipt")
+        })
+    };
+
+    let pending = rig.submit(AppCommand::SetCell {
+        source: music.clone(),
+        mix: mix.clone(),
+        level: 0.4,
+        muted: true,
+        timing: EditTiming::Debounced,
+    });
+    let applied = edit(MixerRequest::SetSendLevel {
+        source: music.clone(),
+        mix: mix.clone(),
+        level: 0.625,
+    });
+    let CommandOutcome::Applied { revision } = applied else {
+        panic!("expected a committed send edit: {applied:?}");
+    };
+    let observed = handle.snapshot();
+    assert!(observed.revision >= revision);
+    let cell = observed.desired.matrix.cell(&music, &mix);
+    assert_eq!(cell.volume, 0.625);
+    assert!(cell.muted);
+    assert!(matches!(
+        rig.result(pending),
+        CommandOutcome::Applied { .. } | CommandOutcome::Cancelled
+    ));
+
+    for request in [
+        MixerRequest::SetSendMute {
+            source: music.clone(),
+            mix: mix.clone(),
+            muted: false,
+        },
+        MixerRequest::SetMasterLevel {
+            mix: mix.clone(),
+            level: 0.75,
+        },
+        MixerRequest::SetMasterMute {
+            mix: mix.clone(),
+            muted: true,
+        },
+        MixerRequest::CreateSource {
+            name: " Broadcast system ".into(),
+            application: Some(" Example player ".into()),
+        },
+        MixerRequest::CreateMix {
+            name: " Broadcast ".into(),
+        },
+    ] {
+        assert!(matches!(edit(request), CommandOutcome::Applied { .. }));
+    }
+    let snapshot = handle.snapshot();
+    let cell = snapshot.desired.matrix.cell(&music, &mix);
+    assert_eq!(cell.volume, 0.625);
+    assert!(!cell.muted);
+    assert_eq!(snapshot.desired.matrix.volumes[&mix].volume, 0.75);
+    assert!(snapshot.desired.matrix.volumes[&mix].muted);
+    let source = snapshot
+        .desired
+        .sources
+        .values()
+        .find(|source| source.name == "Broadcast system")
+        .unwrap();
+    assert_eq!(source.kind, SourceKind::App);
+    assert_eq!(source.match_app_names, ["Example player"]);
+    assert!(!source.catch_all());
+    assert!(
+        snapshot
+            .desired
+            .mixes
+            .values()
+            .any(|m| m.name == "Broadcast")
+    );
+
+    assert!(matches!(
+        edit(MixerRequest::SetSendLevel {
+            source: peer.clone(),
+            mix: mix.clone(),
+            level: 1.0,
+        }),
+        CommandOutcome::Rejected(error) if error.code == ErrorCode::Invalid
+    ));
+    assert_eq!(
+        handle.snapshot().desired.matrix.cell(&peer, &mix).volume,
+        0.0
+    );
+    rig.apply(AppCommand::SetCell {
+        source: peer.clone(),
+        mix: mix.clone(),
+        level: 0.5,
+        muted: true,
+        timing: EditTiming::Immediate,
+    });
+    assert!(matches!(
+        edit(MixerRequest::SetSendMute {
+            source: peer.clone(),
+            mix: mix.clone(),
+            muted: false,
+        }),
+        CommandOutcome::Rejected(error) if error.code == ErrorCode::Invalid
+    ));
+    assert!(matches!(
+        edit(MixerRequest::SetSendLevel {
+            source: peer.clone(),
+            mix: mix.clone(),
+            level: 0.0,
+        }),
+        CommandOutcome::Applied { .. }
+    ));
+    let cell = handle.snapshot().desired.matrix.cell(&peer, &mix);
+    assert!(cell.muted);
+    assert_eq!(cell.volume, 0.0);
 }
 
 #[test]

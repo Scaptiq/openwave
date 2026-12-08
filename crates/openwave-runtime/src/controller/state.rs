@@ -14,6 +14,7 @@ mod calibration;
 mod mutations;
 mod mutes;
 mod plugin_editor;
+mod remote_mixer;
 mod scene;
 mod sound_artwork;
 mod sound_artwork_preview;
@@ -87,6 +88,7 @@ struct PendingEdit {
 }
 #[derive(Default)]
 struct RequestCompletion {
+    receipt: Option<oneshot::Sender<CommandOutcome>>,
     scene: bool,
     waiting: bool,
     cancelled: bool,
@@ -215,9 +217,6 @@ pub(super) fn start(
                     admission.accepting = false;
                     admission.stopped = true;
                     drop(admission);
-                    for request in receive.try_iter() {
-                        events.complete(request.id, CommandOutcome::Rejected(error.clone()));
-                    }
                     let snapshot = AppSnapshot {
                         lifecycle: Lifecycle::Stopped,
                         desired: Arc::new(store.desired()),
@@ -234,6 +233,9 @@ pub(super) fn start(
                         .write()
                         .unwrap_or_else(|poison| poison.into_inner()) = Arc::new(snapshot);
                     events.snapshot_changed();
+                    for request in receive.try_iter() {
+                        request.finish_unstarted(&events, CommandOutcome::Rejected(error.clone()));
+                    }
                     events.shutdown(Err(ShutdownError {
                         message: error.to_string(),
                         issues: Vec::new(),
@@ -432,7 +434,7 @@ impl Controller {
         admission.stopped = true;
         drop(admission);
         for request in receiver.try_iter() {
-            self.events.complete(request.id, CommandOutcome::Cancelled);
+            request.finish_unstarted(&self.events, CommandOutcome::Cancelled);
         }
     }
     fn advance_shutdown(&mut self) {
@@ -443,11 +445,41 @@ impl Controller {
             self.shutdown(pending.id, pending.removal, pending.restore);
         }
     }
-    fn accept(&mut self, request: CommandEnvelope) {
-        self.accepted.insert(request.id);
-        self.requests
-            .insert(request.id, RequestCompletion::default());
-        self.apply(request.id, request.command);
+    fn accept(&mut self, envelope: CommandEnvelope) {
+        let CommandEnvelope { id, action } = envelope;
+        let (command, receipt) = match action {
+            CommandAction::Local(command) => (Ok(command), None),
+            CommandAction::WaveCast {
+                request,
+                protected,
+                receipt,
+            } => {
+                let command = if self.frozen || receipt.is_closed() {
+                    Err(OperationError::new(
+                        ErrorCode::Cancelled,
+                        "Wave Cast mixer edit was cancelled",
+                    ))
+                } else {
+                    self.remote_mixer_command(request, &protected)
+                };
+                (command, Some(receipt))
+            }
+        };
+        self.accepted.insert(id);
+        self.requests.insert(
+            id,
+            RequestCompletion {
+                receipt,
+                ..Default::default()
+            },
+        );
+        match command {
+            Ok(command) => self.apply(id, command),
+            Err(error) if error.code == ErrorCode::Cancelled => {
+                self.finish(id, CommandOutcome::Cancelled)
+            }
+            Err(error) => self.finish(id, CommandOutcome::Rejected(error)),
+        }
     }
     fn publish(&mut self) {
         self.view.soundboard_can_undo = self
@@ -896,7 +928,10 @@ impl Controller {
         if !self.accepted.remove(&id) {
             return;
         }
-        self.requests.remove(&id);
+        let receipt = self
+            .requests
+            .remove(&id)
+            .and_then(|request| request.receipt);
         self.sound_shuffle
             .complete(id, matches!(outcome, CommandOutcome::Applied { .. }));
         self.view.scene_pending = self.requests.values().any(|request| request.scene);
@@ -911,7 +946,7 @@ impl Controller {
             self.dirty = true;
         }
         self.publish();
-        self.events.complete(id, outcome);
+        self.events.complete(id, outcome, receipt);
     }
     fn finish_if_ready(&mut self, id: CommandId) {
         let Some(request) = self.requests.get(&id) else {

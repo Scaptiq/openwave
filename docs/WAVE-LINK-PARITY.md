@@ -46,8 +46,8 @@ after an application restart. The Soundboard media export and recovery case
 also passes with native dialogs and continuous PCM during export.
 
 Major remaining work includes additional localization, complete OBS pre-update
-backup and source/scene restoration, Wave Cast remote mixer control,
-MyInstants, additional Stream Deck controls, broader native VST3
+backup and source/scene restoration, Wave Cast interoperability and link
+diagnostics, MyInstants, additional Stream Deck controls, broader native VST3
 compatibility, hardware
 VST reinsertion and monitor-point selection, and full physical MK.2 validation.
 Software tests and an extra MicrophoneFX source do not complete those items.
@@ -875,7 +875,7 @@ adds capabilities beyond the initial baseline:
 | Soundboard | Installed Linux acceptance covers import, trim/fades, playback modes, categories/order, shuffle, progress, foreground shortcuts, waveform/drag, thumbnails and undo/redo. Schema-2 media/artwork backup now also passes actual installed native-dialog export, cancelled preview, confirmed restore, restart and cold playback after original/cache removal. Background shortcuts use the XDG GlobalShortcuts portal; private-bus tests pass, while actual desktop/backend acceptance remains required. Stream Deck and MyInstants remain incomplete. See `SOUNDBOARD.md` for scoped evidence. |
 | Smart Switch | User-ordered output preference with automatic disconnect/reconnect selection. Explicit output lists alone do not satisfy this. |
 | Audio Flow | Interactive signal tracing and routing/mute/double-monitoring explanations are implemented. Core tests and the isolated GTK interaction case pass under Linux. Physical-device explanation accuracy and wider graph/topology acceptance remain required. |
-| Wave Cast | Two OpenWave peers exchange share codes, assign send and receive mixes, and control the session from the GTK dialog. QUIC carries up to five stereo mixes in both directions. The private two-server PCM test checks all 20 receive channels at once. Remote mixer edits, cross-host validation and official protocol interoperability remain open. |
+| Wave Cast | Two OpenWave peers exchange share codes, assign send and receive mixes, and control the session from the GTK dialog. QUIC carries up to five stereo mixes in both directions. The private two-server PCM test checks all 20 receive channels at once. The remote mixer supports session-scoped permission, level and mute edits, and adding app channels and mixes. Link diagnostics, cross-host validation and official protocol interoperability remain open. |
 | Backup/restore | Automatic and manual complete configuration snapshots, including upgrade recovery. Scenes alone are insufficient. |
 | OBS integration | Audio backup, preview and verified restoration through OBS WebSocket cover existing audio sources and PulseAudio device relinking. Opt-in keyring startup and private automatic history are implemented. Source recreation, pre-update hooks and wider scene/filter audio restoration remain open. See the latest acceptance section for validation scope. |
 | Monitor selection and layout | Explicit listening-mix/output controls and Matrix/CompactVertical/CompactHorizontal layouts are implemented. Core, Linux controller and isolated GTK layout tests pass; broader visual/device acceptance remains required. |
@@ -1903,8 +1903,8 @@ frequencies and RMS levels across two seconds of 10 ms measurement windows.
 The workers reported no concealed blocks or local playback backpressure.
 
 This verifies the OpenWave-to-OpenWave audio engine on a private loopback
-network. Remote mixer commands, independent hosts and clocks, cross-network
-recovery and compatibility with Elgato receivers remain open.
+network. Independent hosts and clocks, cross-network recovery and compatibility
+with Elgato receivers remain open.
 
 ## Installed Wave Cast dialog — 2026-12-08
 
@@ -1932,3 +1932,36 @@ driver rebound the listener port after disconnect. The run saved a screenshot
 of the dark dialog while streaming. The separate five-mix regression at
 `target/evidence/wavecast-desktop-five-lane.9fyGL0` matched all 20 expected
 frequencies and RMS levels at the original thresholds.
+
+## Wave Cast remote mixer — 2026-12-08
+
+Elgato's Wave Link 3.5 release describes adjusting levels, adding channels and
+creating mixes on the paired computer. OpenWave exposes these operations in a
+dark English and German remote mixer. The receiving user grants access for the
+current session. The compact snapshot contains source and mix names, IDs,
+levels and mute state. Edit replies follow controller commit and publication.
+The controller rejects a send back to the same peer even when muted.
+[Wave Link 3.5 release notes](https://help.elgato.com/hc/en-us/articles/52924923512977-Elgato-Wave-Link-3-5-Windows-Release-Notes)
+
+The installed CachyOS run at `target/evidence/wavecast-installed-ui.Dpf4oh`
+used the GTK switch to grant access, ran authenticated edits from the other
+PipeWire instance, and read the committed channel, mix, level and mute state
+back from the installed app. It verified that the forbidden return route was
+rejected. The remote send edit changed the measured stereo peak from `0.25`
+to `0.03125` on the same connection and PipeWire publication. Disconnect
+stopped both peers, relinquished the UDP port and reset the permission.
+
+The focused GTK test at `target/evidence/wavecast-remote-gtk.pQcbeA` checked
+the requester controls using mixer snapshots in English and German. Mix and
+channel selections kept their IDs through refresh, and unsubmitted edits kept
+their values. Both screenshots show the two creation actions at the default
+window size.
+
+The five-mix regression rerun at
+`target/evidence/wavecast-desktop-five-lane.Pyl0AP` matched all 20 expected
+frequencies and RMS levels. An earlier run at
+`target/evidence/wavecast-desktop-five-lane.Ur1sGD`, without mixer requests,
+recorded 256-frame gaps on the PipeWire graph and sustained 120-frame gaps on
+one receiver lane. On the latter direction all sent packets were accounted
+for by the receiver's accepted and discarded counters. Recovery from the
+receiver timing condition and the graph gaps remains open.

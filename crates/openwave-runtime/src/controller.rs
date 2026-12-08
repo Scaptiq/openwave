@@ -4,6 +4,7 @@ use crate::{
     meter::{MeterEvent, MeterTarget},
     mixer::{CaptureBinding, MixerObservation},
     uninstall::UninstallResult,
+    wavecast::remote::{MixerRequest, WaveCastLoopProtection},
 };
 use async_channel::{Receiver, Sender};
 use indexmap::IndexMap;
@@ -16,6 +17,7 @@ use std::{
     task::Poll,
     thread::JoinHandle,
 };
+use tokio::sync::oneshot;
 
 mod native;
 mod state;
@@ -179,6 +181,11 @@ pub enum AppCommand {
         source: SourceId,
         mix: MixId,
         level: f64,
+    },
+    SetCellMute {
+        source: SourceId,
+        mix: MixId,
+        muted: bool,
     },
     ToggleCellMute {
         source: SourceId,
@@ -361,7 +368,24 @@ struct Admission {
 }
 struct CommandEnvelope {
     id: CommandId,
-    command: AppCommand,
+    action: CommandAction,
+}
+enum CommandAction {
+    Local(AppCommand),
+    WaveCast {
+        request: MixerRequest,
+        protected: Arc<WaveCastLoopProtection>,
+        receipt: oneshot::Sender<CommandOutcome>,
+    },
+}
+impl CommandEnvelope {
+    fn finish_unstarted(self, events: &EventPublisher, outcome: CommandOutcome) {
+        let receipt = match self.action {
+            CommandAction::Local(_) => None,
+            CommandAction::WaveCast { receipt, .. } => Some(receipt),
+        };
+        events.complete(self.id, outcome, receipt);
+    }
 }
 pub struct RuntimeEvents {
     snapshots: Receiver<RuntimeEvent>,
@@ -400,6 +424,34 @@ impl RuntimeEvents {
 }
 impl RuntimeHandle {
     pub fn submit(&self, command: AppCommand) -> std::result::Result<CommandId, SubmitError> {
+        self.enqueue(CommandAction::Local(command))
+    }
+
+    /// Submit a paired peer's mixer mutation. The receipt is resolved after the
+    /// controller publishes the accepted state. Dropping it cancels work still
+    /// in the command queue.
+    pub fn submit_wavecast_mixer(
+        &self,
+        request: MixerRequest,
+        protected: Arc<WaveCastLoopProtection>,
+    ) -> Result<oneshot::Receiver<CommandOutcome>> {
+        let (receipt, result) = oneshot::channel();
+        self.enqueue(CommandAction::WaveCast {
+            request,
+            protected,
+            receipt,
+        })
+        .map_err(|error| {
+            let code = match error {
+                SubmitError::Frozen => ErrorCode::Frozen,
+                SubmitError::Unavailable | SubmitError::Exhausted => ErrorCode::Unavailable,
+            };
+            OperationError::new(code, error.to_string())
+        })?;
+        Ok(result)
+    }
+
+    fn enqueue(&self, action: CommandAction) -> std::result::Result<CommandId, SubmitError> {
         let mut admission = self
             .inner
             .admission
@@ -410,10 +462,12 @@ impl RuntimeHandle {
         }
         if !admission.accepting
             && !matches!(
-                command,
-                AppCommand::Shutdown
-                    | AppCommand::PrepareUninstall { .. }
-                    | AppCommand::ConfirmUninstall { .. }
+                action,
+                CommandAction::Local(
+                    AppCommand::Shutdown
+                        | AppCommand::PrepareUninstall { .. }
+                        | AppCommand::ConfirmUninstall { .. }
+                )
             )
         {
             return Err(SubmitError::Frozen);
@@ -425,7 +479,7 @@ impl RuntimeHandle {
             .ok_or(SubmitError::Exhausted)?;
         self.inner
             .commands
-            .send(CommandEnvelope { id, command })
+            .send(CommandEnvelope { id, action })
             .map_err(|_| SubmitError::Unavailable)?;
         Ok(id)
     }
@@ -481,7 +535,15 @@ impl EventPublisher {
     fn snapshot_changed(&self) {
         let _ = self.snapshots.try_send(RuntimeEvent::SnapshotChanged);
     }
-    fn complete(&self, id: CommandId, result: CommandOutcome) {
+    fn complete(
+        &self,
+        id: CommandId,
+        result: CommandOutcome,
+        receipt: Option<oneshot::Sender<CommandOutcome>>,
+    ) {
+        if let Some(receipt) = receipt {
+            let _ = receipt.send(result.clone());
+        }
         let _ = self
             .completions
             .try_send(RuntimeEvent::CommandFinished { id, result });

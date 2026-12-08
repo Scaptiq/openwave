@@ -26,6 +26,7 @@ const MAX_DATAGRAM_BYTES: usize = 1100;
 const DATAGRAM_QUEUE_BYTES: usize = 64 * 1024;
 const CONTROL_STREAMS: u32 = 4;
 pub const MAX_CONTROL_BYTES: usize = 16 * 1024;
+pub(super) const MAX_MIXER_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TransportError {
@@ -298,6 +299,16 @@ impl Peer {
         .map_err(|_| TransportError::Timeout("control receive"))?
     }
 
+    pub(super) async fn open_mixer_stream(&self) -> Result<(quinn::SendStream, quinn::RecvStream)> {
+        self.0.open_bi().await.map_err(quic_error)
+    }
+
+    pub(super) async fn accept_mixer_stream(
+        &self,
+    ) -> Result<(quinn::SendStream, quinn::RecvStream)> {
+        self.0.accept_bi().await.map_err(quic_error)
+    }
+
     pub fn close(&self, reason: &str) {
         self.0.close(0u8.into(), close_reason(reason));
     }
@@ -307,13 +318,15 @@ fn transport_config() -> Result<Arc<quinn::TransportConfig>> {
     // Keep a small number of bounded control streams and allow at most a
     // short datagram backlog. There is no reliable stream for audio media.
     const WINDOW: u32 = MAX_CONTROL_BYTES as u32 + 4;
+    const MIXER_WINDOW: u32 = MAX_MIXER_BYTES as u32;
+    const CONNECTION_WINDOW: u32 = WINDOW * CONTROL_STREAMS + MIXER_WINDOW;
     let mut transport = quinn::TransportConfig::default();
     transport
-        .max_concurrent_bidi_streams(0u8.into())
+        .max_concurrent_bidi_streams(1u8.into())
         .max_concurrent_uni_streams(CONTROL_STREAMS.into())
-        .stream_receive_window(WINDOW.into())
-        .receive_window((WINDOW * CONTROL_STREAMS).into())
-        .send_window(u64::from(WINDOW * CONTROL_STREAMS))
+        .stream_receive_window(MIXER_WINDOW.into())
+        .receive_window(CONNECTION_WINDOW.into())
+        .send_window(u64::from(CONNECTION_WINDOW))
         .datagram_receive_buffer_size(Some(DATAGRAM_QUEUE_BYTES))
         .datagram_send_buffer_size(DATAGRAM_QUEUE_BYTES)
         .keep_alive_interval(Some(KEEP_ALIVE))

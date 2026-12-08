@@ -217,6 +217,13 @@ stop the session. The local share code and any mixer inputs you create survive
 an application restart. Enter the peer and lane assignments again when you
 start a new instance of OpenWave.
 
+To let the paired computer edit your mixer, enable **Allow peer to control
+this mixer** before starting the session. On the other computer, use **Open
+remote mixer** once the connection is streaming. Choose a mix and channel to
+set the send level or mute it, adjust the mix's master controls, or add an app
+channel or mix. OpenWave confirms each change after the receiving mixer applies
+it. The permission ends with the session.
+
 ### VST3 plugin editors
 
 Open an input's **FX → VST3 plugins** dialog to add a Linux VST3 bundle and

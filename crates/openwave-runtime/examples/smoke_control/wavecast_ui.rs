@@ -23,23 +23,31 @@ const MIX_RECEIVE_CAPTURE: &str = "openwave_capture_record";
 const APP_CERT: &str = "/work/a.der";
 const PEER_READY: &str = "/work/b.ready";
 const PEER_CODE: &str = "Peer share code";
+const REMOTE_PERMISSION: &str = "Allow peer to control this mixer";
+const REMOTE_CHANNEL: &str = "Wave Cast Remote Smoke Channel";
+const REMOTE_APPLICATION: &str = "Wave Cast Remote Smoke App";
+const REMOTE_MIX: &str = "Wave Cast Remote Smoke Mix";
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const TEXT: &str = "org.a11y.atspi.Text";
 const EDITABLE_TEXT: &str = "org.a11y.atspi.EditableText";
 const SHOWN: u32 = (1 << 25) | (1 << 30); // SHOWING | VISIBLE
+const CHECKED: u32 = 1 << 4;
 
 type Target = (String, String);
 
 pub(super) fn run(args: &[String]) -> Result {
     match args {
-        [phase, peer_certificate] if phase == "prepare" => prepare(Path::new(peer_certificate)),
+        [phase, peer_certificate] if matches!(phase.as_str(), "prepare" | "prepare-remote") => {
+            prepare(Path::new(peer_certificate), phase == "prepare-remote")
+        }
         [phase] if phase == "verify" => verify(),
-        [phase] if phase == "stop" => stop(),
-        _ => Err("Usage: wavecast-ui prepare <peer.der> | verify | stop".into()),
+        [phase] if phase == "verify-remote-mixer" => verify_remote_mixer(),
+        [phase] if matches!(phase.as_str(), "stop" | "stop-remote") => stop(phase == "stop-remote"),
+        _ => Err("Usage: wavecast-ui <prepare|prepare-remote> <peer.der> | verify | verify-remote-mixer | stop | stop-remote".into()),
     }
 }
 
-fn prepare(peer_certificate: &Path) -> Result {
+fn prepare(peer_certificate: &Path, allow_remote: bool) -> Result {
     let remote_certificate = read_bounded(peer_certificate, 4096)?;
     let peer_code = encode_share_code(&remote_certificate)?;
     let bus = accessibility_bus()?;
@@ -70,6 +78,16 @@ fn prepare(peer_certificate: &Path) -> Result {
         .write_all(&certificate)?;
     set_entry(&bus, "Local IP address and port", BIND)?;
     set_entry(&bus, PEER_CODE, &peer_code)?;
+    if allow_remote {
+        let role = wait_for("remote mixer permission switch", || permission_role(&bus))?;
+        assert_remote_permission(&bus, role, false)?;
+        ui("focus", REMOTE_PERMISSION, Some(role))?;
+        command("xdotool", &["key", "--clearmodifiers", "space"])?;
+        wait_for("enabled remote mixer permission", || {
+            assert_remote_permission(&bus, role, true)
+        })?;
+        println!("OPENWAVE_SMOKE_WAVECAST_REMOTE_PERMISSION_GRANTED");
+    }
 
     set_entry(&bus, "Receive input name", INPUT)?;
     ui("click", "Create receive input", Some("push button"))?;
@@ -130,7 +148,71 @@ fn verify() -> Result {
     Ok(())
 }
 
-fn stop() -> Result {
+fn permission_role(bus: &gio::DBusConnection) -> Result<&'static str> {
+    for role in ["switch", "toggle button"] {
+        if accessible_find(bus, REMOTE_PERMISSION, false, Some(role)).is_ok() {
+            return Ok(role);
+        }
+    }
+    Err("Remote mixer permission has no exposed switch".into())
+}
+
+fn assert_remote_permission(bus: &gio::DBusConnection, role: &str, enabled: bool) -> Result {
+    let (destination, path) = accessible_find(bus, REMOTE_PERMISSION, false, Some(role))?;
+    let (states,) = call(bus, &destination, &path, ACCESSIBLE, "GetState", None)?
+        .get::<(Vec<u32>,)>()
+        .ok_or("Invalid remote mixer permission state")?;
+    let checked = states.first().is_some_and(|bits| bits & CHECKED != 0);
+    if checked == enabled {
+        return Ok(());
+    }
+    Err(format!("Expected remote mixer permission enabled={enabled}, observed {checked}").into())
+}
+
+fn verify_remote_mixer() -> Result {
+    let snapshot = wait_for("committed remote mixer edits", || {
+        let snapshot = state("snapshot")?;
+        let source = read_id(&snapshot, "sources", "name", REMOTE_CHANNEL)?;
+        let mix = read_id(&snapshot, "mixes", "name", REMOTE_MIX)?;
+        let received = read_id(&snapshot, "sources", "name", INPUT)?;
+        for (observed, level, muted) in [
+            (&snapshot["cells"]["music.personal"], 0.5, false),
+            (
+                &snapshot["cells"][&format!("{received}.personal")],
+                0.0,
+                false,
+            ),
+            (&snapshot["cells"][&format!("{source}.{mix}")], 0.625, true),
+            (&snapshot["volumes"][&mix], 0.75, true),
+        ] {
+            if observed["volume"] != level || observed["muted"] != muted {
+                return Err(format!(
+                    "Expected committed mixer level {level} and mute {muted}, got {observed}"
+                )
+                .into());
+            }
+        }
+        let sources: Value = serde_json::from_slice(&read_bounded(
+            Path::new("/work/config/openwave/sources.json"),
+            1_048_576,
+        )?)?;
+        if sources[&source]["kind"] != "app"
+            || sources[&source]["match_app_names"] != serde_json::json!([REMOTE_APPLICATION])
+        {
+            return Err("The remote channel's exact application binding was not committed".into());
+        }
+        Ok(snapshot)
+    })?;
+    let evidence = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open("/work/evidence/wavecast-remote-mixer.json")?;
+    serde_json::to_writer_pretty(evidence, &snapshot)?;
+    println!("OPENWAVE_SMOKE_WAVECAST_REMOTE_MIXER_COMMITTED");
+    Ok(())
+}
+
+fn stop(check_remote: bool) -> Result {
     let bus = accessibility_bus()?;
     ui("click", "Disconnect", Some("push button"))?;
     wait_status(&bus, "Disconnected.")?;
@@ -138,6 +220,10 @@ fn stop() -> Result {
         UdpSocket::bind(BIND)?;
         Ok(())
     })?;
+    if check_remote {
+        let role = wait_for("remote mixer permission switch", || permission_role(&bus))?;
+        assert_remote_permission(&bus, role, false)?;
+    }
     println!("OPENWAVE_SMOKE_WAVECAST_UI_STOPPED");
     Ok(())
 }

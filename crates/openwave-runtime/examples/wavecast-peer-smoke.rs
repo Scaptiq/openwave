@@ -1,7 +1,7 @@
 //! One side of the private, two-server installed Wave Cast audio smoke test.
 use openwave_core::{
     model::{
-        AppSnapshot, DesiredState, LevelState, Mix, MixId, Source, SourceId, SourceKind,
+        AppSnapshot, DesiredState, ErrorCode, LevelState, Mix, MixId, Source, SourceId, SourceKind,
         WaveCastRoutes,
     },
     wavecast::MAX_STREAMS,
@@ -12,8 +12,10 @@ use openwave_runtime::{
     paths::RuntimePaths,
     process::require_user,
     wavecast::{
-        AudioPlan, ReceiveMix, run_audio,
-        transport::{Endpoint, Identity},
+        AudioPlan, ReceiveMix,
+        remote::{MixerMix, MixerRequest, MixerSnapshot, request},
+        run_audio,
+        transport::{Endpoint, Identity, Peer},
     },
 };
 use serde::Deserialize;
@@ -42,6 +44,10 @@ const RECEIVE: &str = "wavecast_rx";
 const REMOTE_SOURCE: &str = "wavecast_remote";
 const LOCAL_SOURCE: &str = "wavecast_tone";
 const READINESS: Duration = Duration::from_secs(24);
+const REMOTE_TRIGGER: &str = "/work/wavecast-b/remote-start";
+const REMOTE_CHANNEL: &str = "Wave Cast Remote Smoke Channel";
+const REMOTE_APPLICATION: &str = "Wave Cast Remote Smoke App";
+const REMOTE_MIX: &str = "Wave Cast Remote Smoke Mix";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +65,8 @@ struct Config {
     lanes: usize,
     #[serde(default)]
     remote_mix: Option<MixId>,
+    #[serde(default)]
+    remote_mixer_test: bool,
 }
 
 fn one_lane() -> usize {
@@ -241,6 +249,162 @@ fn snapshot(latest: &LatestSnapshot) -> Arc<AppSnapshot> {
     latest.read().expect("smoke observation lock").clone()
 }
 
+fn remote_mix<'a>(snapshot: &'a MixerSnapshot, id: &MixId) -> Result<&'a MixerMix> {
+    snapshot
+        .mixes
+        .iter()
+        .find(|mix| &mix.id == id)
+        .ok_or_else(|| format!("Fixture mix {id} missing from the remote snapshot").into())
+}
+
+fn assert_send(mix: &MixerMix, source: &SourceId, level: f64, muted: bool) -> Result<()> {
+    if mix
+        .cells
+        .iter()
+        .find(|cell| &cell.source == source)
+        .is_some_and(|cell| cell.level == level && cell.muted == muted)
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "Remote send {source} → {} did not report level {level} and mute {muted}",
+        mix.id
+    )
+    .into())
+}
+
+async fn remote_mixer_smoke(peer: &Peer) -> Result<()> {
+    // Let the acceptance runner record the unchanged mix before any edits.
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        match fs::symlink_metadata(REMOTE_TRIGGER) {
+            Ok(metadata) if metadata.is_file() && metadata.len() == 0 => break,
+            Ok(_) => return Err("Invalid remote-mixer fixture trigger".into()),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound && Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(error) => return Err(format!("Remote-mixer fixture trigger: {error}").into()),
+        }
+    }
+
+    let personal = MixId::new("personal")?;
+    let music = SourceId::new("music")?;
+    let initial = request(peer, &MixerRequest::Snapshot).await?;
+    assert_send(remote_mix(&initial, &personal)?, &music, 1.0, false)?;
+    let received = initial
+        .sources
+        .iter()
+        .find(|source| source.name == "Wave Cast Smoke Input")
+        .ok_or("Missing live Wave Cast receive input")?;
+    match request(
+        peer,
+        &MixerRequest::SetSendLevel {
+            source: received.id.clone(),
+            mix: personal.clone(),
+            level: 0.5,
+        },
+    )
+    .await
+    {
+        Err(error) if error.code == ErrorCode::Invalid => (),
+        Err(error) => return Err(format!("Expected a feedback rejection, got {error}").into()),
+        Ok(_) => return Err("Remote mixer allowed a return to the same peer".into()),
+    }
+
+    let adjusted = request(
+        peer,
+        &MixerRequest::SetSendLevel {
+            source: music.clone(),
+            mix: personal.clone(),
+            level: 0.5,
+        },
+    )
+    .await?;
+    if adjusted.revision <= initial.revision {
+        return Err("Remote fader receipt did not advance the mixer revision".into());
+    }
+    assert_send(remote_mix(&adjusted, &personal)?, &music, 0.5, false)?;
+
+    let added_source = request(
+        peer,
+        &MixerRequest::CreateSource {
+            name: REMOTE_CHANNEL.into(),
+            application: Some(REMOTE_APPLICATION.into()),
+        },
+    )
+    .await?;
+    let source = added_source
+        .sources
+        .iter()
+        .find(|source| source.name == REMOTE_CHANNEL)
+        .ok_or("New channel missing from its remote receipt")?
+        .id
+        .clone();
+    let added_mix = request(
+        peer,
+        &MixerRequest::CreateMix {
+            name: REMOTE_MIX.into(),
+        },
+    )
+    .await?;
+    let mix = added_mix
+        .mixes
+        .iter()
+        .find(|mix| mix.name == REMOTE_MIX)
+        .ok_or("New mix missing from its remote receipt")?
+        .id
+        .clone();
+    let master = request(
+        peer,
+        &MixerRequest::SetMasterLevel {
+            mix: mix.clone(),
+            level: 0.75,
+        },
+    )
+    .await?;
+    if remote_mix(&master, &mix)?.level != 0.75 {
+        return Err("Remote master level missing from its receipt".into());
+    }
+    let master_muted = request(
+        peer,
+        &MixerRequest::SetMasterMute {
+            mix: mix.clone(),
+            muted: true,
+        },
+    )
+    .await?;
+    let master = remote_mix(&master_muted, &mix)?;
+    if master.level != 0.75 || !master.muted {
+        return Err("Remote master mute did not preserve the accepted level".into());
+    }
+    let send = request(
+        peer,
+        &MixerRequest::SetSendLevel {
+            source: source.clone(),
+            mix: mix.clone(),
+            level: 0.625,
+        },
+    )
+    .await?;
+    assert_send(remote_mix(&send, &mix)?, &source, 0.625, false)?;
+    let send_muted = request(
+        peer,
+        &MixerRequest::SetSendMute {
+            source: source.clone(),
+            mix: mix.clone(),
+            muted: true,
+        },
+    )
+    .await?;
+    assert_send(remote_mix(&send_muted, &mix)?, &source, 0.625, true)?;
+    assert_send(remote_mix(&send_muted, &personal)?, &music, 0.5, false)?;
+
+    println!("WAVECAST_REMOTE_MIXER_APPLIED {source} {mix}");
+    Ok(())
+}
+
 async fn run(
     config: &Config,
     identity: &Identity,
@@ -295,7 +459,21 @@ async fn run(
         endpoint.accept().await?
     };
     println!("WAVECAST_PEER_CONNECTED {}", peer.remote_addr());
-    let audio = run_audio(&peer, paths, plan, || snapshot(latest), cancel).await;
+    let audio: Result<_> = async {
+        let audio = run_audio(&peer, paths, plan, || snapshot(latest), cancel);
+        tokio::pin!(audio);
+        if config.remote_mixer_test {
+            tokio::select! {
+                result = remote_mixer_smoke(&peer) => result?,
+                result = &mut audio => {
+                    result?;
+                    return Err("Audio ended before the remote mixer fixture completed".into());
+                }
+            }
+        }
+        Ok(audio.await?)
+    }
+    .await;
     endpoint.close("Wave Cast smoke ended");
     let stats = audio?;
     println!(
@@ -318,6 +496,14 @@ fn peer(config_path: &Path) -> Result<()> {
     let config: Config = serde_json::from_slice(&read_bounded(config_path, 8192, false)?)?;
     if !config.bind.ip().is_loopback() || config.connect.is_some_and(|a| !a.ip().is_loopback()) {
         return Err("Wave Cast smoke accepts loopback addresses only".into());
+    }
+    if config.remote_mixer_test
+        && (env::var("OPENWAVE_SMOKE_SANDBOX").as_deref() != Ok("1")
+            || env::var("XDG_RUNTIME_DIR").as_deref() != Ok("/work/wavecast-b/run")
+            || Path::new("/dev/snd").exists()
+            || Path::new("/dev/bus/usb").exists())
+    {
+        return Err("Remote mixer smoke requires the installed fixture sandbox".into());
     }
     let paths = RuntimePaths::for_executable(&config.openwave)?;
     let identity = Identity::from_der(

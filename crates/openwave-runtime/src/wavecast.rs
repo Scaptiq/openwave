@@ -1,6 +1,7 @@
 //! Network audio between explicitly configured OpenWave peers.
 pub mod identity;
 mod pcm;
+pub mod remote;
 pub mod session;
 pub mod transport;
 

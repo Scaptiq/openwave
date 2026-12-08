@@ -1,6 +1,8 @@
 //! Owns one manually started Wave Cast session and all its network/audio work.
 use super::{
-    AudioPlan, run_audio_notifying,
+    AudioPlan,
+    remote::{self, MixerRequest, MixerSnapshot, WaveCastLoopProtection},
+    run_audio_notifying,
     transport::{Endpoint, Peer, TransportError},
     transport_error,
 };
@@ -17,7 +19,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc, oneshot};
 
 const ROUTE_TIMEOUT: Duration = Duration::from_secs(8);
 const OBSERVE_INTERVAL: Duration = Duration::from_millis(100);
@@ -28,6 +30,7 @@ pub struct SessionConfig {
     pub connect: Option<SocketAddr>,
     pub peer_certificate: Vec<u8>,
     pub audio: AudioPlan,
+    pub allow_remote_mixer: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +65,14 @@ impl Shared {
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Acquire)
     }
+
+    fn streaming(&self) -> bool {
+        !self.cancelled()
+            && matches!(
+                *self.status.lock().unwrap_or_else(|p| p.into_inner()),
+                SessionStatus::Running { .. }
+            )
+    }
 }
 
 /// Keep this owner until the session stops. Requests and status reads are
@@ -70,6 +81,12 @@ impl Shared {
 pub struct Session {
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
+    mixer: mpsc::Sender<remote::Job>,
+}
+
+struct MixerLink {
+    handle: Option<RuntimeHandle>,
+    queue: mpsc::Receiver<remote::Job>,
 }
 
 impl Session {
@@ -79,12 +96,20 @@ impl Session {
         config_root: PathBuf,
         config: SessionConfig,
     ) -> Result<Self> {
-        Self::start_inner(paths, move || handle.snapshot(), config_root, config)
+        let snapshot_handle = handle.clone();
+        Self::start_inner(
+            paths,
+            move || snapshot_handle.snapshot(),
+            Some(handle),
+            config_root,
+            config,
+        )
     }
 
     fn start_inner(
         paths: RuntimePaths,
         snapshot: impl Fn() -> Arc<AppSnapshot> + Send + 'static,
+        handle: Option<RuntimeHandle>,
         config_root: PathBuf,
         config: SessionConfig,
     ) -> Result<Self> {
@@ -116,6 +141,7 @@ impl Session {
             stop: Notify::new(),
         });
         let worker_shared = shared.clone();
+        let (mixer, queue) = mpsc::channel(1);
         let worker = thread::Builder::new()
             .name("openwave-wavecast".into())
             .spawn(move || {
@@ -132,6 +158,7 @@ impl Session {
                         &config_root,
                         &config,
                         &worker_shared,
+                        MixerLink { handle, queue },
                     ))
                 }));
                 worker_shared.set_status(match result {
@@ -146,6 +173,7 @@ impl Session {
         Ok(Self {
             shared,
             worker: Some(worker),
+            mixer,
         })
     }
 
@@ -160,6 +188,28 @@ impl Session {
     pub fn request_stop(&self) {
         self.shared.cancel.store(true, Ordering::Release);
         self.shared.stop.notify_one();
+    }
+
+    /// Queue a request for the connected peer without blocking the caller.
+    pub fn remote_mixer(
+        &self,
+        request: MixerRequest,
+    ) -> Result<oneshot::Receiver<Result<MixerSnapshot>>> {
+        if !self.shared.streaming() {
+            return Err(OperationError::unavailable("Wave Cast is not streaming"));
+        }
+        let (response, receive) = oneshot::channel();
+        self.mixer
+            .try_send(remote::Job { request, response })
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => {
+                    OperationError::new(ErrorCode::Busy, "The remote mixer is busy")
+                }
+                mpsc::error::TrySendError::Closed(_) => {
+                    OperationError::unavailable("The Wave Cast session ended")
+                }
+            })?;
+        Ok(receive)
     }
 
     pub fn is_finished(&self) -> bool {
@@ -214,6 +264,7 @@ async fn run(
     config_root: &Path,
     config: &SessionConfig,
     shared: &Shared,
+    mixer: MixerLink,
 ) -> Result<()> {
     // Let the controller converge on freshly created receive inputs before
     // opening a socket. Stopping the session or closing the app cancels this wait.
@@ -228,13 +279,23 @@ async fn run(
     }
     let endpoint = Endpoint::bind(config.bind, &identity, &config.peer_certificate)
         .map_err(transport_error)?;
-    let session = run_endpoint(&endpoint, paths, snapshot, config, shared);
-    tokio::pin!(session);
-    let result = tokio::select! {
+    let local_addr = endpoint.local_addr().map_err(transport_error)?;
+    let paired = tokio::select! {
         biased;
-        _ = watch_stop(shared, snapshot) => Ok(()),
-        result = &mut session => result,
+        _ = watch_stop(shared, snapshot) => Ok(None),
+        result = pair(&endpoint, local_addr, config.connect, shared) => result.map(Some),
     };
+    let result = match &paired {
+        Ok(Some(peer)) => tokio::select! {
+            biased;
+            _ = watch_stop(shared, snapshot) => Ok(()),
+            result = run_peer(peer, local_addr, paths, snapshot, config, shared, mixer) => result,
+        },
+        Ok(None) => Ok(()),
+        Err(error) => Err(error.clone()),
+    };
+    // Drop media and outstanding mixer receipts before draining. Retain the
+    // paired connection itself so the driver can send the close frame.
     endpoint.close("OpenWave Wave Cast stopped");
     endpoint.drain().await;
     result
@@ -255,43 +316,69 @@ async fn accept_paired(endpoint: &Endpoint) -> Result<Peer> {
     }
 }
 
-async fn run_endpoint(
+async fn pair(
     endpoint: &Endpoint,
-    paths: &RuntimePaths,
-    snapshot: &impl Fn() -> Arc<AppSnapshot>,
-    config: &SessionConfig,
+    local_addr: SocketAddr,
+    connect: Option<SocketAddr>,
     shared: &Shared,
-) -> Result<()> {
-    let local_addr = endpoint.local_addr().map_err(transport_error)?;
-    let peer = if let Some(peer_addr) = config.connect {
+) -> Result<Peer> {
+    if let Some(peer_addr) = connect {
         shared.set_status(SessionStatus::Connecting {
             local_addr,
             peer_addr,
         });
-        endpoint.connect(peer_addr).await.map_err(transport_error)?
+        endpoint.connect(peer_addr).await.map_err(transport_error)
     } else {
         shared.set_status(SessionStatus::Waiting { local_addr });
-        accept_paired(endpoint).await?
-    };
+        accept_paired(endpoint).await
+    }
+}
+
+async fn run_peer(
+    peer: &Peer,
+    local_addr: SocketAddr,
+    paths: &RuntimePaths,
+    snapshot: &impl Fn() -> Arc<AppSnapshot>,
+    config: &SessionConfig,
+    shared: &Shared,
+    mixer: MixerLink,
+) -> Result<()> {
     let peer_addr = peer.remote_addr();
     shared.set_status(SessionStatus::Connecting {
         local_addr,
         peer_addr,
     });
-    run_audio_notifying(
-        &peer,
-        paths,
-        &config.audio,
-        snapshot,
-        &shared.cancel,
-        || {
-            shared.set_status(SessionStatus::Running {
-                local_addr,
-                peer_addr,
-            });
-        },
-    )
-    .await?;
+    let audio = run_audio_notifying(peer, paths, &config.audio, snapshot, &shared.cancel, || {
+        shared.set_status(SessionStatus::Running {
+            local_addr,
+            peer_addr,
+        });
+    });
+    let protected = Arc::new(WaveCastLoopProtection {
+        sends: config.audio.send.clone(),
+        receives: config
+            .audio
+            .receive
+            .iter()
+            .map(|lane| lane.input.clone())
+            .collect(),
+    });
+    let control = async {
+        tokio::join!(
+            remote::serve(
+                peer,
+                mixer.handle.as_ref(),
+                || config.allow_remote_mixer && shared.streaming(),
+                &protected,
+            ),
+            remote::dispatch(peer, mixer.queue),
+        );
+    };
+    tokio::select! {
+        biased;
+        result = audio => { result?; }
+        _ = control => {}
+    }
     Ok(())
 }
 
@@ -344,11 +431,13 @@ mod tests {
             let mut session = Session::start_inner(
                 paths,
                 move || Arc::new(observed.read().unwrap().clone()),
+                None,
                 path,
                 SessionConfig {
                     bind: "127.0.0.1:0".parse().unwrap(),
                     connect: None,
                     peer_certificate: pin,
+                    allow_remote_mixer: false,
                     audio: AudioPlan {
                         send: vec![mix],
                         receive: vec![],
