@@ -214,9 +214,26 @@ impl Controller {
         self.issue("calibration", error);
     }
 
-    pub(super) fn start_calibration(&mut self, source: &SourceId) -> Result<()> {
-        self.cancel_calibration();
+    pub(super) fn start_calibration(
+        &mut self,
+        source: &SourceId,
+        expected: Option<(UnitId, &NodeIdentity)>,
+    ) -> Result<()> {
+        if expected.is_none() {
+            self.cancel_calibration();
+        }
         let capture = self.calibration_capture(source)?;
+        let unit = self.calibration_unit(source);
+        if let Some((expected_unit, expected_capture)) = expected
+            && (self.view.selected_unit != Some(expected_unit)
+                || unit != Some(expected_unit)
+                || &capture.identity != expected_capture)
+        {
+            return Err(OperationError::new(
+                ErrorCode::Identity,
+                "The selected device or microphone input changed. Open calibration again.",
+            ));
+        }
         let token = CalibrationToken {
             session: self.next_session,
             source: source.clone(),
@@ -234,12 +251,15 @@ impl Controller {
                     "Calibration source has no current capture binding",
                 )
             })?;
-        let unit = self.calibration_unit(source);
         let input_reference = self.calibration_input_reference(unit)?;
-        self.next_session = self
+        let next_session = self
             .next_session
             .checked_add(1)
             .ok_or_else(|| OperationError::unavailable("Calibration session space exhausted"))?;
+        if expected.is_some() {
+            self.cancel_calibration();
+        }
+        self.next_session = next_session;
         self.view.calibration = Some(CalibrationSnapshot {
             token: token.clone(),
             phase: CalibrationPhase::NoiseReady,

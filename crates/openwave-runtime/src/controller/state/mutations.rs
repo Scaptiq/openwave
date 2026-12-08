@@ -949,7 +949,12 @@ impl Controller {
             AppCommand::SaveScene { name } => self.save_scene(&name)?,
             AppCommand::ApplyScene { scene } => self.apply_scene(id, &scene)?,
             AppCommand::DeleteScene { scene } => self.delete_scene(&scene)?,
-            AppCommand::StartCalibration { source } => self.start_calibration(&source)?,
+            AppCommand::StartCalibration { source } => self.start_calibration(&source, None)?,
+            AppCommand::StartDeviceCalibration {
+                source,
+                unit,
+                capture,
+            } => self.start_calibration(&source, Some((unit, &capture)))?,
             AppCommand::RecordNoise { token } => self.record_calibration(id, &token, false)?,
             AppCommand::RecordSpeech { token } => self.record_calibration(id, &token, true)?,
             AppCommand::ReviewCalibrationEq { token } => self.review_calibration_eq(&token)?,

@@ -7,12 +7,13 @@ use std::{
 use crate::i18n::{tr, tr_args};
 use adw::prelude::*;
 use openwave_core::{
+    effects::{capture_channels, validate_raw_node},
     hardware_dsp::DspParameter,
     model::{
-        AppSnapshot, DeviceSetting, LanguagePreference, Lifecycle, PreferencesEdit, UnitId,
-        UnitSnapshot,
+        AppSnapshot, DeviceSetting, LanguagePreference, Lifecycle, NodeIdentity, PreferencesEdit,
+        Source, SourceKind, UnitId, UnitSnapshot,
     },
-    protocol::KnobMode,
+    protocol::{ConnectedIdentity, KnobMode, device_for_capture},
 };
 use openwave_runtime::controller::{AppCommand, EditTiming};
 
@@ -40,6 +41,8 @@ pub struct Sidebar {
     mute: adw::SwitchRow,
     gain: DeviceSlider,
     gain_lock: gtk::ToggleButton,
+    calibration_row: adw::ActionRow,
+    calibrate: gtk::Button,
     phantom: adw::SwitchRow,
     low_cut: adw::SwitchRow,
     expander: adw::SwitchRow,
@@ -116,6 +119,79 @@ fn map_headphone_mode(profile: openwave_core::profiles::ProfileId, value: bool) 
     }
 }
 
+const CALIBRATION_UNAVAILABLE: &str = "device-calibrate-unavailable";
+
+fn calibration_source(
+    snapshot: &AppSnapshot,
+    unit_id: UnitId,
+) -> Result<(&Source, &NodeIdentity), &'static str> {
+    let unit = snapshot
+        .units
+        .iter()
+        .find(|unit| unit.id == unit_id)
+        .ok_or(CALIBRATION_UNAVAILABLE)?;
+    if !openwave_core::hardware_status::supported(unit.id.profile, &unit.info.firmware) {
+        return Err(CALIBRATION_UNAVAILABLE);
+    }
+    let units: Vec<_> = snapshot
+        .units
+        .iter()
+        .map(|unit| ConnectedIdentity {
+            unit: unit.id,
+            serial: &unit.info.serial,
+            connected: true,
+        })
+        .collect();
+    let mut matching = snapshot.desired.sources.values().filter_map(|source| {
+        if source.kind != SourceKind::Device {
+            return None;
+        }
+        let mut captures = snapshot
+            .captures
+            .iter()
+            .filter(|capture| capture.node_name == source.node_name);
+        let capture = captures.next()?;
+        (captures.next().is_none()
+            && capture
+                .properties
+                .get("device.serial")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|serial| device_for_capture(serial, &units))
+                == Some(unit_id))
+        .then_some((source, capture))
+    });
+    let (source, capture) = matching.next().ok_or(CALIBRATION_UNAVAILABLE)?;
+    if matching.next().is_some() {
+        return Err(CALIBRATION_UNAVAILABLE);
+    }
+
+    let name = source.node_name.as_str();
+    let serial = capture.properties.get("object.serial").and_then(|value| {
+        value
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| value.as_u64().map(|number| number.to_string()))
+    });
+    if validate_raw_node(name).is_err()
+        || name == "auto"
+        || name.starts_with("openwave_")
+        || name.ends_with(".monitor")
+        || capture_channels(capture.channels).is_err()
+        || capture.identity.object_serial.is_empty()
+        || serial.as_deref() != Some(capture.identity.object_serial.as_str())
+    {
+        return Err("device-calibrate-input-unavailable");
+    }
+    let state = unit
+        .state
+        .known()
+        .ok_or("device-calibrate-state-unavailable")?;
+    if state.muted {
+        return Err("device-calibrate-muted");
+    }
+    Ok((source, &capture.identity))
+}
+
 #[derive(Clone, Copy)]
 enum Slider {
     VoiceTuneStrength,
@@ -178,6 +254,35 @@ impl Sidebar {
         gain_lock.add_css_class("flat");
         gain.value_row.add_suffix(&gain_lock);
         gain.add_to(&microphone);
+        let calibration_row = adw::ActionRow::builder()
+            .title(tr("device-calibrate-title"))
+            .use_markup(false)
+            .build();
+        let calibrate = gtk::Button::builder()
+            .label(tr("device-calibrate-open"))
+            .valign(gtk::Align::Center)
+            .build();
+        calibration_row.add_suffix(&calibrate);
+        calibration_row.set_activatable_widget(Some(&calibrate));
+        microphone.add(&calibration_row);
+        {
+            let interaction = interaction.clone();
+            let submit = submit.clone();
+            calibrate.connect_clicked(move |_| {
+                let Some(unit) = interaction.selected() else {
+                    return;
+                };
+                let target = calibration_source(&interaction.snapshot.borrow(), unit)
+                    .map(|(source, capture)| (source.id.clone(), capture.clone()));
+                if let Ok((source, capture)) = target {
+                    submit(AppCommand::StartDeviceCalibration {
+                        source,
+                        unit,
+                        capture,
+                    });
+                }
+            });
+        }
         let phantom = adw::SwitchRow::builder()
             .title(tr("device-phantom"))
             .subtitle(tr("device-phantom-description"))
@@ -595,6 +700,8 @@ impl Sidebar {
             mute,
             gain,
             gain_lock,
+            calibration_row,
+            calibrate,
             phantom,
             low_cut,
             expander,
@@ -693,6 +800,26 @@ impl Sidebar {
             .set_sensitive(controls_ready && selected.is_some());
         self.headphones
             .set_sensitive(controls_ready && selected.is_some());
+        let supports_calibration = selected.is_some_and(|unit| {
+            openwave_core::hardware_status::supported(unit.id.profile, &unit.info.firmware)
+        });
+        self.calibration_row.set_visible(supports_calibration);
+        match selected
+            .ok_or(CALIBRATION_UNAVAILABLE)
+            .and_then(|unit| calibration_source(&snapshot, unit.id))
+        {
+            Ok((source, _)) => {
+                self.calibration_row.set_subtitle(&tr_args(
+                    "device-calibrate-channel",
+                    &[("channel", source.name.as_str())],
+                ));
+                self.calibrate.set_sensitive(controls_ready);
+            }
+            Err(reason) => {
+                self.calibration_row.set_subtitle(&tr(reason));
+                self.calibrate.set_sensitive(false);
+            }
+        }
         self.info.set_sensitive(selected.is_some());
         self.phantom
             .set_visible(selected.is_some_and(|unit| unit.id.profile.profile().has_phantom()));
@@ -1285,6 +1412,158 @@ mod tests {
         assert_eq!(sidebar.status_capture_tap.label(), "Unavailable");
         assert!(commands.borrow().is_empty());
         window.close();
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn mk2_calibration_uses_the_selected_devices_unique_current_capture() {
+        use openwave_core::{
+            model::{CaptureSnapshot, NodeIdentity, Observation, OperationError, SourceId},
+            profiles::ProfileId,
+        };
+
+        adw::init().unwrap();
+        let mut a = unit("MK2-A", 1, 0.0);
+        let mut b = unit("MK2-B", 2, 0.0);
+        for unit in [&mut a, &mut b] {
+            unit.id.profile = ProfileId::WaveXlrMk2;
+            unit.info.firmware = "1.0.15".into();
+            if let Observation::Known(state) = &mut unit.state {
+                state.muted = false;
+            }
+        }
+        let mut snapshot = AppSnapshot {
+            lifecycle: Lifecycle::Running,
+            selected_unit: Some(a.id),
+            units: vec![a.clone(), b.clone()].into(),
+            ..Default::default()
+        };
+        let first = SourceId::new("mic_a").unwrap();
+        let second = SourceId::new("mic_b").unwrap();
+        for (index, (id, name, capture_serial)) in [
+            (&first, "First <mic> & talk", a.info.serial.clone()),
+            (
+                &second,
+                "Second microphone",
+                format!("Elgato_Wave_XLR_MK.2_{}", b.info.serial),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut source = Source::new(name.into(), SourceKind::Device);
+            source.id = id.clone();
+            source.node_name = format!("alsa_input.fixture_{index}");
+            let object_serial = (index + 200).to_string();
+            Arc::make_mut(&mut snapshot.captures).push(CaptureSnapshot {
+                identity: NodeIdentity {
+                    server_cookie: 1,
+                    object_serial: object_serial.clone(),
+                },
+                node_id: index as u32 + 20,
+                node_name: source.node_name.clone(),
+                name: name.into(),
+                muted: Observation::Known(false),
+                channels: Some(2),
+                properties: serde_json::Map::from_iter([
+                    ("device.serial".into(), capture_serial.into()),
+                    ("object.serial".into(), object_serial.into()),
+                ]),
+            });
+            Arc::make_mut(&mut snapshot.desired)
+                .sources
+                .insert(id.clone(), source);
+        }
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let received = commands.clone();
+        let sidebar = Sidebar::new(
+            icons(),
+            Rc::new(move |command| received.borrow_mut().push(command)),
+        );
+        sidebar.render(Arc::new(snapshot.clone()));
+        assert!(sidebar.calibration_row.is_visible());
+        assert!(sidebar.calibrate.is_sensitive() && sidebar.calibrate.is_focusable());
+        assert!(
+            sidebar
+                .calibration_row
+                .subtitle()
+                .unwrap()
+                .contains("First <mic> & talk")
+        );
+        assert!(commands.borrow().is_empty());
+        sidebar.calibrate.emit_clicked();
+        assert!(
+            matches!(commands.borrow_mut().pop(), Some(AppCommand::StartDeviceCalibration { source, unit, capture })
+                if source == first && unit == a.id && capture == snapshot.captures[0].identity)
+        );
+
+        sidebar.selector.set_selected(1);
+        sidebar.calibrate.emit_clicked();
+        assert!(
+            matches!(commands.borrow_mut().pop(), Some(AppCommand::SelectUnit { unit: Some(id) }) if id == b.id)
+        );
+        assert!(commands.borrow().is_empty());
+        snapshot.selected_unit = Some(b.id);
+        sidebar.render(Arc::new(snapshot.clone()));
+        sidebar.calibrate.emit_clicked();
+        assert!(
+            matches!(commands.borrow_mut().pop(), Some(AppCommand::StartDeviceCalibration { source, unit, capture })
+                if source == second && unit == b.id && capture == snapshot.captures[1].identity)
+        );
+
+        let assert_unavailable = |shot, reason| {
+            sidebar.render(Arc::new(shot));
+            assert!(sidebar.calibration_row.is_visible());
+            assert!(!sidebar.calibrate.is_sensitive());
+            assert_eq!(sidebar.calibration_row.subtitle().unwrap(), tr(reason));
+            sidebar.calibrate.emit_clicked();
+            assert!(commands.borrow().is_empty());
+        };
+
+        let mut muted = snapshot.clone();
+        let mut state = b.state.known().unwrap().clone();
+        state.muted = true;
+        Arc::make_mut(&mut muted.units)[1].state = Observation::Known(state);
+        assert_unavailable(muted, "device-calibrate-muted");
+
+        let mut unknown = snapshot.clone();
+        Arc::make_mut(&mut unknown.units)[1].state =
+            Observation::Unknown(OperationError::unavailable("fixture device read failed"));
+        assert_unavailable(unknown, "device-calibrate-state-unavailable");
+
+        let mut incompatible = snapshot.clone();
+        Arc::make_mut(&mut incompatible.captures)[1].channels = Some(4);
+        assert_unavailable(incompatible, "device-calibrate-input-unavailable");
+
+        let mut stale = snapshot.clone();
+        Arc::make_mut(&mut stale.captures)[1].identity.object_serial = "300".into();
+        assert_unavailable(stale, "device-calibrate-input-unavailable");
+
+        let mut processed = snapshot.clone();
+        Arc::make_mut(&mut processed.desired)
+            .sources
+            .get_mut(&second)
+            .unwrap()
+            .node_name = "openwave_fixture".into();
+        Arc::make_mut(&mut processed.captures)[1].node_name = "openwave_fixture".into();
+        assert_unavailable(processed, "device-calibrate-input-unavailable");
+
+        let mut ambiguous = snapshot.clone();
+        let mut duplicate = snapshot.captures[1].clone();
+        duplicate.node_id = 44;
+        duplicate.identity.object_serial = "400".into();
+        Arc::make_mut(&mut ambiguous.captures).push(duplicate);
+        assert_unavailable(ambiguous, CALIBRATION_UNAVAILABLE);
+
+        let replacement = &mut Arc::make_mut(&mut snapshot.captures)[1];
+        replacement.identity.object_serial = "500".into();
+        replacement
+            .properties
+            .insert("object.serial".into(), 500.into());
+        replacement
+            .properties
+            .insert("device.serial".into(), a.info.serial.into());
+        assert_unavailable(snapshot, CALIBRATION_UNAVAILABLE);
     }
 
     #[test]

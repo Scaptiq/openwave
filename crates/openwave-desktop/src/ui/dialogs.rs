@@ -1,9 +1,10 @@
 use super::components::editor::{action, cancel, navigation_dialog, page, require_name};
+use crate::i18n::tr;
 use crate::{Submit, icons::Icons};
 use adw::prelude::*;
 use openwave_core::{
     model::*,
-    routing::{categorize_app, normalize_identity},
+    routing::{AppCategory, categorize_app, normalize_identity},
 };
 use openwave_runtime::controller::AppCommand;
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc, sync::Arc};
@@ -371,81 +372,38 @@ fn source_picker(
     icons: Rc<Icons>,
     submit: Submit,
 ) {
-    let (page, header, body) = page(if kind == SourceKind::Device {
-        "Pick Capture Device"
-    } else {
-        "Pick Application"
-    });
-    body.append(&hint(if kind == SourceKind::Device { "Pick a microphone or line input. OpenWave mixes it into each mix at the level you set." }
-        else { "Pick an application that's currently playing audio, or enter one manually if it isn't running yet." }));
+    if kind == SourceKind::App {
+        return application_source_picker(dialog, nav, snapshot, icons, submit);
+    }
+    let (page, header, body) = page("Pick Capture Device");
+    body.append(&hint(
+        "Pick a microphone or line input. OpenWave mixes it into each mix at the level you set.",
+    ));
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::Single)
         .build();
     list.add_css_class("boxed-list");
     body.append(&list);
     let mut choices = Vec::new();
-    if kind == SourceKind::Device {
-        for capture in snapshot.captures.iter().filter(|c| {
-            !c.node_name.starts_with("openwave_")
-                && !c.node_name.ends_with(".monitor")
-                && !snapshot
-                    .desired
-                    .sources
-                    .values()
-                    .any(|s| s.kind == SourceKind::Device && s.node_name == c.node_name)
-        }) {
-            let row = adw::ActionRow::builder()
-                .title(&capture.name)
-                .subtitle(&capture.node_name)
-                .build();
-            row.add_prefix(&icons.image("audio-input-microphone-symbolic", 24));
-            list.append(&row);
-            let mut source = Source::new(capture.name.clone(), kind);
-            source.node_name = capture.node_name.clone();
-            source.icon_name = "microphone-sensitivity-high-symbolic".into();
-            choices.push(source);
-        }
-    } else {
-        let bound: BTreeSet<String> = snapshot
-            .desired
-            .sources
-            .values()
-            .flat_map(|s| &s.match_app_names)
-            .map(|n| normalize_identity(n))
-            .collect();
-        let mut categorized: std::collections::BTreeMap<
-            openwave_core::routing::AppCategory,
-            std::collections::BTreeSet<&str>,
-        > = std::collections::BTreeMap::new();
-        for stream in snapshot.streams.iter() {
-            let name = stream.app_name.as_str();
-            if name.is_empty() || bound.contains(&normalize_identity(name)) {
-                continue;
-            }
-            let category = categorize_app(name, &stream.binary);
-            categorized.entry(category).or_default().insert(name);
-        }
-        for (category, names) in categorized {
-            for name in names {
-                let row = adw::ActionRow::builder()
-                    .title(name)
-                    .subtitle(category.label())
-                    .build();
-                row.add_prefix(&icons.image(category.icon_name(), 24));
-                list.append(&row);
-                let mut source = Source::new(name.into(), kind);
-                source.icon_name = category.icon_name().into();
-                source.match_app_names.push(name.into());
-                choices.push(source);
-            }
-        }
+    for capture in snapshot.captures.iter().filter(|c| {
+        !c.node_name.starts_with("openwave_")
+            && !c.node_name.ends_with(".monitor")
+            && !snapshot
+                .desired
+                .sources
+                .values()
+                .any(|s| s.kind == SourceKind::Device && s.node_name == c.node_name)
+    }) {
         let row = adw::ActionRow::builder()
-            .title("Enter manually…")
-            .subtitle("Bind an application that isn't running yet")
+            .title(&capture.name)
+            .subtitle(&capture.node_name)
             .build();
-        row.add_prefix(&icons.image("document-edit-symbolic", 24));
+        row.add_prefix(&icons.image("audio-input-microphone-symbolic", 24));
         list.append(&row);
-        choices.push(Source::new(String::new(), kind));
+        let mut source = Source::new(capture.name.clone(), kind);
+        source.node_name = capture.node_name.clone();
+        source.icon_name = "microphone-sensitivity-high-symbolic".into();
+        choices.push(source);
     }
     if choices.is_empty() {
         body.append(&hint("No other capture devices. Connect a headset or microphone, then open this dialog again."));
@@ -482,6 +440,334 @@ fn source_picker(
     nav.push(&page);
 }
 
+struct ApplicationChoice {
+    name: String,
+    binding: String,
+    search: String,
+    category: AppCategory,
+    active: bool,
+}
+
+fn application_names(stream: &StreamSnapshot) -> [&str; 4] {
+    [
+        &stream.app_name,
+        &stream.node_name,
+        &stream.binary,
+        stream.binary.rsplit('/').next().unwrap_or_default(),
+    ]
+}
+
+fn usable_application_rule(value: &str) -> bool {
+    let name = normalize_identity(value);
+    !name.is_empty()
+        && !value.chars().any(char::is_control)
+        && !matches!(
+            name.as_str(),
+            "bash"
+                | "bwrap"
+                | "dash"
+                | "electron"
+                | "env"
+                | "fish"
+                | "flatpak"
+                | "gio"
+                | "java"
+                | "node"
+                | "perl"
+                | "ruby"
+                | "sh"
+                | "snap"
+                | "wine"
+                | "wine64"
+                | "xdg-open"
+                | "zsh"
+        )
+        && !name.starts_with("python")
+}
+
+fn installed_application(
+    name: &str,
+    desktop_id: &str,
+    executable: &std::path::Path,
+) -> Option<ApplicationChoice> {
+    let name = name.trim();
+    let binary = executable
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let binding = if usable_application_rule(binary) {
+        binary
+    } else {
+        name
+    };
+    if name.is_empty() || !usable_application_rule(binding) {
+        return None;
+    }
+    Some(ApplicationChoice {
+        name: name.into(),
+        binding: binding.into(),
+        search: normalize_identity(&format!("{name} {desktop_id} {binary}")),
+        category: categorize_app(name, binary),
+        active: false,
+    })
+}
+
+fn blocked_app_bindings(snapshot: &AppSnapshot, editing: Option<&SourceId>) -> BTreeSet<String> {
+    let explicit: BTreeSet<_> = snapshot
+        .desired
+        .sources
+        .iter()
+        .filter(|(id, source)| {
+            Some(*id) != editing && source.kind == SourceKind::App && !source.is_wavecast_input()
+        })
+        .flat_map(|(_, source)| &source.match_app_names)
+        .map(|name| normalize_identity(name))
+        .collect();
+    let mut blocked = explicit.clone();
+    for stream in &*snapshot.streams {
+        let aliases = application_names(stream).map(normalize_identity);
+        if aliases.iter().any(|name| explicit.contains(name)) {
+            blocked.extend(aliases.into_iter().filter(|name| !name.is_empty()));
+        }
+    }
+    blocked
+}
+
+fn prefer_distinct_installed_bindings(choices: &mut Vec<ApplicationChoice>) {
+    let mut seen = BTreeSet::new();
+    let mut shared = BTreeSet::new();
+    for choice in choices.iter() {
+        let binding = normalize_identity(&choice.binding);
+        if !seen.insert(binding.clone()) {
+            shared.insert(binding);
+        }
+    }
+    choices.retain_mut(|choice| {
+        if !shared.contains(&normalize_identity(&choice.binding)) {
+            return true;
+        }
+        if shared.contains(&normalize_identity(&choice.name))
+            || !usable_application_rule(&choice.name)
+        {
+            return false;
+        }
+        choice.binding.clone_from(&choice.name);
+        true
+    });
+}
+
+fn application_catalog(
+    snapshot: &AppSnapshot,
+    editing: Option<&SourceId>,
+) -> Vec<ApplicationChoice> {
+    let active_names: BTreeSet<_> = snapshot
+        .streams
+        .iter()
+        .flat_map(application_names)
+        .map(normalize_identity)
+        .collect();
+    let mut choices = Vec::new();
+    for stream in &*snapshot.streams {
+        let aliases = application_names(stream);
+        let binary = aliases[3];
+        let binary_usable = usable_application_rule(binary);
+        // The matcher accepts full executable paths. A generic interpreter
+        // remains generic when PipeWire reports its absolute path.
+        let candidates = if binary_usable {
+            &aliases[..]
+        } else {
+            &aliases[..2]
+        };
+        let Some(name) = candidates
+            .iter()
+            .copied()
+            .find(|name| usable_application_rule(name))
+        else {
+            continue;
+        };
+        let category = categorize_app(name, binary);
+        let search = normalize_identity(&aliases.join(" "));
+        choices.push(ApplicationChoice {
+            name: name.into(),
+            binding: name.into(),
+            search: search.clone(),
+            category,
+            active: true,
+        });
+        if editing.is_some()
+            && binary_usable
+            && usable_application_rule(&stream.binary)
+            && normalize_identity(name) != normalize_identity(&stream.binary)
+        {
+            choices.push(ApplicationChoice {
+                name: stream.binary.clone(),
+                binding: stream.binary.clone(),
+                search,
+                category,
+                active: true,
+            });
+        }
+    }
+    let mut installed: Vec<_> = gio::AppInfo::all()
+        .into_iter()
+        .filter(|app| app.should_show())
+        .filter_map(|app| {
+            let id = app.id().unwrap_or_default();
+            installed_application(&app.display_name(), &id, &app.executable())
+        })
+        .collect();
+    prefer_distinct_installed_bindings(&mut installed);
+    choices.extend(installed.into_iter().filter(|choice| {
+        !active_names.contains(&normalize_identity(&choice.name))
+            && !active_names.contains(&normalize_identity(&choice.binding))
+    }));
+    choices.sort_by_cached_key(|choice| {
+        (
+            !choice.active,
+            choice.category,
+            normalize_identity(&choice.name),
+        )
+    });
+    let mut seen = blocked_app_bindings(snapshot, editing);
+    choices.retain(|choice| seen.insert(normalize_identity(&choice.binding)));
+    choices
+}
+
+fn append_app_choices(
+    body: &gtk::Box,
+    list: &gtk::ListBox,
+    choices: &[ApplicationChoice],
+    manual: bool,
+    icons: &Icons,
+) {
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text(tr("source-app-search"))
+        .build();
+    search.update_property(&[gtk::accessible::Property::Label(&tr("source-app-search"))]);
+    body.append(&search);
+
+    if manual {
+        let row = adw::ActionRow::builder()
+            .title(tr("source-app-manual"))
+            .subtitle(tr("source-app-manual-help"))
+            .use_markup(false)
+            .build();
+        row.add_prefix(&icons.image("document-edit-symbolic", 24));
+        list.append(&row);
+    }
+    for choice in choices {
+        let category = tr(match choice.category {
+            AppCategory::VoiceChat => "source-app-category-voice",
+            AppCategory::Browser => "source-app-category-browser",
+            AppCategory::MusicMedia => "source-app-category-media",
+            AppCategory::Game => "source-app-category-game",
+            AppCategory::Other => "source-app-category-other",
+        });
+        let row = adw::ActionRow::builder()
+            .title(&choice.name)
+            .subtitle(category)
+            .use_markup(false)
+            .activatable(true)
+            .build();
+        row.add_prefix(&icons.image(choice.category.icon_name(), 24));
+        list.append(&row);
+    }
+
+    let groups: Vec<_> = choices.iter().map(|choice| choice.active).collect();
+    list.set_header_func(move |row, previous| {
+        let group = |row: &gtk::ListBoxRow| groups.get((row.index() - i32::from(manual)) as usize);
+        let Some(active) = group(row) else { return };
+        if previous.and_then(group) == Some(active) {
+            row.set_header(None::<&gtk::Widget>);
+        } else {
+            let heading = gtk::Label::builder()
+                .accessible_role(gtk::AccessibleRole::Heading)
+                .label(tr(if *active {
+                    "source-app-active-apps"
+                } else {
+                    "source-app-installed-apps"
+                }))
+                .xalign(0.0)
+                .margin_start(12)
+                .margin_top(9)
+                .margin_bottom(5)
+                .build();
+            heading.add_css_class("heading");
+            row.set_header(Some(&heading));
+        }
+    });
+
+    let keys: Vec<_> = choices.iter().map(|choice| choice.search.clone()).collect();
+    let query = Rc::new(RefCell::new(String::new()));
+    let filter = query.clone();
+    list.set_filter_func(move |row| {
+        let offset = row.index() - i32::from(manual);
+        keys.get(offset as usize)
+            .is_none_or(|key| key.contains(filter.borrow().as_str()))
+    });
+    let weak_list = list.downgrade();
+    search.connect_search_changed(move |search| {
+        if let Some(list) = weak_list.upgrade() {
+            *query.borrow_mut() = normalize_identity(&search.text());
+            list.unselect_all();
+            list.invalidate_filter();
+        }
+    });
+}
+
+fn application_source_picker(
+    dialog: &adw::Dialog,
+    nav: &adw::NavigationView,
+    snapshot: Arc<AppSnapshot>,
+    icons: Rc<Icons>,
+    submit: Submit,
+) {
+    let (page, header, body) = page(&tr("source-app-picker-title"));
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::Single)
+        .build();
+    list.add_css_class("boxed-list");
+    let choices = application_catalog(&snapshot, None);
+    append_app_choices(&body, &list, &choices, true, &icons);
+    body.append(&list);
+
+    let next = action(&header, "Next");
+    next.set_sensitive(false);
+    let weak = next.downgrade();
+    list.connect_row_selected(move |_, row| {
+        if let Some(next) = weak.upgrade() {
+            next.set_sensitive(row.is_some());
+        }
+    });
+    let weak_dialog = dialog.downgrade();
+    let weak_nav = nav.downgrade();
+    next.connect_clicked(move |_| {
+        let (Some(dialog), Some(nav), Some(row)) = (
+            weak_dialog.upgrade(),
+            weak_nav.upgrade(),
+            list.selected_row(),
+        ) else {
+            return;
+        };
+        let mut source = Source::new(String::new(), SourceKind::App);
+        if let Some(choice) = choices.get((row.index() - 1) as usize) {
+            source.name = choice.name.clone();
+            source.icon_name = choice.category.icon_name().into();
+            source.match_app_names.push(choice.binding.clone());
+        }
+        source_config(
+            &dialog,
+            &nav,
+            source,
+            false,
+            snapshot.clone(),
+            icons.clone(),
+            submit.clone(),
+        );
+    });
+    nav.push(&page);
+}
+
 /// Typed text may name several applications at once, separated by commas.
 fn typed_names(text: &str) -> Vec<&str> {
     text.split(',')
@@ -493,6 +779,7 @@ fn typed_names(text: &str) -> Vec<&str> {
 struct Bindings {
     list: gtk::ListBox,
     names: RefCell<Vec<String>>,
+    active_names: BTreeSet<String>,
     pending: adw::EntryRow,
     name: adw::EntryRow,
     confirm: gtk::glib::WeakRef<gtk::Button>,
@@ -536,7 +823,16 @@ impl Bindings {
             self.list.remove(&child);
         }
         for name in self.names.borrow().iter() {
-            let row = adw::ActionRow::builder().title(name).build();
+            let status = if self.active_names.contains(&normalize_identity(name)) {
+                "source-app-active"
+            } else {
+                "source-app-inactive"
+            };
+            let row = adw::ActionRow::builder()
+                .title(name)
+                .subtitle(tr(status))
+                .use_markup(false)
+                .build();
             let remove = gtk::Button::builder()
                 .icon_name("window-close-symbolic")
                 .valign(gtk::Align::Center)
@@ -602,6 +898,12 @@ fn source_config(
         let bindings = Rc::new(Bindings {
             list,
             names: RefCell::new(source.match_app_names.clone()),
+            active_names: snapshot
+                .streams
+                .iter()
+                .flat_map(application_names)
+                .map(normalize_identity)
+                .collect(),
             pending: pending.clone(),
             name: name.clone(),
             confirm: save.downgrade(),
@@ -630,41 +932,48 @@ fn source_config(
                 }
             });
         }
-        let running = gtk::MenuButton::builder()
-            .label("From running apps")
+        let browse = gtk::MenuButton::builder()
+            .label(tr("source-app-browse"))
             .halign(gtk::Align::Start)
             .build();
-        running.add_css_class("flat");
-        group.add(&running);
+        browse.add_css_class("flat");
+        group.add(&browse);
         let pop = gtk::Popover::new();
-        let choices = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        pop.set_child(Some(&choices));
-        running.set_popover(Some(&pop));
-        let names: BTreeSet<&str> = snapshot
-            .streams
-            .iter()
-            .flat_map(|s| [s.app_name.as_str(), s.binary.as_str()])
-            .filter(|s| !s.is_empty())
-            .collect();
-        if names.is_empty() {
-            choices.append(&hint("Nothing is playing"));
-        }
-        for name in names {
-            let button = gtk::Button::with_label(name);
-            button.add_css_class("flat");
-            let name = name.to_owned();
-            let weak = Rc::downgrade(&bindings);
-            let pop = pop.downgrade();
-            button.connect_clicked(move |_| {
-                if let Some(b) = weak.upgrade() {
-                    b.add(&name);
-                }
+        let picker = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .activate_on_single_click(true)
+            .build();
+        list.add_css_class("boxed-list");
+        list.set_placeholder(Some(&hint(&tr("source-app-no-results"))));
+        let choices = application_catalog(&snapshot, Some(&source.id));
+        append_app_choices(&picker, &list, &choices, false, &icons);
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .min_content_width(260)
+            .max_content_height(280)
+            .propagate_natural_height(true)
+            .child(&list)
+            .build();
+        picker.append(&scroll);
+        pop.set_child(Some(&picker));
+        browse.set_popover(Some(&pop));
+        let weak = Rc::downgrade(&bindings);
+        let pop = pop.downgrade();
+        let focus = browse.downgrade();
+        list.connect_row_activated(move |_, row| {
+            if let (Some(bindings), Some(choice)) =
+                (weak.upgrade(), choices.get(row.index() as usize))
+            {
+                bindings.add(&choice.binding);
                 if let Some(pop) = pop.upgrade() {
                     pop.popdown();
                 }
-            });
-            choices.append(&button);
-        }
+                if let Some(browse) = focus.upgrade() {
+                    browse.grab_focus();
+                }
+            }
+        });
         bindings.rebuild();
         Some(bindings)
     } else {
@@ -743,6 +1052,140 @@ mod tests {
         assert_eq!(typed_names("  Player  "), ["Player"]);
         assert_eq!(typed_names(" , a,,b , "), ["a", "b"]);
         assert!(typed_names(" , ").is_empty());
+    }
+
+    #[test]
+    fn installed_choices_exclude_generic_launcher_rules() {
+        use std::path::Path;
+
+        let native = installed_application(
+            "Music Player",
+            "example.player.desktop",
+            Path::new("/usr/bin/player"),
+        )
+        .unwrap();
+        assert_eq!(native.binding, "player");
+        assert!(native.search.contains("example.player.desktop"));
+        let sandboxed = installed_application(
+            "Voice Chat",
+            "example.chat.desktop",
+            Path::new("/usr/bin/flatpak"),
+        )
+        .unwrap();
+        assert_eq!(sandboxed.binding, "Voice Chat");
+        assert!(installed_application("Flatpak", "", Path::new("/usr/bin/flatpak")).is_none());
+    }
+
+    #[test]
+    fn only_ordinary_app_rules_reserve_the_observed_application_aliases() {
+        let mut snapshot = AppSnapshot::default();
+        let mut source = Source::new("Music".into(), SourceKind::App);
+        source.match_app_names.push("player-bin".into());
+        let id = source.id.clone();
+        Arc::make_mut(&mut snapshot.desired)
+            .sources
+            .insert(id.clone(), source);
+        snapshot.streams = Arc::new(vec![StreamSnapshot {
+            identity: NodeIdentity {
+                server_cookie: 1,
+                object_serial: "42".into(),
+            },
+            node_id: 42,
+            node_name: "Player playback".into(),
+            app_name: "Player".into(),
+            binary: "/usr/bin/player-bin".into(),
+            sink: None,
+            pulse_index: None,
+        }]);
+        let blocked = blocked_app_bindings(&snapshot, None);
+        assert!(blocked.contains("player"));
+        assert!(blocked.contains("player playback"));
+        assert!(blocked.contains("/usr/bin/player-bin"));
+        assert!(blocked_app_bindings(&snapshot, Some(&id)).is_empty());
+
+        for mut source in [
+            Source::new("Microphone".into(), SourceKind::Device),
+            Source::wavecast_input("Remote mix".into()),
+        ] {
+            source.id = id.clone();
+            source.match_app_names.push("player-bin".into());
+            Arc::make_mut(&mut snapshot.desired)
+                .sources
+                .insert(id.clone(), source);
+            assert!(blocked_app_bindings(&snapshot, None).is_empty());
+        }
+    }
+
+    #[test]
+    fn active_application_choices_never_offer_generic_interpreter_paths() {
+        let streams = [
+            ("", "python3", "/usr/bin/python3"),
+            ("", "node", "/usr/bin/python3"),
+            ("Studio Chat", "python3", "/usr/bin/python3"),
+            ("", "node", "/usr/bin/studio-player"),
+        ];
+        let snapshot = AppSnapshot {
+            streams: Arc::new(
+                streams
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (app, node, binary))| StreamSnapshot {
+                        identity: NodeIdentity {
+                            server_cookie: 1,
+                            object_serial: (index + 42).to_string(),
+                        },
+                        node_id: index as u32 + 42,
+                        node_name: node.into(),
+                        app_name: app.into(),
+                        binary: binary.into(),
+                        sink: None,
+                        pulse_index: None,
+                    })
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        let editing = SourceId::new("existing").unwrap();
+        for editing in [None, Some(&editing)] {
+            let active_bindings = application_catalog(&snapshot, editing)
+                .into_iter()
+                .filter(|choice| choice.active)
+                .map(|choice| choice.binding)
+                .collect::<BTreeSet<_>>();
+            assert_eq!(
+                active_bindings,
+                BTreeSet::from(["Studio Chat".into(), "/usr/bin/studio-player".into()])
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn app_picker_search_keeps_manual_and_original_candidate_indexes() {
+        use std::path::Path;
+
+        adw::init().expect("private GTK display");
+        let computer = installed_application(
+            "Computer Player",
+            "test.player.desktop",
+            Path::new("player"),
+        )
+        .unwrap();
+        let radio = installed_application("Radio Player", "test.radio.desktop", Path::new("radio"))
+            .unwrap();
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let list = gtk::ListBox::new();
+        append_app_choices(&body, &list, &[computer, radio], true, &icons());
+        body.append(&list);
+        let search = descendants::<gtk::SearchEntry>(&body).pop().unwrap();
+        search.set_text("TEST.RADIO");
+        search.emit_by_name::<()>("search-changed", &[]);
+        assert!(list.row_at_index(0).unwrap().is_child_visible());
+        assert!(!list.row_at_index(1).unwrap().is_child_visible());
+        let radio = list.row_at_index(2).unwrap();
+        assert!(radio.is_child_visible());
+        list.select_row(Some(&radio));
+        assert_eq!(list.selected_row().unwrap().index(), 2);
     }
 
     #[test]

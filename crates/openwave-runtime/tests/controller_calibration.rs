@@ -667,6 +667,70 @@ fn connect_mk2(f: &mut Fixture) -> UnitSnapshot {
 }
 
 #[test]
+fn mk2_sidebar_start_rejects_stale_selection_and_capture_identity() {
+    let mut f = Fixture::new(Some(1));
+    let connected = connect_mk2(&mut f);
+    let unit = connected.id;
+    let source = f.source.clone();
+    let start = |capture| AppCommand::StartDeviceCalibration {
+        source: source.clone(),
+        unit,
+        capture,
+    };
+    let previous = f.capture.identity.clone();
+    let mut replacement = f.capture.clone();
+    replacement.identity.object_serial = "2345".into();
+    replacement
+        .properties
+        .insert("object.serial".into(), 2345.into());
+    f.graph(replacement.clone());
+    f.until(|snapshot| snapshot.captures[0].identity == replacement.identity);
+    assert!(matches!(
+        f.submit(start(previous.clone())),
+        CommandOutcome::Rejected(error) if error.code == ErrorCode::Identity
+    ));
+    assert!(f.handle.snapshot().calibration.is_none());
+
+    let mut other = connected;
+    other.id.address += 1;
+    other.id.incarnation += 1;
+    other.info.serial = "MK2-OTHER".into();
+    let other_id = other.id;
+    f.incoming.send(BackendEvent::Unit(other)).unwrap();
+    f.until(|snapshot| snapshot.units.iter().any(|entry| entry.id == other_id));
+    assert!(matches!(
+        f.submit(AppCommand::SelectUnit {
+            unit: Some(other_id)
+        }),
+        CommandOutcome::Applied { .. }
+    ));
+    assert!(matches!(
+        f.submit(start(replacement.identity.clone())),
+        CommandOutcome::Rejected(error) if error.code == ErrorCode::Identity
+    ));
+    assert!(f.handle.snapshot().calibration.is_none());
+
+    assert!(matches!(
+        f.submit(AppCommand::SelectUnit { unit: Some(unit) }),
+        CommandOutcome::Applied { .. }
+    ));
+    assert!(matches!(
+        f.submit(start(replacement.identity.clone())),
+        CommandOutcome::Applied { .. }
+    ));
+    let active = f.until(|snapshot| snapshot.calibration.is_some());
+    let token = &active.calibration.as_ref().unwrap().token;
+    assert_eq!(token.identity, replacement.identity);
+    assert!(matches!(
+        f.submit(start(previous)),
+        CommandOutcome::Rejected(error) if error.code == ErrorCode::Identity
+    ));
+    assert!(!f.commands.try_iter().any(|command| {
+        matches!(command, BackendCommand::CancelCalibration(cancelled) if &cancelled == token)
+    }));
+}
+
+#[test]
 fn mk2_calibration_captures_exact_unit_and_expires_on_replacement() {
     let mut f = Fixture::new(Some(1));
     let snapshot = connect_mk2(&mut f);

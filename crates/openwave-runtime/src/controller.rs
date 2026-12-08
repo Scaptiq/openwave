@@ -282,6 +282,11 @@ pub enum AppCommand {
     StartCalibration {
         source: SourceId,
     },
+    StartDeviceCalibration {
+        source: SourceId,
+        unit: UnitId,
+        capture: NodeIdentity,
+    },
     RecordNoise {
         token: CalibrationToken,
     },

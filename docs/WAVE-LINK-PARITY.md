@@ -2106,6 +2106,60 @@ combined `--case audio-flow` run at `target/evidence/audio-flow-installed.8haYeK
 also passed output fanout, unplug, replug and recording. Eight core Audio Flow
 tests, 67 routing tests, and an isolated GTK interaction test passed. Both
 installed cases retain native PipeWire statistics alongside strict PCM checks.
+Passive updates preserve the focused card and the column's scroll position.
+The focused GTK regression covers both a scrolled-to card and deliberate
+scrolling away from it. The dark installed run at
+`target/evidence/audio-flow-scrolled-installed.US2Nvz` shows the focused
+recording card and its connection details after the recorder attaches.
+
+## Searchable application assignments
+
+Creating an application channel or editing its assignments opens a searchable
+picker. Active PipeWire streams and installed desktop entries have separate
+groups. The picker omits aliases of active streams explicitly assigned to
+another channel. Installed entries use a suitable executable or desktop name,
+and the manual name or executable field remains available. Saved rules show
+whether the current PipeWire graph has a matching stream. The interaction
+reference is [Elgato's Wave Link routing guide](https://www.elgato.com/us/en/explorer/products/wave/one-click-audio-routing-in-wave-link-with-stream-deck/).
+The isolated CachyOS GTK tests cover searching, manual entry and removing the
+last assignment while keeping the channel.
+
+## MK.2 calibration from device controls
+
+The selected Wave XLR MK.2 has a Calibrate action for a unique, usable raw
+capture assigned to a mixer channel. It stays disabled when the input is
+ambiguous, muted, or cannot establish its exact identity. The controller checks
+the selected unit and capture identity before opening the existing host PCM
+wizard. Recording and applying a proposal remain explicit steps. The
+[Elgato MK.2 guide](https://www.elgato.com/us/en/explorer/products/wave/wave-xlr-mk2-give-your-mic-superpowers/)
+describes the hardware Auto Gain workflow. The new entry point has software
+coverage from a two-device GTK fixture and all 16 controller calibration tests.
+Physical measurement, gain application and acoustic equivalence remain open.
+
+## Opt-in Wave Cast PCM diagnosis
+
+`OPENWAVE_WAVECAST_PCM_DIAGNOSTICS=1` retains bounded per-lane events at PCM
+capture and playback playout, including locally generated fill samples and
+playout lead during a late timer wake. Enable it when running
+`packaging/smoke-wavecast.sh` to retain the native PipeWire profile for each
+mixer alongside the monotonic reference in its peer log. The standard PCM
+thresholds and routing still apply. The trace adds work and is disabled by
+default.
+
+Two strict instrumented CachyOS runs retained native profiles and diagnostic
+events. `target/evidence/wavecast-diagnostics.zSibjT` measured all 20 stereo
+lane channels across both directions without continuity failures.
+`target/evidence/wavecast-diagnostics.2bgZPC` reproduced interruptions on all
+20 channels. Both peers observed a timer wake 12–14 ms late within 0.4 ms of
+each other. Then all five lanes on each side captured silent spans locally.
+Opposite-peer playout contained corresponding silent spans with zero
+receiver-generated fill. The native profiles ended before that burst, so
+the exact graph nodes and scheduling cause remain undetermined. Earlier
+256-frame gaps in `wavecast-desktop-five-lane.Ur1sGD` replaced samples while
+the tone phase advanced. A separate local Audio Flow
+failure in `audio-flow-installed.vcsqM7` inserted 256 silent frames and delayed
+the intact tone by the same duration. The shared block length is insufficient
+to attribute both cases to one cause.
 
 ## Independent compact mixer windows
 

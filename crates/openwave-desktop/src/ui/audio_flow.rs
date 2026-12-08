@@ -19,6 +19,7 @@ pub(crate) struct AudioFlowWindow {
     pub window: adw::Window,
     heading: adw::WindowTitle,
     column_headings: [gtk::Label; 4],
+    graph_viewports: [gtk::Viewport; 5],
     banner: gtk::Label,
     issues: FlowIssues,
     inputs_box: gtk::Box,
@@ -75,10 +76,10 @@ impl AudioFlowWindow {
 
         let columns = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         columns.set_homogeneous(true);
-        let (inputs_col, inputs_title, inputs_box) = column();
-        let (sources_col, sources_title, sources_box) = column();
-        let (mixes_col, mixes_title, mixes_box) = column();
-        let (outputs_col, outputs_title, outputs_box) = column();
+        let (inputs_col, inputs_title, inputs_box, inputs_viewport) = column();
+        let (sources_col, sources_title, sources_box, sources_viewport) = column();
+        let (mixes_col, mixes_title, mixes_box, mixes_viewport) = column();
+        let (outputs_col, outputs_title, outputs_box, outputs_viewport) = column();
         columns.append(&inputs_col);
         columns.append(&sources_col);
         columns.append(&mixes_col);
@@ -126,6 +127,13 @@ impl AudioFlowWindow {
             window,
             heading,
             column_headings: [inputs_title, sources_title, mixes_title, outputs_title],
+            graph_viewports: [
+                viewport,
+                inputs_viewport,
+                sources_viewport,
+                mixes_viewport,
+                outputs_viewport,
+            ],
             banner,
             issues,
             inputs_box,
@@ -211,6 +219,11 @@ impl AudioFlowWindow {
             });
         let focused_card = if rebuild_cards {
             let focused = self.focused_card();
+            // Removing a focused card moves GTK focus while the new cards have
+            // no allocation yet. Suppress that transient focus-driven scroll.
+            for viewport in &self.graph_viewports {
+                viewport.set_scroll_to_focus(false);
+            }
             self.render_cards(&graph);
             focused
         } else {
@@ -243,6 +256,11 @@ impl AudioFlowWindow {
                 card.grab_focus();
             } else {
                 self.issues.button.grab_focus();
+            }
+        }
+        if rebuild_cards {
+            for viewport in &self.graph_viewports {
+                viewport.set_scroll_to_focus(true);
             }
         }
     }
@@ -686,7 +704,7 @@ fn input_detail(input: &InputFlow) -> String {
         .join("\n")
 }
 
-fn column() -> (gtk::Box, gtk::Label, gtk::Box) {
+fn column() -> (gtk::Box, gtk::Label, gtk::Box, gtk::Viewport) {
     let container = gtk::Box::new(gtk::Orientation::Vertical, 6);
     container.set_width_request(176);
     let heading = gtk::Label::builder()
@@ -695,14 +713,18 @@ fn column() -> (gtk::Box, gtk::Label, gtk::Box) {
         .build();
     heading.add_css_class("title-4");
     container.append(&heading);
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let viewport = gtk::Viewport::builder()
+        .child(&list)
+        .scroll_to_focus(true)
+        .build();
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
+        .child(&viewport)
         .build();
-    let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    scroll.set_child(Some(&list));
     container.append(&scroll);
-    (container, heading, list)
+    (container, heading, list, viewport)
 }
 
 fn flow_card(title: &str, detail: &str, status: FlowStatus) -> gtk::Button {
@@ -798,6 +820,84 @@ mod tests {
         protocol::{DeviceInfo, DeviceState, KnobMode},
     };
     use serde_json::Map;
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn audio_flow_refresh_preserves_focused_and_manually_scrolled_viewports() {
+        adw::init().expect("private GTK display");
+        gtk::Settings::default()
+            .unwrap()
+            .set_gtk_enable_animations(false);
+        let parent = gtk::Window::new();
+        let mut snapshot = AppSnapshot::default();
+        snapshot.captures = Arc::new(
+            (1..=16)
+                .map(|number| CaptureSnapshot {
+                    identity: NodeIdentity {
+                        server_cookie: 1,
+                        object_serial: number.to_string(),
+                    },
+                    node_id: number,
+                    node_name: format!("fixture_input_{number}"),
+                    name: format!("Fixture input {number}"),
+                    muted: Observation::Known(false),
+                    channels: Some(2),
+                    properties: Map::new(),
+                })
+                .collect(),
+        );
+        let selection =
+            FlowSelection::Input(InputId::Capture(snapshot.captures[15].identity.clone()));
+        let view = AudioFlowWindow::new(&parent, Arc::new(snapshot.clone()));
+        parent.present();
+        view.window.present();
+        let settle = || {
+            let frames = Rc::new(Cell::new(0));
+            let frame_count = frames.clone();
+            view.window.add_tick_callback(move |_, _| {
+                frame_count.set(frame_count.get() + 1);
+                if frame_count.get() == 2 {
+                    glib::ControlFlow::Break
+                } else {
+                    glib::ControlFlow::Continue
+                }
+            });
+            let context = glib::MainContext::default();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while frames.get() < 2 {
+                while context.pending() {
+                    context.iteration(false);
+                }
+                assert!(std::time::Instant::now() < deadline, "GTK layout deadline");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        settle();
+        let adjustment = view.graph_viewports[1].vadjustment().unwrap();
+        let bottom = adjustment.upper() - adjustment.page_size();
+        assert!(bottom > 40.0);
+        let card = view.card(&selection).unwrap();
+        assert!(card.grab_focus());
+        card.emit_clicked();
+        adjustment.set_value(bottom);
+        settle();
+
+        Arc::make_mut(&mut snapshot.captures)[15].name = "Fixture input AB".into();
+        view.render(Arc::new(snapshot.clone()));
+        settle();
+        assert!(view.card(&selection).unwrap().is_focus());
+        assert!((adjustment.value() - bottom).abs() <= 1.0);
+
+        adjustment.set_value(24.0);
+        settle();
+        Arc::make_mut(&mut snapshot.captures)[15].name = "Fixture input CD".into();
+        view.render(Arc::new(snapshot));
+        settle();
+        assert!(view.card(&selection).unwrap().is_focus());
+        assert!((adjustment.value() - 24.0).abs() <= 1.0);
+        view.window.destroy();
+        parent.destroy();
+    }
 
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]
