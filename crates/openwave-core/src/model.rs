@@ -7,7 +7,11 @@ use crate::{
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::{collections::HashSet, fmt, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashSet},
+    fmt,
+    sync::Arc,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -730,6 +734,8 @@ pub struct Preferences {
     #[serde(default)]
     pub compact_view: CompactMixerView,
     #[serde(default)]
+    pub matrix_hidden_faders: BTreeSet<MixId>,
+    #[serde(default)]
     pub compact_horizontal: bool,
     #[serde(default = "CompactWindowPreferences::vertical")]
     pub compact_vertical_window: CompactWindowPreferences,
@@ -755,6 +761,7 @@ impl Default for Preferences {
             tray_icon_color: "white".into(),
             layout: MixerLayout::Matrix,
             compact_view: CompactMixerView::FollowListening,
+            matrix_hidden_faders: BTreeSet::new(),
             compact_horizontal: false,
             compact_vertical_window: CompactWindowPreferences::vertical(),
             compact_horizontal_window: CompactWindowPreferences::horizontal(),
@@ -799,6 +806,9 @@ impl Preferences {
         if let Some(value) = map.remove("compact_view") {
             prefs.compact_view = serde_json::from_value(value)?;
         }
+        if let Some(value) = map.remove("matrix_hidden_faders") {
+            prefs.matrix_hidden_faders = serde_json::from_value(value)?;
+        }
         prefs.compact_horizontal = take_bool(
             &mut map,
             "compact_horizontal",
@@ -835,6 +845,7 @@ pub struct PreferencesEdit {
     pub tray_icon_color: Option<String>,
     pub layout: Option<MixerLayout>,
     pub compact_view: Option<CompactMixerView>,
+    pub matrix_hide_faders: Option<(MixId, bool)>,
     pub compact_vertical_window: Option<CompactWindowPreferences>,
     pub compact_horizontal_window: Option<CompactWindowPreferences>,
     pub appearance: Option<AppearancePreference>,
@@ -1320,6 +1331,7 @@ impl AppSnapshot {
                     "mic_gain_db": mic_gain_db,
                     "mic_gain_locked": mic_gain_locked,
                     "mic_muted": state.muted,
+                    "hardware_clipguard": state.hardware_clipguard,
                 }))
             })
             .collect();
@@ -1362,6 +1374,7 @@ mod preferences_tests {
             let preferences = Preferences::from_value(json!({"layout":layout})).unwrap();
             assert_eq!(preferences.compact_horizontal, horizontal);
             assert_eq!(preferences.compact_view, CompactMixerView::FollowListening);
+            assert!(preferences.matrix_hidden_faders.is_empty());
             assert_eq!(
                 preferences.compact_vertical_window,
                 CompactWindowPreferences::vertical()
@@ -1386,6 +1399,7 @@ mod preferences_tests {
             let preferences = Preferences::from_value(json!({
                 "layout": "matrix",
                 "compact_view": encoded,
+                "matrix_hidden_faders": ["personal"],
                 "compact_horizontal": true,
                 "compact_horizontal_window": {"width": 980, "height": 420, "open": true},
                 "future_preference": {"enabled": true}
@@ -1395,6 +1409,7 @@ mod preferences_tests {
             assert!(preferences.compact_horizontal);
             let saved = serde_json::to_value(&preferences).unwrap();
             assert_eq!(saved["compact_view"], encoded);
+            assert_eq!(saved["matrix_hidden_faders"], json!(["personal"]));
             assert_eq!(
                 saved["compact_horizontal_window"],
                 json!({"width": 980, "height": 420, "open": true})

@@ -296,6 +296,10 @@ pub enum AppCommand {
         device: String,
         incarnation: u64,
     },
+    ToggleClipguard {
+        device: String,
+        incarnation: u64,
+    },
     ToggleDeviceMute {
         unit: UnitId,
     },

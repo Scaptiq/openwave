@@ -951,6 +951,30 @@ impl Controller {
                 };
                 self.device_setting(id, unit, DeviceSetting::Mute(!muted), EditTiming::Immediate)?;
             }
+            AppCommand::ToggleClipguard {
+                device,
+                incarnation,
+            } => {
+                let target = self.mk2_control_unit(&device, incarnation)?;
+                let observed = target
+                    .state
+                    .known()
+                    .and_then(|state| state.hardware_clipguard)
+                    .ok_or_else(|| {
+                        OperationError::unavailable("Hardware Clipguard is unavailable")
+                    })?;
+                let unit = target.id;
+                let enabled = match self.intents.get(&(unit, SettingField::HardwareClipGuard)) {
+                    Some((_, DeviceSetting::HardwareClipGuard(enabled))) => *enabled,
+                    _ => observed,
+                };
+                self.device_setting(
+                    id,
+                    unit,
+                    DeviceSetting::HardwareClipGuard(!enabled),
+                    EditTiming::Immediate,
+                )?;
+            }
             AppCommand::ToggleDeviceMute { unit } => self.toggle_device_mute(id, unit)?,
             AppCommand::SetGainLock { locked } => {
                 let mut preferences = self.store.preferences.value().clone();
@@ -993,6 +1017,14 @@ impl Controller {
                         return Err(OperationError::invalid("Unknown compact mixer mix"));
                     }
                     preferences.compact_view = view;
+                }
+                if let Some((mix, hidden)) = changes.matrix_hide_faders {
+                    self.require_mix(&mix)?;
+                    if hidden {
+                        preferences.matrix_hidden_faders.insert(mix);
+                    } else {
+                        preferences.matrix_hidden_faders.remove(&mix);
+                    }
                 }
                 if let Some(window) = changes.compact_vertical_window {
                     preferences.compact_vertical_window = window.normalized();

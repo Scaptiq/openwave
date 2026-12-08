@@ -978,6 +978,90 @@ fn remote_mic_mute_targets_the_current_mk2_and_publishes_only_readback() {
 }
 
 #[test]
+fn remote_clipguard_targets_the_current_supported_mk2_and_publishes_only_readback() {
+    let mut f = Rig::new(json!({}), json!({}), None);
+    let mut a = unit(1, "A", false);
+    let mut b = unit(2, "B", false);
+    let readback = |enabled: bool, firmware: &str| {
+        let mut flags = [0; 38];
+        if !enabled {
+            flags[2] = 0x10;
+        }
+        ConfigBuffer::decode_vendor(ProfileId::WaveXlrMk2, &flags, &[48, 0], &[0; 6])
+            .unwrap()
+            .with_firmware(firmware)
+            .state()
+    };
+    for (unit, enabled) in [(&mut a, true), (&mut b, false)] {
+        unit.id.profile = ProfileId::WaveXlrMk2;
+        unit.info.firmware = "1.0.15".into();
+        unit.state = Observation::Known(readback(enabled, "1.0.15"));
+        f.incoming.send(BackendEvent::Unit(unit.clone())).unwrap();
+    }
+    f.barrier("Clipguard units");
+    assert_eq!(f.handle.snapshot().selected_unit, Some(a.id));
+    let device = b.mk2_control_id().unwrap();
+    let old_incarnation = b.id.incarnation;
+    let toggle = |incarnation| AppCommand::ToggleClipguard {
+        device: device.clone(),
+        incarnation,
+    };
+    let handle = f.handle.clone();
+    let published = || -> Value {
+        serde_json::from_str(&handle.snapshot().action_control_devices().unwrap()).unwrap()
+    };
+    assert_eq!(published()["devices"][1]["hardware_clipguard"], false);
+
+    let first = f.submit(toggle(old_incarnation));
+    let first_job = f.device_job();
+    assert_eq!(
+        (first_job.1, first_job.2),
+        (b.id, vec![DeviceSetting::HardwareClipGuard(true)])
+    );
+    let second = f.submit(toggle(old_incarnation));
+    let second_job = f.device_job();
+    assert_eq!(
+        (second_job.1, second_job.2),
+        (b.id, vec![DeviceSetting::HardwareClipGuard(false)])
+    );
+    assert_eq!(published()["devices"][1]["hardware_clipguard"], false);
+    for (command, job, enabled) in [(first, first_job.0, true), (second, second_job.0, false)] {
+        f.incoming
+            .send(BackendEvent::DeviceFinished {
+                job,
+                unit: b.id,
+                result: Ok(readback(enabled, "1.0.15")),
+            })
+            .unwrap();
+        assert!(matches!(f.result(command), CommandOutcome::Applied { .. }));
+        assert_eq!(published()["devices"][1]["hardware_clipguard"], enabled);
+    }
+    assert_eq!(published()["devices"][0]["hardware_clipguard"], true);
+
+    f.incoming.send(BackendEvent::UnitRetired(b.id)).unwrap();
+    b.id.incarnation += 1;
+    b.info.firmware = "1.0.14".into();
+    b.state = Observation::Known(readback(false, "1.0.14"));
+    f.incoming.send(BackendEvent::Unit(b.clone())).unwrap();
+    f.barrier("Clipguard unavailable after reconnect");
+    assert!(published()["devices"][1]["hardware_clipguard"].is_null());
+    for (incarnation, expected) in [
+        (old_incarnation, ErrorCode::Identity),
+        (b.id.incarnation, ErrorCode::Unavailable),
+    ] {
+        let rejected = f.submit(toggle(incarnation));
+        assert!(
+            matches!(f.result(rejected), CommandOutcome::Rejected(err) if err.code == expected)
+        );
+    }
+    assert!(
+        !f.drain()
+            .iter()
+            .any(|command| matches!(command, BackendCommand::Device { .. }))
+    );
+}
+
+#[test]
 fn remote_mic_mute_reverses_readback_when_saved_source_mute_differs() {
     for hardware_muted in [true, false] {
         let mut f = Rig::new(
@@ -2281,6 +2365,44 @@ fn mixer_layout_preference_persists_across_reload() {
     assert_eq!(
         reloaded.handle.snapshot().preferences.layout,
         openwave_core::model::MixerLayout::CompactHorizontal
+    );
+}
+
+#[test]
+fn matrix_fader_visibility_persists_per_mix_without_changing_routing() {
+    let mut f = Rig::new(json!({}), json!({}), None);
+    let personal = MixId::new("personal").unwrap();
+    let record = MixId::new("record").unwrap();
+    f.barrier("matrix-faders-ready");
+    let before = f.handle.snapshot();
+    assert!(before.preferences.matrix_hidden_faders.is_empty());
+    f.drain();
+    for (mix, hidden) in [(&personal, true), (&record, true), (&personal, false)] {
+        f.apply(AppCommand::SetPreferences {
+            changes: PreferencesEdit {
+                matrix_hide_faders: Some((mix.clone(), hidden)),
+                ..Default::default()
+            },
+        });
+    }
+    f.barrier("matrix-faders-saved");
+    let after = f.handle.snapshot();
+    assert_eq!(
+        after
+            .preferences
+            .matrix_hidden_faders
+            .iter()
+            .collect::<Vec<_>>(),
+        [&record]
+    );
+    assert!(std::sync::Arc::ptr_eq(&before.desired, &after.desired));
+    assert!(f.drain().is_empty());
+
+    let raw = std::fs::read_to_string(f.root.path().join("ui-state.json")).unwrap();
+    let reloaded = Rig::new(json!({}), json!({}), Some(("ui-state.json", &raw)));
+    assert_eq!(
+        reloaded.handle.snapshot().preferences.matrix_hidden_faders,
+        after.preferences.matrix_hidden_faders
     );
 }
 

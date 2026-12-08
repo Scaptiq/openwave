@@ -32,6 +32,7 @@ The MK.2 device actions also require `control-devices` and their corresponding w
 | Wave XLR MK.2 Mic/PC Blend | Move the selected unit's direct-monitor balance 1 percentage point toward Mic | Turn clockwise toward PC or counterclockwise toward Mic by 1 percentage point |
 | Wave XLR MK.2 Microphone Gain | Lower the selected unit's microphone preamp gain by 1 dB | Adjust its microphone preamp gain by 1 dB per rotation event |
 | Wave XLR MK.2 Microphone Mute | Toggle the selected unit's microphone mute | |
+| Wave XLR MK.2 Clipguard | Toggle the selected unit's hardware Clipguard | |
 | Recall Scene | Recall the selected scene | |
 | Play Sound | Trigger the selected sound with its saved playback mode | |
 | Stop Sound | Stop the selected sound and cancel its pending load | |
@@ -51,6 +52,9 @@ deck shows the reported PC percentage from 0% (Mic only) to 100% (PC only).
 shows the reported preamp gain and follows the OpenWave and device gain locks.
 `toggle-mic-mute` uses OpenWave's device mute control. The key or dial shows
 the mute reported by the selected unit.
+`toggle-clipguard` uses the selected unit's firmware-reported hardware
+Clipguard state. The key or dial shows **Unavailable** when OpenWave cannot
+read that state.
 The hardware blend leaves mixer output assignments alone. Changing the
 selected device in OpenWave does not change a deck binding. When a device
 reconnects, queued device commands for its old connection are rejected.

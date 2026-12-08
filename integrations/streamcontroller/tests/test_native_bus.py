@@ -47,6 +47,8 @@ class DeckTransportTests(unittest.TestCase):
         self.devices[1]["monitor_mix_raw"] = 150
         self.devices[0].update(mic_gain_db=28, mic_gain_locked=True, mic_muted=True)
         self.devices[1].update(mic_gain_db=40, mic_gain_locked=False, mic_muted=False)
+        self.devices[0]["hardware_clipguard"] = True
+        self.devices[1]["hardware_clipguard"] = False
         self.add_read_action("control-devices", lambda: {"devices": self.devices})
         self.add_read_action("scenes", lambda: {"gaming": "Gaming"})
         self.add_read_action("soundboard", lambda: {
@@ -63,6 +65,7 @@ class DeckTransportTests(unittest.TestCase):
             ("adjust-monitor-mix", "(sti)"),
             ("adjust-mic-gain", "(sti)"),
             ("toggle-mic-mute", "(st)"),
+            ("toggle-clipguard", "(st)"),
             ("apply-scene", "s"),
             ("play-sound", "s"),
             ("stop-sound", "s"),
@@ -131,6 +134,12 @@ class DeckTransportTests(unittest.TestCase):
             for record in self.devices:
                 if record["id"] == device and record["incarnation"] == incarnation:
                     record["mic_muted"] = not record["mic_muted"]
+        if name == "toggle-clipguard":
+            device, incarnation = value
+            for record in self.devices:
+                if (record["id"] == device and record["incarnation"] == incarnation
+                        and type(record["hardware_clipguard"]) is bool):
+                    record["hardware_clipguard"] = not record["hardware_clipguard"]
 
     def source_status(self):
         online, targets = self.client.view("control-sources")
@@ -324,3 +333,32 @@ class DeckTransportTests(unittest.TestCase):
         self.assertTrue(self.client.submit("toggle-mic-mute", target_b, incarnation=8))
         self.wait(lambda: targets()[target_b].mic_muted is False)
         self.assertEqual(self.requests[-1], ("toggle-mic-mute", (target_b, 8)))
+
+    def test_clipguard_requires_a_boolean_readback_for_the_current_incarnation(self):
+        device_a, device_b = self.devices
+        target_a, target_b = device_a["id"], device_b["id"]
+
+        def targets():
+            online, devices = self.client.view("control-devices")
+            return (devices or {}) if online else {}
+
+        self.wait(lambda: target_b in targets())
+        self.assertIs(targets()[target_b].hardware_clipguard, False)
+        self.assertFalse(self.client.submit("toggle-clipguard", target_b))
+        self.assertFalse(self.client.submit("toggle-clipguard", target_b, 1, 4))
+        self.assertTrue(self.client.submit("toggle-clipguard", target_b, incarnation=4))
+        self.assertIs(targets()[target_b].hardware_clipguard, False)
+        self.wait(lambda: targets()[target_b].hardware_clipguard is True)
+        self.assertEqual(self.requests, [("toggle-clipguard", (target_b, 4))])
+        self.assertIs(targets()[target_a].hardware_clipguard, True)
+
+        device_b.update(incarnation=8, hardware_clipguard=1)
+        self.wait(lambda: targets()[target_b].incarnation == 8)
+        self.assertIsNone(targets()[target_b].hardware_clipguard)
+        self.assertFalse(self.client.submit("toggle-clipguard", target_b, incarnation=8))
+        device_b["hardware_clipguard"] = True
+        self.wait(lambda: targets()[target_b].hardware_clipguard is True)
+        self.assertFalse(self.client.submit("toggle-clipguard", target_b, incarnation=4))
+        self.assertTrue(self.client.submit("toggle-clipguard", target_b, incarnation=8))
+        self.wait(lambda: targets()[target_b].hardware_clipguard is False)
+        self.assertEqual(self.requests[-1], ("toggle-clipguard", (target_b, 8)))

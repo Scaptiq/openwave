@@ -19,7 +19,7 @@ pub(crate) struct Fader {
     pub(crate) widget: gtk::Box,
     pub(crate) scale: gtk::Scale,
     pub(crate) mute: gtk::ToggleButton,
-    percent: gtk::Label,
+    pub(crate) percent: gtk::Label,
     level: Rc<SnapshotScale<()>>,
     rendered_mute: Rc<Cell<Option<bool>>>,
     updating: Rc<Cell<bool>>,

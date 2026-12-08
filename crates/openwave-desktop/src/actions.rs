@@ -78,6 +78,7 @@ impl ActionRegistry {
                 <(String, u64, i32)>::static_variant_type(),
             ),
             ("toggle-mic-mute", <(String, u64)>::static_variant_type()),
+            ("toggle-clipguard", <(String, u64)>::static_variant_type()),
             ("toggle-source-mute", String::static_variant_type()),
             ("adjust-mix-level", <(String, f64)>::static_variant_type()),
             ("toggle-mix-mute", String::static_variant_type()),
@@ -415,6 +416,13 @@ fn command(name: &str, value: &Variant) -> Result<AppCommand> {
                 incarnation,
             }
         }
+        "toggle-clipguard" => {
+            let (device, incarnation): (String, u64) = parameter(value)?;
+            AppCommand::ToggleClipguard {
+                device,
+                incarnation,
+            }
+        }
         "set-cell-level" => {
             let (source, mix, level): (String, String, f64) = parameter(value)?;
             let source = SourceId::new(source)?;
@@ -548,6 +556,11 @@ mod tests {
             AppCommand::ToggleMicMute { device, incarnation: 42 } if device == "wave_xlr_mk2:test"
         ));
         assert!(command("toggle-mic-mute", &"wave_xlr_mk2:test".to_variant()).is_err());
+        assert!(matches!(
+            command("toggle-clipguard", &("wave_xlr_mk2:test", 42_u64).to_variant()).unwrap(),
+            AppCommand::ToggleClipguard { device, incarnation: 42 } if device == "wave_xlr_mk2:test"
+        ));
+        assert!(command("toggle-clipguard", &"wave_xlr_mk2:test".to_variant()).is_err());
         assert!(
             command(
                 "adjust-mic-gain",

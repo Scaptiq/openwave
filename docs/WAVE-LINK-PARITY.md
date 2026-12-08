@@ -2876,3 +2876,59 @@ The native controller tests checked stale device identities, grouped unmute
 handover, and both mismatches between confirmed hardware mute and saved
 channel mute. The seven private Gio tests passed in the rebuilt CachyOS
 release at `target/evidence/mute-controls-gtk.yNPq2J`.
+
+## Send sliders in the matrix
+
+Each mix menu can hide its inline send sliders. The cells still show the
+level and mute state. The percentage button opens the slider for that send.
+The option is saved by mix identity. If saving fails, the menu returns to
+the stored setting.
+[Wave Link 3.5 mixer release notes](https://help.elgato.com/hc/en-us/articles/52924923512977-Elgato-Wave-Link-3-5-Windows-Release-Notes)
+
+The GTK regression opened the slider through the percentage control on a
+muted send and checked recovery after a rejected preference update. A
+controller test verified persistence without a routing edit. The CachyOS
+release passed 807 workspace tests and five focused GTK cases, including
+appearance checks. The staged application passed Audio Flow, compact
+windows, public StreamController mix actions and bidirectional Wave Cast.
+See
+`target/evidence/mix-faders-clipguard-native.qFeYta`.
+
+## StreamController Clipguard for Wave XLR MK.2
+
+The Clipguard action uses the selected device serial and active USB
+incarnation. The label follows confirmed hardware state. The existing
+validated 1.0.15 firmware layout enables the action. Physical Deck input
+and a Clipguard write on the actual device remain to be verified.
+[Elgato Wave Control](https://www.elgato.com/us/en/explorer/products/wave/wave-link-plugin-for-stream-deck/)
+
+The simulated controller checked stale device identities and consecutive
+requests before confirmation. Eight private Gio tests passed in the same
+CachyOS run, including the typed Clipguard action and confirmation-only
+status.
+
+## Recovery after a PipeWire identity change
+
+Two instrumented runs identified PipeWire nodes disappearing between the
+opening and closing graph samples. They included external recorder nodes
+and Wave Cast capture and playback streams.
+See `target/evidence/wavecast-native-playback-separated-control.m_27onua`
+and `target/evidence/wavecast-native-playback-separated-control.k7qrleka`.
+
+The mixer immediately withdraws its route observations after an identity
+error and schedules one complete verification after a short idle. If that
+verification also fails, it resumes the ordinary polling interval. The
+full graph and identity checks apply to every observation.
+
+The routing regression passed all 70 tests. In two private CachyOS runs with
+five lanes in each direction, all 20 receive-channel PCM checks passed in
+each run. Identity failures were still visible in the traces, including
+during teardown. Eight subsequent polls started after 150–151 ms of idle.
+One failed retry returned to the one-second idle, as did all 11 comparable
+baseline transitions. Four diagnostic baseline runs missed 14, 12, 14 and
+0 of 20 checks. In one patched run a slow successful sample still let
+route evidence expire. Earlier PCM gaps have also reproduced with fresh
+route evidence. Broader timing and physical two-computer validation remain
+open.
+See `target/evidence/wavecast-snapshot-recovery.i2gNCp` and
+`target/evidence/wavecast-native-playback-separated-control.pcprlath`.

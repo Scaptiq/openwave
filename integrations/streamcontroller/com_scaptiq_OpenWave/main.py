@@ -245,6 +245,21 @@ class MicMute(DeckAction):
         return device, "Muted" if device.mic_muted else "Unmuted"
 
 
+class Clipguard(DeckAction):
+    topic = "control-devices"
+    target_label = "Wave XLR MK.2"
+    press_label = "Toggle hardware Clipguard"
+    action = "toggle-clipguard"
+
+    def _view(self, target):
+        device, status = super()._view(target)
+        if device is None:
+            return device, status
+        if device.hardware_clipguard is None:
+            return None, "Unavailable"
+        return device, "Clipguard on" if device.hardware_clipguard else "Clipguard off"
+
+
 class Scene(DeckAction):
     topic = "scenes"
     target_label = "Scene"
@@ -277,6 +292,7 @@ class OpenWavePlugin(PluginBase):
             (MonitorBlend, "Wave XLR MK.2 Mic/PC Blend"),
             (MicGain, "Wave XLR MK.2 Microphone Gain"),
             (MicMute, "Wave XLR MK.2 Microphone Mute"),
+            (Clipguard, "Wave XLR MK.2 Clipguard"),
             (Scene, "Recall Scene"),
             (PlaySound, "Play Sound"),
             (StopSound, "Stop Sound"),

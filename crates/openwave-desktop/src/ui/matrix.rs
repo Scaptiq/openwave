@@ -100,6 +100,54 @@ struct MixCell {
     widget: gtk::Stack,
     add: gtk::Button,
     fader: Fader,
+    level_menu: gtk::MenuButton,
+    level_popup: gtk::Box,
+}
+impl MixCell {
+    fn set_inline_scale(&self, inline: bool) {
+        let was_inline = !self.level_menu.is_visible();
+        if was_inline == inline {
+            return;
+        }
+        let restore_focus = self.level_has_focus();
+        if inline {
+            self.level_menu.popdown();
+            self.level_menu.set_child(gtk::Widget::NONE);
+            self.level_menu.set_visible(false);
+            self.level_popup.remove(&self.fader.scale);
+            self.fader
+                .widget
+                .insert_child_after(&self.fader.scale, Some(&self.fader.mute));
+            self.fader
+                .widget
+                .insert_child_after(&self.fader.percent, Some(&self.fader.scale));
+        } else {
+            self.fader.widget.remove(&self.fader.scale);
+            self.fader.widget.remove(&self.fader.percent);
+            self.level_popup.append(&self.fader.scale);
+            self.level_menu.set_child(Some(&self.fader.percent));
+            self.level_menu.set_visible(true);
+        }
+        if restore_focus {
+            self.focus_level();
+        }
+    }
+
+    fn level_has_focus(&self) -> bool {
+        self.fader.scale.has_focus()
+            || self
+                .level_menu
+                .state_flags()
+                .contains(gtk::StateFlags::FOCUS_WITHIN)
+    }
+
+    fn focus_level(&self) {
+        if self.level_menu.is_visible() {
+            self.level_menu.grab_focus();
+        } else {
+            self.fader.scale.grab_focus();
+        }
+    }
 }
 struct MixHeader {
     widget: gtk::Box,
@@ -117,6 +165,7 @@ struct MixHeader {
     output_selected: Rc<RefCell<Vec<String>>>,
     add_source: gtk::MenuButton,
     remove_source: gtk::MenuButton,
+    always_show_sliders: gtk::CheckButton,
     listen: gtk::Button,
     menu: gtk::MenuButton,
     remove: gtk::Button,
@@ -685,6 +734,13 @@ impl MatrixView {
         if topology_changed {
             self.state.rebuild(&snapshot);
         }
+        if self.state.fixed_layout.is_none() {
+            let refresh_cells = topology_changed
+                || previous.preferences.matrix_hidden_faders
+                    != snapshot.preferences.matrix_hidden_faders;
+            self.state
+                .render_fader_display(&snapshot.preferences, refresh_cells);
+        }
         if data_changed || topology_changed {
             if self.state.fixed_layout.is_none() {
                 self.state.render_listening_controls(&snapshot);
@@ -749,6 +805,19 @@ impl MatrixView {
     }
 }
 impl MatrixState {
+    fn render_fader_display(&self, preferences: &Preferences, refresh_cells: bool) {
+        for (mix, header) in self.headers.borrow().iter() {
+            header
+                .always_show_sliders
+                .set_active(!preferences.matrix_hidden_faders.contains(mix));
+        }
+        if refresh_cells {
+            for ((_, mix), cell) in self.cells.borrow().iter() {
+                cell.set_inline_scale(!preferences.matrix_hidden_faders.contains(mix));
+            }
+        }
+    }
+
     fn render_listening_controls(&self, snapshot: &AppSnapshot) {
         let layout_index = match snapshot.preferences.layout {
             MixerLayout::Matrix => 0,
@@ -1529,6 +1598,21 @@ impl MatrixState {
         let fader = Fader::new(false, &format!("{source} send to {mix}"));
         fader.scale.set_widget_name(&format!("send-{source}-{mix}"));
         widget.add_child(&fader.widget);
+        let level_menu = gtk::MenuButton::builder()
+            .always_show_arrow(true)
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Center)
+            .hexpand(true)
+            .visible(false)
+            .build();
+        level_menu.add_css_class("flat");
+        level_menu.set_widget_name(&format!("edit-send-{source}-{mix}"));
+        let level_popup = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        padding(&level_popup, 8, 8);
+        level_popup.set_width_request(176);
+        let popover = gtk::Popover::builder().child(&level_popup).build();
+        level_menu.set_popover(Some(&popover));
+        fader.widget.append(&level_menu);
         let (sid, mid, weak) = (source.clone(), mix.clone(), Rc::downgrade(self));
         fader.connect_changed(LevelMute::FollowLevel, move |change| {
             if let Some(state) = weak.upgrade() {
@@ -1545,7 +1629,13 @@ impl MatrixState {
                 });
             }
         });
-        MixCell { widget, add, fader }
+        MixCell {
+            widget,
+            add,
+            fader,
+            level_menu,
+            level_popup,
+        }
     }
     fn build_source(self: &Rc<Self>, source: &Source) -> SourceRow {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -1810,6 +1900,22 @@ impl MatrixState {
         published.add_css_class("dim-label");
         body.append(&published);
         body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let always_show_sliders = gtk::CheckButton::with_label(&tr("matrix-always-show-sliders"));
+        always_show_sliders.set_widget_name(&format!("mix-{}-always-show-sliders", mix.id));
+        body.append(&always_show_sliders);
+        let (mid, weak) = (mix.id.clone(), Rc::downgrade(self));
+        always_show_sliders.connect_toggled(move |check| {
+            let Some(state) = weak.upgrade() else { return };
+            if state.updating.get() {
+                return;
+            }
+            (state.submit)(AppCommand::SetPreferences {
+                changes: PreferencesEdit {
+                    matrix_hide_faders: Some((mid.clone(), !check.is_active())),
+                    ..PreferencesEdit::default()
+                },
+            });
+        });
         let remove_source = self.build_mix_source_picker(&mix.id, MixSourcePicker::Remove);
         body.append(&remove_source);
         let (mid, weak) = (mix.id.clone(), Rc::downgrade(self));
@@ -1891,6 +1997,7 @@ impl MatrixState {
             output_selected: Rc::new(RefCell::new(Vec::new())),
             add_source,
             remove_source,
+            always_show_sliders,
             listen,
             menu,
             remove,
@@ -2135,7 +2242,22 @@ impl MatrixState {
         for ((sid, mid), cell) in self.cells.borrow().iter() {
             let key = format!("{sid}.{mid}");
             let committed = snapshot.desired.matrix.cells.get(&key);
+            let source = &snapshot.desired.sources[sid];
+            let mix = &snapshot.desired.mixes[mid];
             if let Some(level) = snapshot.pending_cells.get(&key).or(committed) {
+                let edit_label = tr_args(
+                    "matrix-adjust-send",
+                    &[("source", &source.name), ("mix", &mix.name)],
+                );
+                if cell.level_menu.tooltip_text().as_deref() != Some(edit_label.as_str()) {
+                    cell.level_menu.set_tooltip_text(Some(&edit_label));
+                    cell.level_menu
+                        .update_property(&[gtk::accessible::Property::Description(&edit_label)]);
+                    cell.fader.scale.set_tooltip_text(Some(&edit_label));
+                    cell.fader
+                        .scale
+                        .update_property(&[gtk::accessible::Property::Label(&edit_label)]);
+                }
                 let focus_fader = cell.add.has_focus();
                 // A zero-level send still has a fader so moving through zero
                 // never interrupts a drag or a keyboard adjustment.
@@ -2143,11 +2265,9 @@ impl MatrixState {
                     .render(level.volume, level.muted || level.volume == 0.0);
                 cell.widget.set_visible_child(&cell.fader.widget);
                 if focus_fader {
-                    cell.fader.scale.grab_focus();
+                    cell.focus_level();
                 }
             } else {
-                let source = &snapshot.desired.sources[sid];
-                let mix = &snapshot.desired.mixes[mid];
                 let add_label = tr_args(
                     "matrix-add-source-to-mix",
                     &[("source", &source.name), ("mix", &mix.name)],
@@ -2157,7 +2277,14 @@ impl MatrixState {
                     cell.add
                         .update_property(&[gtk::accessible::Property::Label(&add_label)]);
                 }
-                let focus_add = cell.fader.scale.has_focus() || cell.fader.mute.has_focus();
+                let focus_add = cell.level_has_focus() || cell.fader.mute.has_focus();
+                if cell
+                    .level_menu
+                    .popover()
+                    .is_some_and(|pop| pop.is_visible())
+                {
+                    cell.level_menu.popdown();
+                }
                 cell.fader.render(0.0, true);
                 cell.widget.set_visible_child(&cell.add);
                 if focus_add {
@@ -3100,6 +3227,114 @@ mod tests {
         assert_eq!(other_fader.scale.value(), 0.45);
         assert!(other_fader.mute.is_active());
         assert_eq!(submitted.borrow().len(), 1);
+        window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn matrix_mix_can_hide_inline_sliders_and_still_adjust_a_muted_send() {
+        use std::time::{Duration, Instant};
+
+        adw::init().expect("private GTK display");
+        let rig = Rig::new(serde_json::json!({}), vec![]);
+        let submitted = Rc::new(RefCell::new(Vec::new()));
+        let commands = submitted.clone();
+        let view = MatrixView::new(
+            icons(),
+            Rc::new(move |command| commands.borrow_mut().push(command)),
+        );
+        let mut snapshot = (*rig.snapshot()).clone();
+        let source = Source::new("Music".into(), SourceKind::App);
+        let source_id = source.id.clone();
+        let [personal, chat] = ["personal", "chat"].map(|id| MixId::new(id).unwrap());
+        let desired = Arc::make_mut(&mut snapshot.desired);
+        desired.sources.insert(source_id.clone(), source);
+        for id in [&personal, &chat] {
+            desired.matrix.cells.insert(
+                format!("{source_id}.{id}"),
+                LevelState {
+                    volume: 0.42,
+                    muted: id == &personal,
+                    ..Default::default()
+                },
+            );
+        }
+        view.render(Arc::new(snapshot.clone()));
+        let (fader, level_menu, other_scale) = {
+            let cells = view.state.cells.borrow();
+            let cell = &cells[&(source_id.clone(), personal.clone())];
+            (
+                cell.fader.clone(),
+                cell.level_menu.clone(),
+                cells[&(source_id.clone(), chat)].fader.scale.clone(),
+            )
+        };
+        let always_show = view.state.headers.borrow()[&personal]
+            .always_show_sliders
+            .clone();
+        let window = adw::Window::builder()
+            .default_width(1280)
+            .default_height(640)
+            .build();
+        window.set_content(Some(&view.widget));
+        window.present();
+        let until = |condition: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let context = glib::MainContext::default();
+            while !condition() {
+                while context.pending() {
+                    context.iteration(false);
+                }
+                assert!(Instant::now() < deadline, "matrix fader mapping deadline");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        until(&|| fader.scale.is_mapped());
+        assert!(always_show.is_active());
+        assert!(!level_menu.is_mapped());
+        assert!(submitted.borrow().is_empty());
+
+        always_show.set_active(false);
+        assert!(matches!(
+            submitted.borrow().as_slice(),
+            [AppCommand::SetPreferences { changes }]
+                if changes.matrix_hide_faders == Some((personal.clone(), true))
+        ));
+        // A rejected write leaves the old preference authoritative.
+        view.render(Arc::new(snapshot.clone()));
+        assert!(always_show.is_active());
+        assert!(fader.scale.is_mapped());
+
+        always_show.set_active(false);
+        Arc::make_mut(&mut snapshot.preferences)
+            .matrix_hidden_faders
+            .insert(personal.clone());
+        view.render(Arc::new(snapshot.clone()));
+        until(&|| level_menu.is_mapped());
+        assert!(other_scale.is_mapped());
+        assert!(!fader.scale.is_mapped());
+        assert_eq!(fader.percent.label(), "42%");
+        assert!(fader.percent.is_mapped() && fader.mute.is_active());
+        assert!(level_menu.grab_focus());
+        level_menu.popup();
+        until(&|| fader.scale.is_mapped());
+        fader.scale.set_value(0.61);
+        assert_eq!(fader.percent.label(), "61%");
+        assert!(matches!(
+            submitted.borrow().last(),
+            Some(AppCommand::SetCell { source, mix, level, timing: EditTiming::Debounced, .. })
+                if source == &source_id && mix == &personal && (*level - 0.61).abs() < 0.001
+        ));
+        level_menu.popdown();
+
+        always_show.set_active(true);
+        Arc::make_mut(&mut snapshot.preferences)
+            .matrix_hidden_faders
+            .clear();
+        view.render(Arc::new(snapshot));
+        until(&|| fader.scale.is_mapped());
+        assert!(!level_menu.is_mapped());
+        assert_eq!(submitted.borrow().len(), 4);
         window.destroy();
     }
 

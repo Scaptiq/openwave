@@ -22,6 +22,10 @@ DEVICE_ADJUSTMENTS = {
     "adjust-monitor-mix": ("monitor_mix_raw", 200, "(sti)"),
     "adjust-mic-gain": ("mic_gain_db", 80, "(sti)"),
 }
+DEVICE_TOGGLES = {
+    "toggle-mic-mute": "mic_muted",
+    "toggle-clipguard": "hardware_clipguard",
+}
 
 
 @dataclass(frozen=True)
@@ -36,6 +40,7 @@ class Target:
     mic_gain_db: int | None = None
     mic_gain_locked: bool | None = None
     mic_muted: bool | None = None
+    hardware_clipguard: bool | None = None
 
 
 def decode_targets(topic, value):
@@ -86,6 +91,7 @@ def decode_targets(topic, value):
             gain = record.get("mic_gain_db")
             gain_locked = record.get("mic_gain_locked")
             mic_muted = record.get("mic_muted")
+            hardware_clipguard = record.get("hardware_clipguard")
             incarnation = record.get("incarnation")
             serial = sid.partition(":")[2]
             if type(level) not in (int, float) or not -60 <= level <= 0:
@@ -98,15 +104,19 @@ def decode_targets(topic, value):
                 gain = None
             if type(mic_muted) is not bool:
                 mic_muted = None
+            if type(hardware_clipguard) is not bool:
+                hardware_clipguard = None
             if (type(incarnation) is not int or not 0 <= incarnation < 2**64 or not serial
-                    or (level is None and monitor_mix is None and gain is None and mic_muted is None)):
+                    or all(field is None for field in (level, monitor_mix, gain, mic_muted,
+                                                       hardware_clipguard))):
                 continue
             suffix = serial if len(serial) <= 13 else f"…{serial[-12:]}"
             status = f"{level or 0:g} dB" if level is not None else "Unavailable"
             targets[sid] = Target(name, status, incarnation=incarnation,
                                   deck_label=f"MK.2 {suffix}", headphone_db=level,
                                   monitor_mix_raw=monitor_mix, mic_gain_db=gain,
-                                  mic_gain_locked=gain_locked, mic_muted=mic_muted)
+                                  mic_gain_locked=gain_locked, mic_muted=mic_muted,
+                                  hardware_clipguard=hardware_clipguard)
         else:
             playable = value.get("output_available") is True
             if sid == value.get("loading_sound"):
@@ -165,13 +175,13 @@ class OpenWaveBus:
         if not isinstance(target, str) or not target or "\x00" in target:
             return False
         device_action = DEVICE_ADJUSTMENTS.get(action)
-        device_mute = action == "toggle-mic-mute"
-        device_field = "mic_muted" if device_mute else device_action[0] if device_action else None
+        device_toggle = DEVICE_TOGGLES.get(action)
+        device_field = device_action[0] if device_action else device_toggle
         limit = device_action[1] if device_action else 1.0
         if device_action or action in ("adjust-source-level", "adjust-mix-level"):
             if type(delta) not in (int, float) or not 0 < abs(delta) <= limit:
                 return False
-        elif (action not in KEY_ACTIONS and not device_mute) or delta is not None:
+        elif (action not in KEY_ACTIONS and device_toggle is None) or delta is not None:
             return False
         if device_field is not None:
             if type(incarnation) is not int or not 0 <= incarnation < 2**64:
@@ -330,7 +340,7 @@ class OpenWaveBus:
             action, target, delta, _expiry, incarnation = command
             if action in DEVICE_ADJUSTMENTS:
                 parameter = GLib.Variant(DEVICE_ADJUSTMENTS[action][2], (target, incarnation, delta))
-            elif action == "toggle-mic-mute":
+            elif action in DEVICE_TOGGLES:
                 parameter = GLib.Variant("(st)", (target, incarnation))
             elif delta is None:
                 parameter = GLib.Variant("s", target)
