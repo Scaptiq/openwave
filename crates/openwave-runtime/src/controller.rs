@@ -287,6 +287,11 @@ pub enum AppCommand {
         incarnation: u64,
         delta_raw: i32,
     },
+    AdjustMicGain {
+        device: String,
+        incarnation: u64,
+        delta_db: i32,
+    },
     ToggleDeviceMute {
         unit: UnitId,
     },

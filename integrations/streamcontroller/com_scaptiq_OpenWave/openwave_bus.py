@@ -17,6 +17,11 @@ UPDATE_SECONDS = 1.0
 MAX_PENDING = 16
 TOPICS = ("control-sources", "control-mixes", "control-devices", "scenes", "soundboard")
 KEY_ACTIONS = ("toggle-source-mute", "toggle-mix-mute", "apply-scene", "play-sound", "stop-sound")
+DEVICE_ADJUSTMENTS = {
+    "adjust-headphone-level": ("headphone_db", 60.0, "(std)"),
+    "adjust-monitor-mix": ("monitor_mix_raw", 200, "(sti)"),
+    "adjust-mic-gain": ("mic_gain_db", 80, "(sti)"),
+}
 
 
 @dataclass(frozen=True)
@@ -28,6 +33,8 @@ class Target:
     deck_label: str | None = None
     headphone_db: float | None = None
     monitor_mix_raw: int | None = None
+    mic_gain_db: int | None = None
+    mic_gain_locked: bool | None = None
 
 
 def decode_targets(topic, value):
@@ -75,20 +82,27 @@ def decode_targets(topic, value):
         elif topic == "control-devices":
             level = record.get("headphone_db")
             monitor_mix = record.get("monitor_mix_raw")
+            gain = record.get("mic_gain_db")
+            gain_locked = record.get("mic_gain_locked")
             incarnation = record.get("incarnation")
             serial = sid.partition(":")[2]
             if type(level) not in (int, float) or not -60 <= level <= 0:
                 level = None
             if type(monitor_mix) is not int or not 0 <= monitor_mix <= 200:
                 monitor_mix = None
+            if type(gain_locked) is not bool:
+                gain_locked = None
+            if gain_locked is None or type(gain) is not int or not 0 <= gain <= 80:
+                gain = None
             if (type(incarnation) is not int or not 0 <= incarnation < 2**64 or not serial
-                    or (level is None and monitor_mix is None)):
+                    or (level is None and monitor_mix is None and gain is None)):
                 continue
             suffix = serial if len(serial) <= 13 else f"…{serial[-12:]}"
             status = f"{level or 0:g} dB" if level is not None else "Unavailable"
             targets[sid] = Target(name, status, incarnation=incarnation,
                                   deck_label=f"MK.2 {suffix}", headphone_db=level,
-                                  monitor_mix_raw=monitor_mix)
+                                  monitor_mix_raw=monitor_mix, mic_gain_db=gain,
+                                  mic_gain_locked=gain_locked)
         else:
             playable = value.get("output_available") is True
             if sid == value.get("loading_sound"):
@@ -146,10 +160,8 @@ class OpenWaveBus:
         """Queue one user action without optimistic local state."""
         if not isinstance(target, str) or not target or "\x00" in target:
             return False
-        headphone = action == "adjust-headphone-level"
-        monitor = action == "adjust-monitor-mix"
-        device_action = headphone or monitor
-        limit = 200 if monitor else 60.0 if headphone else 1.0
+        device_action = DEVICE_ADJUSTMENTS.get(action)
+        limit = device_action[1] if device_action else 1.0
         if device_action or action in ("adjust-source-level", "adjust-mix-level"):
             if type(delta) not in (int, float) or not 0 < abs(delta) <= limit:
                 return False
@@ -158,7 +170,9 @@ class OpenWaveBus:
         if device_action:
             if type(incarnation) is not int or not 0 <= incarnation < 2**64:
                 return False
-            if (headphone and delta * 4 % 1 != 0) or (monitor and type(delta) is not int):
+            if device_action[2] == "(sti)" and type(delta) is not int:
+                return False
+            if action == "adjust-headphone-level" and delta * 4 % 1 != 0:
                 return False
         elif incarnation is not None:
             return False
@@ -170,7 +184,9 @@ class OpenWaveBus:
                 current = (self._cache.get("control-devices") or {}).get(target)
                 if current is None or current.incarnation != incarnation:
                     return False
-                if (headphone and current.headphone_db is None) or (monitor and current.monitor_mix_raw is None):
+                if getattr(current, device_action[0]) is None:
+                    return False
+                if action == "adjust-mic-gain" and current.mic_gain_locked is not False:
                     return False
             if delta is not None and self._queue:
                 previous = self._queue[-1]
@@ -306,10 +322,8 @@ class OpenWaveBus:
             viewed = self._last_view.copy()
         if command is not None:
             action, target, delta, _expiry, incarnation = command
-            if action == "adjust-headphone-level":
-                parameter = GLib.Variant("(std)", (target, incarnation, delta))
-            elif action == "adjust-monitor-mix":
-                parameter = GLib.Variant("(sti)", (target, incarnation, delta))
+            if action in DEVICE_ADJUSTMENTS:
+                parameter = GLib.Variant(DEVICE_ADJUSTMENTS[action][2], (target, incarnation, delta))
             elif delta is None:
                 parameter = GLib.Variant("s", target)
             else:

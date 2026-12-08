@@ -72,6 +72,62 @@ mod graph_poll_tests {
             short_interval
         );
     }
+
+    #[test]
+    fn wave_cast_routes_require_a_known_current_graph_but_keep_independent_errors() {
+        let publication = MixId::new("personal").unwrap();
+        let cast = SourceId::new("cast_input").unwrap();
+        let app = SourceId::new("other_app").unwrap();
+        let identity = |serial: u32| NodeIdentity {
+            server_cookie: 12,
+            object_serial: serial.to_string(),
+        };
+        let mut desired = DesiredState::default();
+        desired
+            .sources
+            .insert(cast.clone(), Source::wavecast_input("Cast".into()));
+        desired
+            .sources
+            .insert(app.clone(), Source::new("App".into(), SourceKind::App));
+        let sampled = Instant::now() - Duration::from_secs(2);
+        let mut observation = MixerObservation {
+            observation: Observation::Known(()),
+            observed_at: sampled,
+            revision: 3,
+            errors: vec![issue("other_mix", "optional monitor output disappeared")],
+            mix_publications: [(publication.clone(), identity(20))].into_iter().collect(),
+            source_inputs: [(cast.clone(), identity(21)), (app, identity(22))]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+
+        assert!(observation.take_wavecast_routes(&desired, 4).is_none());
+        let mut unavailable_graph = observation.clone();
+        unavailable_graph.observation = Observation::Unknown(unavailable("PipeWire unavailable"));
+        assert!(
+            unavailable_graph
+                .take_wavecast_routes(&desired, 3)
+                .is_none()
+        );
+
+        let routes = observation.take_wavecast_routes(&desired, 3).unwrap();
+        assert_eq!(routes.observed_at, sampled);
+        assert_eq!(
+            routes.publications,
+            [(publication, identity(20))]
+                .into_iter()
+                .collect::<IndexMap<_, _>>()
+        );
+        assert_eq!(
+            routes.inputs,
+            [(cast, identity(21))]
+                .into_iter()
+                .collect::<IndexMap<_, _>>()
+        );
+        assert_eq!(observation.errors.len(), 1);
+        assert_eq!(observation.source_inputs.len(), 2);
+    }
 }
 fn unavailable(message: impl Into<String>) -> OperationError {
     OperationError::new(ErrorCode::Unavailable, message)
@@ -147,6 +203,33 @@ pub struct MixerObservation {
     /// Valid only for this known observation and its desired-state revision.
     pub silent_sources: HashMap<SourceId, NodeIdentity>,
     pub revision: u64,
+}
+impl MixerObservation {
+    /// Only known observations for the active revision can prove Wave Cast
+    /// routes. A separate routing error can coexist with proven endpoints.
+    pub fn take_wavecast_routes(
+        &mut self,
+        desired: &DesiredState,
+        revision: u64,
+    ) -> Option<Arc<WaveCastRoutes>> {
+        (self.observation.known().is_some() && self.revision == revision).then(|| {
+            Arc::new(WaveCastRoutes {
+                observed_at: self.observed_at,
+                publications: std::mem::take(&mut self.mix_publications),
+                inputs: self
+                    .source_inputs
+                    .iter()
+                    .filter(|(id, _)| {
+                        desired
+                            .sources
+                            .get(*id)
+                            .is_some_and(Source::is_wavecast_input)
+                    })
+                    .map(|(id, identity)| (id.clone(), identity.clone()))
+                    .collect(),
+            })
+        })
+    }
 }
 impl Default for MixerObservation {
     fn default() -> Self {

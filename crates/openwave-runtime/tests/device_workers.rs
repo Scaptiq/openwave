@@ -23,6 +23,7 @@ mod device {
         fail_polls: AtomicBool,
         failed_polls: AtomicUsize,
         opens: AtomicUsize,
+        microphone_gain_locked: AtomicBool,
     }
     impl Fixture {
         fn wait_for_release(&self) {
@@ -104,9 +105,21 @@ mod device {
             if hold_recovery {
                 self.fixture.wait_for_release();
             }
+            if self.unit.profile == ProfileId::WaveXlrMk2 {
+                self.state.hardware_gain_lock =
+                    Some(self.fixture.microphone_gain_locked.load(Ordering::SeqCst));
+            }
             Ok((self.state.clone(), vec![]))
         }
         fn apply(&mut self, settings: &[DeviceSetting]) -> Result<DeviceState> {
+            if matches!(settings, [DeviceSetting::AdjustGainIfUnlocked(_)])
+                && self.fixture.microphone_gain_locked.load(Ordering::SeqCst)
+            {
+                return Err(OperationError::new(
+                    ErrorCode::DeviceGainLocked,
+                    "fixture lock",
+                ));
+            }
             self.fixture
                 .writes
                 .send((self.unit, settings.to_vec()))
@@ -154,6 +167,7 @@ mod device {
                 fail_polls: AtomicBool::new(false),
                 failed_polls: AtomicUsize::new(0),
                 opens: AtomicUsize::new(0),
+                microphone_gain_locked: AtomicBool::new(false),
             }),
             written,
             dropped,
@@ -371,6 +385,58 @@ mod device {
         );
         assert_eq!(fixture.failed_polls.load(Ordering::SeqCst), 1);
         assert_eq!(fixture.opens.load(Ordering::SeqCst), 1);
+        manager.stop().unwrap();
+    }
+
+    #[test]
+    fn mk2_guarded_gain_refuses_a_late_lock_and_polls_the_same_owner() {
+        let (fixture, written, dropped, _) = fixture(&[1], 0);
+        *fixture_lock(&fixture.found) = vec![(ProfileId::WaveXlrMk2, 1, 1)];
+        let (mut manager, events) =
+            DeviceManager::start_with(Arc::new(Factory(fixture.clone()))).unwrap();
+        let unit = connected(&events);
+        fixture.microphone_gain_locked.store(true, Ordering::SeqCst);
+        manager
+            .submit(unit, 1, vec![DeviceSetting::AdjustGainIfUnlocked(1)])
+            .unwrap();
+        loop {
+            match event(&events) {
+                DeviceEvent::Completed {
+                    job: 1,
+                    unit: id,
+                    result,
+                } => {
+                    assert_eq!(id, unit);
+                    assert_eq!(result.unwrap_err().code, ErrorCode::DeviceGainLocked);
+                    break;
+                }
+                DeviceEvent::Retired(id) if id == unit => panic!("a lock retired the owner"),
+                _ => {}
+            }
+        }
+        loop {
+            match event(&events) {
+                DeviceEvent::Observed(snapshot) if snapshot.id == unit => {
+                    assert_eq!(
+                        snapshot.state.known().unwrap().hardware_gain_lock,
+                        Some(true)
+                    );
+                    break;
+                }
+                DeviceEvent::Retired(id) if id == unit => panic!("a lock retired the owner"),
+                _ => {}
+            }
+        }
+        assert!(written.try_recv().is_err());
+        assert!(dropped.try_recv().is_err());
+        assert_eq!(fixture.opens.load(Ordering::SeqCst), 1);
+        manager
+            .submit(unit, 2, vec![DeviceSetting::Mute(true)])
+            .unwrap();
+        assert_eq!(
+            written.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (unit, vec![DeviceSetting::Mute(true)])
+        );
         manager.stop().unwrap();
     }
 

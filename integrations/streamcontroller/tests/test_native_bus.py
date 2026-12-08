@@ -45,6 +45,8 @@ class DeckTransportTests(unittest.TestCase):
         ]
         self.devices[0]["monitor_mix_raw"] = 100
         self.devices[1]["monitor_mix_raw"] = 150
+        self.devices[0].update(mic_gain_db=28, mic_gain_locked=True)
+        self.devices[1].update(mic_gain_db=40, mic_gain_locked=False)
         self.add_read_action("control-devices", lambda: {"devices": self.devices})
         self.add_read_action("scenes", lambda: {"gaming": "Gaming"})
         self.add_read_action("soundboard", lambda: {
@@ -59,6 +61,7 @@ class DeckTransportTests(unittest.TestCase):
             ("adjust-mix-level", "(sd)"),
             ("adjust-headphone-level", "(std)"),
             ("adjust-monitor-mix", "(sti)"),
+            ("adjust-mic-gain", "(sti)"),
             ("apply-scene", "s"),
             ("play-sound", "s"),
             ("stop-sound", "s"),
@@ -116,6 +119,12 @@ class DeckTransportTests(unittest.TestCase):
             for record in self.devices:
                 if record["id"] == device and record["incarnation"] == incarnation:
                     record["monitor_mix_raw"] = max(0, min(200, record["monitor_mix_raw"] + delta))
+        if name == "adjust-mic-gain":
+            device, incarnation, delta = value
+            for record in self.devices:
+                if (record["id"] == device and record["incarnation"] == incarnation
+                        and record["mic_gain_locked"] is False):
+                    record["mic_gain_db"] = max(0, min(80, record["mic_gain_db"] + delta))
 
     def source_status(self):
         online, targets = self.client.view("control-sources")
@@ -250,3 +259,34 @@ class DeckTransportTests(unittest.TestCase):
         self.wait(lambda: targets()[target_b].monitor_mix_raw == 0)
         self.assertEqual(self.requests[-1], ("adjust-monitor-mix", (target_b, 8, -200)))
         self.assertEqual(len(self.requests), 2)
+
+    def test_microphone_gain_targets_the_unlocked_current_incarnation(self):
+        device_a, device_b = self.devices
+        target_a, target_b = device_a["id"], device_b["id"]
+
+        def targets():
+            online, devices = self.client.view("control-devices")
+            return (devices or {}) if online else {}
+
+        self.wait(lambda: target_b in targets())
+        self.assertTrue(targets()[target_a].mic_gain_locked)
+        self.assertEqual(targets()[target_b].mic_gain_db, 40)
+        self.assertFalse(self.client.submit("adjust-mic-gain", target_a, 1, 2))
+        self.assertFalse(self.client.submit("adjust-mic-gain", target_b, 1.0, 4))
+        self.assertTrue(self.client.submit("adjust-mic-gain", target_b, 1, 4))
+        self.assertTrue(self.client.submit("adjust-mic-gain", target_b, 1, 4))
+        self.wait(lambda: targets()[target_b].mic_gain_db == 42)
+        self.assertEqual(self.requests, [("adjust-mic-gain", (target_b, 4, 2))])
+        self.assertEqual(device_a["mic_gain_db"], 28)
+        self.assertEqual(device_b["headphone_db"], -12.25)
+
+        device_b.update(incarnation=8, mic_gain_locked=None)
+        self.wait(lambda: targets()[target_b].incarnation == 8)
+        self.assertIsNone(targets()[target_b].mic_gain_db)
+        self.assertFalse(self.client.submit("adjust-mic-gain", target_b, -1, 4))
+        self.assertFalse(self.client.submit("adjust-mic-gain", target_b, -1, 8))
+        device_b["mic_gain_locked"] = False
+        self.wait(lambda: targets()[target_b].mic_gain_locked is False)
+        self.assertTrue(self.client.submit("adjust-mic-gain", target_b, -1, 8))
+        self.wait(lambda: targets()[target_b].mic_gain_db == 41)
+        self.assertEqual(self.requests[-1], ("adjust-mic-gain", (target_b, 8, -1)))

@@ -30,6 +30,7 @@ The MK.2 device actions also require `control-devices` and their adjustment acti
 | Mix Level & Mute | Toggle the selected mix's master mute | Adjust its master level by 2 percentage points per rotation event |
 | Wave XLR MK.2 Headphone Level | Lower the selected unit's headphone output by 1 dB | Adjust its headphone output by 1 dB per rotation event |
 | Wave XLR MK.2 Mic/PC Blend | Move the selected unit's direct-monitor balance 1 percentage point toward Mic | Turn clockwise toward PC or counterclockwise toward Mic by 1 percentage point |
+| Wave XLR MK.2 Microphone Gain | Lower the selected unit's microphone preamp gain by 1 dB | Adjust its microphone preamp gain by 1 dB per rotation event |
 | Recall Scene | Recall the selected scene | |
 | Play Sound | Trigger the selected sound with its saved playback mode | |
 | Stop Sound | Stop the selected sound and cancel its pending load | |
@@ -45,6 +46,8 @@ the deck. Setup shows the full device name and serial. `adjust-headphone-level`
 accepts deltas in 0.25 dB steps within ±60 dB. `adjust-monitor-mix` accepts
 signed integer steps within ±200. One step is half a percentage point, and the
 deck shows the reported PC percentage from 0% (Mic only) to 100% (PC only).
+`adjust-mic-gain` accepts signed integer dB steps within ±80 dB. The dial
+shows the reported preamp gain and follows the OpenWave and device gain locks.
 The hardware blend leaves mixer output assignments alone. Changing the
 selected device in OpenWave does not change a deck binding. When a device
 reconnects, previously queued turns expire with its old connection.

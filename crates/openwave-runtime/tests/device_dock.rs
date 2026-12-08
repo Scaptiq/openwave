@@ -1256,6 +1256,47 @@ mod device {
     }
 
     #[test]
+    fn mk2_guarded_gain_reads_the_lock_before_writing_and_verifies_only_the_gain() {
+        let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+        backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
+        let unlocked = fixture_lock(&memory).blocks[&4][2] & !0x04;
+        fixture_lock(&memory).blocks.get_mut(&4).unwrap()[2] = unlocked;
+        assert_eq!(backend.poll().unwrap().0.hardware_gain_lock, Some(false));
+
+        let locked = unlocked | 0x04;
+        fixture_lock(&memory).blocks.get_mut(&4).unwrap()[2] = locked;
+        let command = DeviceSetting::AdjustGainIfUnlocked(1);
+        assert_eq!(
+            backend.apply(&[command]).unwrap_err().code,
+            ErrorCode::DeviceGainLocked
+        );
+        {
+            let mut observed = fixture_lock(&memory);
+            assert!(observed.writes.is_empty());
+            let settings = observed.blocks.get_mut(&4).unwrap();
+            settings[0] = 60;
+            settings[2] = unlocked;
+            observed.after_write = Some((4, 2, locked));
+        }
+        let state = backend.apply(&[command]).unwrap();
+        assert_eq!(state.gain_raw, 61);
+        assert_eq!(state.hardware_gain_lock, Some(true));
+        assert_eq!(fixture_lock(&memory).writes, [4]);
+
+        fixture_lock(&memory).blocks.get_mut(&4).unwrap()[2] = unlocked;
+        assert_eq!(backend.apply(&[command]).unwrap().gain_raw, 62);
+        assert_eq!(
+            backend
+                .apply(&[DeviceSetting::AdjustGainIfUnlocked(80)])
+                .unwrap()
+                .gain_raw,
+            80
+        );
+        assert_eq!(backend.apply(&[command]).unwrap().gain_raw, 80);
+        assert_eq!(fixture_lock(&memory).writes, [4, 4, 4]);
+    }
+
+    #[test]
     fn mk2_settings_report_an_acknowledged_but_ignored_write() {
         let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
         fixture_lock(&memory).ignore_write = true;

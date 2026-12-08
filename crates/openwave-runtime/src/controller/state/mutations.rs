@@ -927,6 +927,11 @@ impl Controller {
                 incarnation,
                 delta_raw,
             } => self.adjust_monitor_mix(id, &device, incarnation, delta_raw)?,
+            AppCommand::AdjustMicGain {
+                device,
+                incarnation,
+                delta_db,
+            } => self.adjust_mic_gain(id, &device, incarnation, delta_db)?,
             AppCommand::ToggleDeviceMute { unit } => {
                 let snapshot = self
                     .units
@@ -1249,7 +1254,9 @@ impl Controller {
         let setting = validate_setting(unit.profile, setting)?;
         if matches!(
             setting,
-            DeviceSetting::GainRaw(_) | DeviceSetting::CalibrationGain { .. }
+            DeviceSetting::GainRaw(_)
+                | DeviceSetting::AdjustGainIfUnlocked(_)
+                | DeviceSetting::CalibrationGain { .. }
         ) && self.view.preferences.gain_locked
             && (self.view.selected_unit == Some(unit)
                 || matches!(setting, DeviceSetting::CalibrationGain { .. }))
@@ -1393,6 +1400,40 @@ impl Controller {
             command,
             target.id,
             DeviceSetting::MonitorMix(next),
+            EditTiming::Immediate,
+        )
+    }
+
+    fn adjust_mic_gain(
+        &mut self,
+        command: CommandId,
+        device: &str,
+        incarnation: u64,
+        delta_db: i32,
+    ) -> Result<()> {
+        let target = self.mk2_control_unit(device, incarnation)?;
+        let max_gain = target.id.profile.profile().gain_max;
+        let observed = target
+            .state
+            .known()
+            .filter(|state| state.gain_raw <= max_gain)
+            .ok_or_else(|| OperationError::unavailable("Microphone gain is unavailable"))?;
+        if observed.hardware_gain_lock != Some(false)
+            || matches!(
+                self.intents
+                    .get(&(target.id, SettingField::HardwareGainLock)),
+                Some((_, DeviceSetting::HardwareGainLock(true)))
+            )
+        {
+            return Err(OperationError::invalid("Device gain lock is on or unknown"));
+        }
+        if delta_db == 0 {
+            return Ok(());
+        }
+        self.device_setting(
+            command,
+            target.id,
+            DeviceSetting::AdjustGainIfUnlocked(delta_db),
             EditTiming::Immediate,
         )
     }

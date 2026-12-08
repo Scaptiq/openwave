@@ -49,7 +49,9 @@ fn setting_field(setting: DeviceSetting) -> SettingField {
     match setting {
         DeviceSetting::CalibrationEq { .. } => SettingField::CalibrationEq,
         DeviceSetting::CalibrationDynamics { .. } => SettingField::CalibrationDynamics,
-        DeviceSetting::GainRaw(_) | DeviceSetting::CalibrationGain { .. } => SettingField::Gain,
+        DeviceSetting::GainRaw(_)
+        | DeviceSetting::AdjustGainIfUnlocked(_)
+        | DeviceSetting::CalibrationGain { .. } => SettingField::Gain,
         DeviceSetting::Mute(_) => SettingField::Mute,
         DeviceSetting::HeadphoneDb(_) => SettingField::Headphones,
         DeviceSetting::Phantom(_) => SettingField::Phantom,
@@ -1192,9 +1194,8 @@ impl Controller {
                 }
             }
             BackendEvent::Graph(mut graph) => {
-                self.graph_observation = graph.observation;
-                self.graph_revision = self.graph_observation.known().map(|_| graph.revision);
-                let known = self.graph_observation.known().is_some();
+                let known = graph.observation.known().is_some();
+                self.graph_revision = known.then_some(graph.revision);
                 let current = !self.frozen && known && graph.revision == self.routing_revision;
                 let recording_clients = if current {
                     graph
@@ -1210,23 +1211,10 @@ impl Controller {
                 if self.frozen || !known {
                     self.view.wavecast_routes = None;
                 } else if current {
-                    self.view.wavecast_routes = Some(Arc::new(WaveCastRoutes {
-                        observed_at: graph.observed_at,
-                        publications: std::mem::take(&mut graph.mix_publications),
-                        inputs: graph
-                            .source_inputs
-                            .iter()
-                            .filter(|(id, _)| {
-                                self.view
-                                    .desired
-                                    .sources
-                                    .get(*id)
-                                    .is_some_and(Source::is_wavecast_input)
-                            })
-                            .map(|(id, identity)| (id.clone(), identity.clone()))
-                            .collect(),
-                    }));
+                    self.view.wavecast_routes =
+                        graph.take_wavecast_routes(&self.view.desired, self.routing_revision);
                 }
+                self.graph_observation = graph.observation;
                 self.view.soundboard_output =
                     if !self.frozen && known && graph.revision == self.routing_revision {
                         self.soundboard

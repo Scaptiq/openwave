@@ -2749,3 +2749,65 @@ of the delayed queue work remains open.
 The installed one-lane GTK case on the same release passed bidirectional PCM,
 remote mixer permission and edits, and disconnect in two private audio graphs.
 That run is in `target/evidence/inline-mixer-wavecast-ui.M6e0wI/installed`.
+
+## Shared Wave Cast route verification
+
+The standalone peer fixture and the application controller now extract Wave
+Cast endpoints from the same known, current mixer observation. An error on
+another route can coexist with proven endpoints. Unknown graphs and wrong
+revisions cannot supply new endpoints, and each connection still checks the
+required identities and sample age before using them.
+
+The rebuilt installed app passed bidirectional single-lane PCM, remote mixer
+controls and disconnect with the shared observation path in
+`target/evidence/mix-drag-wavecast-ui.IjT0mv/installed`.
+
+The follow-up stock `pw-cat` runs in
+`target/evidence/wavecast-stock-callbacks.qx8iafva` each held zero blocks at the
+route gate. The original PCM criteria found 14 and 2 receive-channel failures
+out of 20. The zero holds reproduce the continuity problem independently of
+the fixture's former error handling. The byte-window comparison
+could not tie the new instrumented lane's 256-frame gap to both mix taps.
+
+A device-free playback prototype gave both arms a 512-frame ring filled by a
+dedicated pipe reader. An alternating CachyOS run changed only the PipeWire
+stream's `RT_PROCESS` flag (`target/evidence/wavecast-rt-native-tools.TRyk4J`).
+The recorded thread identities confirm that flag moved callbacks off the
+helper's main loop. With a 5.33 ms graph quantum, the ordinary runs logged 425
+and 357 submission intervals of at least 8 ms. Both RT traces logged zero, with
+maximum intervals below 6.65 ms. One RT run is callback evidence only because
+its independent direct PCM reference was incomplete. The valid RT run still
+failed 18 receive checks with route holds and ring underruns. The ordinary
+runs failed 4 and 8. This isolates an improvement in callback timing, while
+continuous five-lane PCM still needs work on input availability and route
+observation. This comparison uses an experimental helper.
+[PipeWire stream callback flags](https://docs.pipewire.org/group__pw__stream.html)
+
+## Reorder mixes in the matrix
+
+The mix title area supports dragging. A copy of the card follows the pointer,
+and the highlighted edge marks the insertion point. The marker follows the
+text direction. The mix menu also offers keyboard-accessible left and right
+actions. The controller persists the selected presentation order.
+[Wave Link 3.5 mixer reorder workflow](https://help.elgato.com/hc/en-us/articles/52924923512977-Elgato-Wave-Link-3-5-Windows-Release-Notes)
+
+Native GTK verified the drop marker and committed order with actual pointer
+input. The geometry and appearance regressions passed in the same CachyOS
+build (`target/evidence/mix-drag-gtk-release.JwLio2`). The installed dark mixer
+accepted leftward and rightward pointer moves and restored the final order on
+restart. Existing Personal and Record publications retained their PipeWire
+identities and delivered continuous stereo during the measured first drag.
+See `target/evidence/mix-drag-installed.G7JGG3/installed`.
+
+## StreamController microphone gain for Wave XLR MK.2
+
+The new hardware gain action sends relative commands for the selected serial
+and current USB incarnation. The serialized device worker calculates the
+next gain from the freshly read settings block, checks Gain Lock and verifies
+the resulting gain. A late lock rejects the command and triggers a new read
+on the same device owner. StreamController displays the confirmed gain and
+the lock state. CachyOS verified the codec, controller, fake USB transport,
+device-worker recovery and private Gio-bus tests in
+`target/evidence/mix-drag-mk2-dial.8qOFoF`. Physical Deck and USB gain writes
+are still outstanding.
+[Elgato Wave Control](https://www.elgato.com/us/en/explorer/products/wave/wave-link-plugin-for-stream-deck/)

@@ -21,6 +21,7 @@ pub enum ErrorCode {
     Cancelled,
     Identity,
     Frozen,
+    DeviceGainLocked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
@@ -154,6 +155,8 @@ pub enum Origin {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DeviceSetting {
     GainRaw(u16),
+    /// External MK.2 gain delta, applied to the latest unlocked settings block.
+    AdjustGainIfUnlocked(i32),
     CalibrationGain {
         reference: crate::calibration::InputReference,
         gain_db: u16,
@@ -1294,11 +1297,22 @@ impl AppSnapshot {
                     .contains(&state.hp_volume_db)
                     .then_some(state.hp_volume_db);
                 let monitor_mix_raw = state.monitor_mix.filter(|level| *level <= profile.mix_max);
+                let mic_gain_db = state
+                    .hardware_gain_lock
+                    .filter(|_| state.gain_raw <= profile.gain_max)
+                    .map(|_| state.gain_raw);
+                let mic_gain_locked = state.hardware_gain_lock.map(|locked| {
+                    locked || (self.preferences.gain_locked && self.selected_unit == Some(unit.id))
+                });
                 let matches = self.units.iter().filter(|candidate| {
                     candidate.id.profile == unit.id.profile
                         && candidate.info.serial == unit.info.serial
                 });
-                if matches.count() != 1 || (headphone_db.is_none() && monitor_mix_raw.is_none()) {
+                if matches.count() != 1
+                    || (headphone_db.is_none()
+                        && monitor_mix_raw.is_none()
+                        && mic_gain_db.is_none())
+                {
                     return None;
                 }
                 Some(serde_json::json!({
@@ -1307,6 +1321,8 @@ impl AppSnapshot {
                     "incarnation": unit.id.incarnation,
                     "headphone_db": headphone_db,
                     "monitor_mix_raw": monitor_mix_raw,
+                    "mic_gain_db": mic_gain_db,
+                    "mic_gain_locked": mic_gain_locked,
                 }))
             })
             .collect();

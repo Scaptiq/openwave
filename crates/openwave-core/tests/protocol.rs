@@ -416,6 +416,46 @@ fn mk2_device_gain_lock_is_firmware_scoped_and_preserves_every_other_bit() {
 }
 
 #[test]
+fn mk2_external_gain_requires_a_fresh_unlocked_settings_block() {
+    let profile = ProfileId::WaveXlrMk2;
+    let mut settings = [0x82; 38];
+    settings[0] = 26;
+    let decode = |settings: &[u8], firmware: &str| {
+        ConfigBuffer::decode_vendor(profile, settings, &[16, 2], &[0; 6])
+            .unwrap()
+            .with_firmware(firmware)
+    };
+    let request = DeviceSetting::AdjustGainIfUnlocked(29);
+    let mut unlocked = decode(&settings, "1.0.15");
+    unlocked.apply(request).unwrap();
+    let mut expected = settings;
+    expected[0] = 55;
+    assert_eq!(unlocked.as_bytes(), expected);
+
+    let mut locked = settings;
+    locked[2] |= 0x04;
+    for (bytes, firmware) in [(&locked, "1.0.15"), (&settings, "1.0.14")] {
+        let mut config = decode(bytes, firmware);
+        assert_eq!(
+            config.apply(request).unwrap_err().code,
+            ErrorCode::DeviceGainLocked
+        );
+        assert_eq!(config.as_bytes(), bytes);
+    }
+    assert!(
+        unlocked
+            .apply(DeviceSetting::AdjustGainIfUnlocked(81))
+            .is_err()
+    );
+    assert_eq!(
+        validate_setting(ProfileId::WaveXlr, request)
+            .unwrap_err()
+            .code,
+        ErrorCode::Unsupported
+    );
+}
+
+#[test]
 fn mk2_voice_tune_strength_preserves_all_other_settings_and_clamps_writes() {
     let original = [0xa5; 38];
     let mut config =
@@ -492,6 +532,7 @@ fn dock_patches_preserve_reserved_bits_and_every_unrelated_block() {
                 | DeviceSetting::VoiceTune(_)
                 | DeviceSetting::HardwareClipGuard(_)
                 | DeviceSetting::HardwareGainLock(_)
+                | DeviceSetting::AdjustGainIfUnlocked(_)
                 | DeviceSetting::HardwareDsp(_, _)
                 | DeviceSetting::HardwareEqEnabled(_)
                 | DeviceSetting::HardwareEqBand(_, _)

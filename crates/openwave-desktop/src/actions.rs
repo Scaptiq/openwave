@@ -73,6 +73,10 @@ impl ActionRegistry {
                 "adjust-monitor-mix",
                 <(String, u64, i32)>::static_variant_type(),
             ),
+            (
+                "adjust-mic-gain",
+                <(String, u64, i32)>::static_variant_type(),
+            ),
             ("toggle-source-mute", String::static_variant_type()),
             ("adjust-mix-level", <(String, f64)>::static_variant_type()),
             ("toggle-mix-mute", String::static_variant_type()),
@@ -395,6 +399,14 @@ fn command(name: &str, value: &Variant) -> Result<AppCommand> {
                 delta_raw,
             }
         }
+        "adjust-mic-gain" => {
+            let (device, incarnation, delta_db): (String, u64, i32) = parameter(value)?;
+            AppCommand::AdjustMicGain {
+                device,
+                incarnation,
+                delta_db,
+            }
+        }
         "set-cell-level" => {
             let (source, mix, level): (String, String, f64) = parameter(value)?;
             let source = SourceId::new(source)?;
@@ -519,6 +531,17 @@ mod tests {
             command("adjust-monitor-mix", &("wave_xlr_mk2:test", 42_u64, -2_i32).to_variant()).unwrap(),
             AppCommand::AdjustMonitorMix { device, incarnation: 42, delta_raw: -2 } if device == "wave_xlr_mk2:test"
         ));
+        assert!(matches!(
+            command("adjust-mic-gain", &("wave_xlr_mk2:test", 42_u64, -1_i32).to_variant()).unwrap(),
+            AppCommand::AdjustMicGain { device, incarnation: 42, delta_db: -1 } if device == "wave_xlr_mk2:test"
+        ));
+        assert!(
+            command(
+                "adjust-mic-gain",
+                &("wave_xlr_mk2:test", 42_u64, -1.0_f64).to_variant()
+            )
+            .is_err()
+        );
         assert!(
             command(
                 "adjust-monitor-mix",

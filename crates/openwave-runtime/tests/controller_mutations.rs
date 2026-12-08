@@ -1010,6 +1010,127 @@ fn remote_monitor_blend_uses_documented_mk2_steps_and_an_exact_incarnation() {
 }
 
 #[test]
+fn remote_mk2_gain_accumulates_turns_and_respects_both_gain_locks() {
+    let mut f = Rig::new(json!({}), json!({}), None);
+    let mut a = unit(1, "A", false);
+    let mut b = unit(2, "B", false);
+    for (unit, gain) in [(&mut a, 20), (&mut b, 41)] {
+        unit.id.profile = ProfileId::WaveXlrMk2;
+        let mut state = unit.state.known().unwrap().clone();
+        state.gain_raw = gain;
+        state.hardware_gain_lock = Some(false);
+        unit.state = Observation::Known(state);
+        f.incoming.send(BackendEvent::Unit(unit.clone())).unwrap();
+    }
+    f.barrier("microphone gain units");
+    assert_eq!(f.handle.snapshot().selected_unit, Some(a.id));
+    let lock = f.submit(AppCommand::SetGainLock { locked: true });
+    assert!(matches!(f.result(lock), CommandOutcome::Applied { .. }));
+    let handle = f.handle.clone();
+    let published = || -> Value {
+        serde_json::from_str(&handle.snapshot().action_control_devices().unwrap()).unwrap()
+    };
+    assert_eq!(published()["devices"][0]["mic_gain_locked"], true);
+    assert_eq!(published()["devices"][1]["mic_gain_locked"], false);
+
+    let adjust = |unit: &UnitSnapshot, delta_db| AppCommand::AdjustMicGain {
+        device: unit.mk2_control_id().unwrap(),
+        incarnation: unit.id.incarnation,
+        delta_db,
+    };
+    for command in [adjust(&a, 1), adjust(&b, 81)] {
+        let rejected = f.submit(command);
+        assert!(matches!(f.result(rejected), CommandOutcome::Rejected(_)));
+    }
+    let first = f.submit(adjust(&b, 1));
+    let job_a = f.device_job();
+    assert_eq!(
+        (job_a.1, job_a.2),
+        (b.id, vec![DeviceSetting::AdjustGainIfUnlocked(1)])
+    );
+    let second = f.submit(adjust(&b, 39));
+    let job_b = f.device_job();
+    assert_eq!(
+        (job_b.1, job_b.2),
+        (b.id, vec![DeviceSetting::AdjustGainIfUnlocked(39)])
+    );
+    assert_eq!(published()["devices"][1]["mic_gain_db"], 41);
+    let mut state = b.state.known().unwrap().clone();
+    for (command, job, gain) in [(first, job_a.0, 42), (second, job_b.0, 80)] {
+        state.gain_raw = gain;
+        f.incoming
+            .send(BackendEvent::DeviceFinished {
+                job,
+                unit: b.id,
+                result: Ok(state.clone()),
+            })
+            .unwrap();
+        assert!(matches!(f.result(command), CommandOutcome::Applied { .. }));
+    }
+    assert_eq!(published()["devices"][0]["mic_gain_db"], 20);
+    assert_eq!(published()["devices"][1]["mic_gain_db"], 80);
+
+    // A turn at the last observed limit still reaches the owner because a
+    // physical control may have moved before the next poll.
+    let command = f.submit(adjust(&b, 1));
+    let (job, unit, settings) = f.device_job();
+    assert_eq!(
+        (unit, settings),
+        (b.id, vec![DeviceSetting::AdjustGainIfUnlocked(1)])
+    );
+    state.gain_raw = 71;
+    f.incoming
+        .send(BackendEvent::DeviceFinished {
+            job,
+            unit,
+            result: Ok(state.clone()),
+        })
+        .unwrap();
+    assert!(matches!(f.result(command), CommandOutcome::Applied { .. }));
+    assert_eq!(published()["devices"][1]["mic_gain_db"], 71);
+
+    for hardware_lock in [Some(true), None] {
+        state.hardware_gain_lock = hardware_lock;
+        b.state = Observation::Known(state.clone());
+        f.incoming.send(BackendEvent::Unit(b.clone())).unwrap();
+        f.barrier("microphone gain lock observation");
+        let rejected = f.submit(adjust(&b, -1));
+        assert!(matches!(f.result(rejected), CommandOutcome::Rejected(_)));
+    }
+    assert!(published()["devices"][1]["mic_gain_db"].is_null());
+    let stale = adjust(&b, -1);
+    f.incoming.send(BackendEvent::UnitRetired(b.id)).unwrap();
+    b.id.incarnation += 1;
+    state.hardware_gain_lock = Some(false);
+    b.state = Observation::Known(state);
+    f.incoming.send(BackendEvent::Unit(b.clone())).unwrap();
+    f.barrier("microphone gain reconnect");
+    let rejected = f.submit(stale);
+    assert!(matches!(f.result(rejected), CommandOutcome::Rejected(_)));
+    assert!(
+        !f.drain()
+            .iter()
+            .any(|command| matches!(command, BackendCommand::Device { .. }))
+    );
+    let command = f.submit(adjust(&b, -1));
+    let (job, unit, settings) = f.device_job();
+    assert_eq!(
+        (unit, settings),
+        (b.id, vec![DeviceSetting::AdjustGainIfUnlocked(-1)])
+    );
+    let mut state = b.state.known().unwrap().clone();
+    state.gain_raw = 70;
+    f.incoming
+        .send(BackendEvent::DeviceFinished {
+            job,
+            unit,
+            result: Ok(state),
+        })
+        .unwrap();
+    assert!(matches!(f.result(command), CommandOutcome::Applied { .. }));
+}
+
+#[test]
 fn gain_lock_inside_debounce_prevents_the_delayed_write() {
     let mut f = Rig::new(json!({}), json!({}), None);
     let a = unit(1, "A", false);

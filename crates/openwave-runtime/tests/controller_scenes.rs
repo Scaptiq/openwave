@@ -303,6 +303,9 @@ impl Fixture {
                     | DeviceSetting::CalibrationEq { .. } => {
                         panic!("scenes must not submit calibration gain")
                     }
+                    DeviceSetting::AdjustGainIfUnlocked(_) => {
+                        panic!("scenes must not submit Stream Deck gain edits")
+                    }
                     DeviceSetting::GainRaw(value) => state.gain_raw = *value,
                     DeviceSetting::Mute(value) => state.muted = *value,
                     DeviceSetting::HeadphoneDb(value) => state.hp_volume_db = *value,

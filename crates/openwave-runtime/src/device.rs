@@ -1159,6 +1159,11 @@ impl UnitBackend for SyncedDevice {
         // All validation precedes any transfer; one reserved-byte-preserving RMW.
         for setting in settings {
             protocol::validate_setting(self.vendor.unit.profile, *setting)?;
+            if matches!(setting, DeviceSetting::AdjustGainIfUnlocked(_)) && settings.len() != 1 {
+                return Err(OperationError::invalid(
+                    "External gain requires a separate operation",
+                ));
+            }
         }
         if settings
             .iter()
@@ -1258,8 +1263,16 @@ impl UnitBackend for SyncedDevice {
                 // Applying the ordered batch in memory verifies its final values
                 // while leaving unrelated physical changes in the readback intact.
                 let mut expected = observed.clone();
-                for setting in settings {
-                    expected.apply(*setting).map_err(verification_error)?;
+                for &setting in settings {
+                    // The lock precondition was checked before writing. A lock
+                    // set afterward does not invalidate matching gain readback.
+                    let setting = match setting {
+                        DeviceSetting::AdjustGainIfUnlocked(_) => {
+                            DeviceSetting::GainRaw(config.state().gain_raw)
+                        }
+                        setting => setting,
+                    };
+                    expected.apply(setting).map_err(verification_error)?;
                 }
                 if observed.blocks().ne(expected.blocks()) {
                     return Err(OperationError::unavailable(
@@ -1666,7 +1679,20 @@ fn unit_worker(
                                 unit,
                                 result,
                             });
-                            failed
+                            if matches!(
+                                settings.as_slice(),
+                                [DeviceSetting::AdjustGainIfUnlocked(_)]
+                            ) && failed
+                                .as_ref()
+                                .is_some_and(|error| error.code == ErrorCode::DeviceGainLocked)
+                            {
+                                // This refusal precedes all writes. Publish the fresh lock
+                                // state before taking another job for the same owner.
+                                next_poll = Instant::now();
+                                None
+                            } else {
+                                failed
+                            }
                         }
                         Job::Capture {
                             reference,

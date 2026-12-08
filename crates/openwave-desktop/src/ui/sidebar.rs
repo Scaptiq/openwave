@@ -971,6 +971,8 @@ impl Sidebar {
                 match *intent {
                     DeviceSetting::GainRaw(value)
                     | DeviceSetting::CalibrationGain { gain_db: value, .. } => gain = Some(value),
+                    // A remote request can be refused by the device's fresh lock read.
+                    DeviceSetting::AdjustGainIfUnlocked(_) => {}
                     DeviceSetting::HeadphoneDb(value) => headphone = Some(value),
                     DeviceSetting::Phantom(value) => phantom = Some(value),
                     DeviceSetting::LowImpedance(value) => {

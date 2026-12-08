@@ -2,7 +2,6 @@
 use openwave_core::{
     model::{
         AppSnapshot, DesiredState, ErrorCode, LevelState, Mix, MixId, Source, SourceId, SourceKind,
-        WaveCastRoutes,
     },
     wavecast::MAX_STREAMS,
 };
@@ -217,17 +216,8 @@ fn consume_observations(
 ) {
     while !cancel.load(Ordering::Acquire) {
         match events.recv_timeout(Duration::from_millis(100)) {
-            Ok(MixerEvent::Observed(observed)) => {
-                let witness = (observed.observation.known().is_some()
-                    && observed.revision == ROUTING_REVISION
-                    && observed.errors.is_empty())
-                .then(|| {
-                    Arc::new(WaveCastRoutes {
-                        observed_at: observed.observed_at,
-                        publications: observed.mix_publications,
-                        inputs: observed.source_inputs,
-                    })
-                });
+            Ok(MixerEvent::Observed(mut observed)) => {
+                let witness = observed.take_wavecast_routes(&desired, ROUTING_REVISION);
                 *latest.write().expect("smoke observation lock") = Arc::new(AppSnapshot {
                     revision: observed.revision,
                     desired: desired.clone(),

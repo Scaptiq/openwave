@@ -58,6 +58,7 @@ struct MatrixState {
     cells: RefCell<HashMap<(SourceId, MixId), MixCell>>,
     source_order: RefCell<Vec<SourceId>>,
     mix_order: RefCell<Vec<MixId>>,
+    mix_drag: RefCell<Option<MixId>>,
     compact_key: RefCell<Option<(MixerLayout, Option<MixId>, Vec<SourceId>)>>,
     compact_rows: RefCell<HashMap<SourceId, CompactChannelStrip>>,
     compact_master: RefCell<Option<CompactMasterStrip>>,
@@ -101,6 +102,8 @@ struct MixCell {
     fader: Fader,
 }
 struct MixHeader {
+    widget: gtk::Box,
+    drag_area: gtk::Box,
     smart_switch: super::smart_switch::SmartSwitchControls,
     icon: gtk::Box,
     title: gtk::Label,
@@ -119,6 +122,16 @@ struct MixHeader {
     remove: gtk::Button,
     delete_hint: gtk::Label,
     meter_key: String,
+}
+
+#[derive(Clone, glib::Boxed)]
+#[boxed_type(name = "OpenWaveMatrixMixDrag")]
+struct MixDrag(MixId);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MixDropSide {
+    Before,
+    After,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -458,6 +471,7 @@ impl MatrixView {
             cells: RefCell::new(HashMap::new()),
             source_order: RefCell::new(Vec::new()),
             mix_order: RefCell::new(Vec::new()),
+            mix_drag: RefCell::new(None),
             compact_key: RefCell::new(None),
             compact_rows: RefCell::new(HashMap::new()),
             compact_master: RefCell::new(None),
@@ -1445,8 +1459,8 @@ impl MatrixState {
         *self.mix_order.borrow_mut() = snapshot.desired.mixes.keys().cloned().collect();
         self.grid.attach(&self.corner, 0, 0, 1, 1);
         for (column, (id, mix)) in snapshot.desired.mixes.iter().enumerate() {
-            let (widget, header) = self.build_header(mix);
-            self.grid.attach(&widget, column as i32 + 1, 0, 1, 1);
+            let header = self.build_header(mix);
+            self.grid.attach(&header.widget, column as i32 + 1, 0, 1, 1);
             self.headers.borrow_mut().insert(id.clone(), header);
         }
         for (index, (id, source)) in snapshot.desired.sources.iter().enumerate() {
@@ -1655,7 +1669,7 @@ impl MatrixState {
             meter_key: format!("src:{}", source.id),
         }
     }
-    fn build_header(self: &Rc<Self>, mix: &Mix) -> (gtk::Box, MixHeader) {
+    fn build_header(self: &Rc<Self>, mix: &Mix) -> MixHeader {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         widget.add_css_class("openwave-mix-header");
         widget.add_css_class("card");
@@ -1666,13 +1680,24 @@ impl MatrixState {
         widget.append(&column);
         let inner = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         column.append(&inner);
+        let drag_area = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        drag_area.set_hexpand(true);
+        drag_area.set_widget_name(&format!("mix-{}-drag", mix.id));
+        inner.append(&drag_area);
+        let symbols = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        symbols.set_valign(gtk::Align::Center);
+        let handle = self.icons.image("list-drag-handle-symbolic", 14);
+        handle.add_css_class("dim-label");
+        handle.set_visible(self.mix_order.borrow().len() > 1);
+        symbols.append(&handle);
         let icon = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         icon.append(&self.icons.image(&mix.icon_name, 22));
-        inner.append(&icon);
+        symbols.append(&icon);
+        drag_area.append(&symbols);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 1);
         text.set_valign(gtk::Align::Center);
         text.set_hexpand(true);
-        inner.append(&text);
+        drag_area.append(&text);
         let title = label(&mix.name, 14, "heading");
         text.append(&title);
         let subtitle = label(&mix.subtitle, 16, "caption");
@@ -1777,10 +1802,18 @@ impl MatrixState {
                 }
             }
         });
-        for (title, delta) in [("Move left", -1), ("Move right", 1)] {
-            let (mid, weak) = (mix.id.clone(), Rc::downgrade(self));
-            menu_button(&pop, &body, title, move || {
+        for (key, delta) in [("matrix-move-mix-left", -1), ("matrix-move-mix-right", 1)] {
+            let (mid, weak, card) = (mix.id.clone(), Rc::downgrade(self), widget.downgrade());
+            menu_button(&pop, &body, &tr(key), move || {
                 if let Some(state) = weak.upgrade() {
+                    let delta = if card
+                        .upgrade()
+                        .is_some_and(|card| card.direction() == gtk::TextDirection::Rtl)
+                    {
+                        -delta
+                    } else {
+                        delta
+                    };
                     let mut order: Vec<_> = state
                         .latest
                         .borrow()
@@ -1817,29 +1850,29 @@ impl MatrixState {
         delete_hint.add_css_class("caption");
         delete_hint.add_css_class("dim-label");
         body.append(&delete_hint);
-        (
+        self.drag_mix(&widget, &drag_area, &mix.id);
+        MixHeader {
             widget,
-            MixHeader {
-                smart_switch,
-                icon,
-                title,
-                subtitle,
-                output,
-                fader,
-                meter,
-                output_list,
-                output_names,
-                output_entries: RefCell::new(Vec::new()),
-                output_selected: Rc::new(RefCell::new(Vec::new())),
-                add_source,
-                remove_source,
-                listen,
-                menu,
-                remove,
-                delete_hint,
-                meter_key: format!("mix:{}", mix.id),
-            },
-        )
+            drag_area,
+            smart_switch,
+            icon,
+            title,
+            subtitle,
+            output,
+            fader,
+            meter,
+            output_list,
+            output_names,
+            output_entries: RefCell::new(Vec::new()),
+            output_selected: Rc::new(RefCell::new(Vec::new())),
+            add_source,
+            remove_source,
+            listen,
+            menu,
+            remove,
+            delete_hint,
+            meter_key: format!("mix:{}", mix.id),
+        }
     }
 
     fn build_listen_button(self: &Rc<Self>, mix: &Mix) -> gtk::Button {
@@ -2111,6 +2144,23 @@ impl MatrixState {
         for (id, header) in self.headers.borrow().iter() {
             header.smart_switch.render(snapshot);
             if let Some(mix) = snapshot.desired.mixes.get(id) {
+                let can_reorder = snapshot.desired.mixes.len() > 1;
+                header
+                    .drag_area
+                    .set_cursor_from_name(can_reorder.then_some("grab"));
+                let drag_label = tr_args("matrix-drag-mix", &[("mix", &mix.name)]);
+                header
+                    .drag_area
+                    .set_tooltip_text(can_reorder.then_some(drag_label.as_str()));
+                if can_reorder {
+                    header
+                        .drag_area
+                        .update_property(&[gtk::accessible::Property::Label(&drag_label)]);
+                } else {
+                    header
+                        .drag_area
+                        .reset_property(gtk::AccessibleProperty::Label);
+                }
                 header.title.set_label(&mix.name);
                 header.title.set_tooltip_text(Some(&mix.name));
                 // An empty subtitle still holds its line, so every header's
@@ -2391,6 +2441,135 @@ impl MatrixState {
         });
         widget.add_controller(drop);
     }
+
+    fn drag_mix(self: &Rc<Self>, card: &gtk::Box, area: &gtk::Box, mix: &MixId) {
+        let drag = gtk::DragSource::new();
+        drag.set_actions(gdk::DragAction::MOVE);
+        let (state, card_ref, id) = (Rc::downgrade(self), card.downgrade(), mix.clone());
+        drag.connect_prepare(move |drag, x, y| {
+            let (state, card, area) = (state.upgrade()?, card_ref.upgrade()?, drag.widget()?);
+            let order = state.mix_order.borrow();
+            if order.len() < 2 || !order.contains(&id) {
+                return None;
+            }
+            let hot = area.compute_point(&card, &gtk::graphene::Point::new(x as f32, y as f32))?;
+            let preview = gtk::WidgetPaintable::new(Some(&card)).current_image();
+            drag.set_icon(
+                Some(&preview),
+                hot.x().round() as i32,
+                hot.y().round() as i32,
+            );
+            Some(gdk::ContentProvider::for_value(
+                &MixDrag(id.clone()).to_value(),
+            ))
+        });
+        let (state, card_ref, id) = (Rc::downgrade(self), card.downgrade(), mix.clone());
+        drag.connect_drag_begin(move |_, _| {
+            if let (Some(state), Some(card)) = (state.upgrade(), card_ref.upgrade()) {
+                *state.mix_drag.borrow_mut() = Some(id.clone());
+                card.set_opacity(0.35);
+            }
+        });
+        let (state, card_ref) = (Rc::downgrade(self), card.downgrade());
+        let finish = move || {
+            if let Some(card) = card_ref.upgrade() {
+                card.set_opacity(1.0);
+            }
+            if let Some(state) = state.upgrade() {
+                state.mix_drag.borrow_mut().take();
+                for header in state.headers.borrow().values() {
+                    render_mix_drop(&header.widget, None);
+                }
+            }
+        };
+        let cancel = finish.clone();
+        drag.connect_drag_end(move |_, _, _| finish());
+        drag.connect_drag_cancel(move |_, _, _| {
+            cancel();
+            false
+        });
+        area.add_controller(drag);
+
+        let drop = gtk::DropTarget::new(MixDrag::static_type(), gdk::DragAction::MOVE);
+        let (state, card_ref, target) = (Rc::downgrade(self), card.downgrade(), mix.clone());
+        let preview = move |_: &gtk::DropTarget, x: f64, _: f64| {
+            let (Some(state), Some(card)) = (state.upgrade(), card_ref.upgrade()) else {
+                return gdk::DragAction::empty();
+            };
+            let side = mix_drop_side(x, card.width(), card.direction());
+            let valid = state.mix_drag.borrow().as_ref().is_some_and(|id| {
+                mix_drop_indices(&state.mix_order.borrow(), id, &target, side).is_some()
+            });
+            render_mix_drop(&card, valid.then_some(side));
+            if valid {
+                gdk::DragAction::MOVE
+            } else {
+                gdk::DragAction::empty()
+            }
+        };
+        drop.connect_enter(preview.clone());
+        drop.connect_motion(preview);
+        let card_ref = card.downgrade();
+        drop.connect_leave(move |_| {
+            if let Some(card) = card_ref.upgrade() {
+                render_mix_drop(&card, None);
+            }
+        });
+        let (state, card_ref, target) = (Rc::downgrade(self), card.downgrade(), mix.clone());
+        drop.connect_drop(move |_, value, x, _| {
+            let (Some(state), Some(card), Ok(MixDrag(id))) =
+                (state.upgrade(), card_ref.upgrade(), value.get::<MixDrag>())
+            else {
+                return false;
+            };
+            render_mix_drop(&card, None);
+            if state.mix_drag.borrow().as_ref() != Some(&id) {
+                return false;
+            }
+            let side = mix_drop_side(x, card.width(), card.direction());
+            let mut order = state.mix_order.borrow().clone();
+            let Some((from, to)) = mix_drop_indices(&order, &id, &target, side) else {
+                return false;
+            };
+            let source = order.remove(from);
+            order.insert(to, source);
+            let submit = state.submit.clone();
+            glib::idle_add_local_once(move || submit(AppCommand::OrderMixes { order }));
+            true
+        });
+        card.add_controller(drop);
+    }
+}
+fn mix_drop_side(x: f64, width: i32, direction: gtk::TextDirection) -> MixDropSide {
+    let left_half = x < f64::from(width) / 2.0;
+    if left_half == (direction != gtk::TextDirection::Rtl) {
+        MixDropSide::Before
+    } else {
+        MixDropSide::After
+    }
+}
+fn mix_drop_indices(
+    order: &[MixId],
+    source: &MixId,
+    target: &MixId,
+    side: MixDropSide,
+) -> Option<(usize, usize)> {
+    let source = order.iter().position(|id| id == source)?;
+    let edge = order.iter().position(|id| id == target)? + usize::from(side == MixDropSide::After);
+    let destination = edge - usize::from(source < edge);
+    (source != destination).then_some((source, destination))
+}
+fn render_mix_drop(card: &gtk::Box, side: Option<MixDropSide>) {
+    css(
+        card,
+        "openwave-mix-drop-before",
+        side == Some(MixDropSide::Before),
+    );
+    css(
+        card,
+        "openwave-mix-drop-after",
+        side == Some(MixDropSide::After),
+    );
 }
 fn shift<T: PartialEq>(order: &mut Vec<T>, id: &T, delta: i32) -> bool {
     let Some(index) = order.iter().position(|value| value == id) else {
@@ -2526,6 +2705,159 @@ fn mix_output_summary(
 mod tests {
     use super::*;
     use crate::ui::test_support::{Rig, descendants, icons};
+
+    #[test]
+    fn mix_drop_edges_account_for_removal_and_mirror_in_rtl() {
+        use MixDropSide::{After, Before};
+        let [a, b, c] = ["a", "b", "c"].map(|id| MixId::new(id).unwrap());
+        let order = [a.clone(), b.clone(), c.clone()];
+        assert_eq!(mix_drop_indices(&order, &a, &c, Before), Some((0, 1)));
+        assert_eq!(mix_drop_indices(&order, &a, &c, After), Some((0, 2)));
+        assert_eq!(mix_drop_indices(&order, &c, &a, Before), Some((2, 0)));
+        assert_eq!(mix_drop_indices(&order, &c, &a, After), Some((2, 1)));
+        assert_eq!(mix_drop_indices(&order, &a, &b, Before), None);
+        assert_eq!(mix_drop_indices(&order, &b, &a, After), None);
+        assert_eq!(mix_drop_indices(&order, &b, &b, After), None);
+        assert_eq!(mix_drop_side(49.0, 100, gtk::TextDirection::Ltr), Before);
+        assert_eq!(mix_drop_side(51.0, 100, gtk::TextDirection::Ltr), After);
+        assert_eq!(mix_drop_side(49.0, 100, gtk::TextDirection::Rtl), After);
+        assert_eq!(mix_drop_side(51.0, 100, gtk::TextDirection::Rtl), Before);
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner and X11 pointer injection"]
+    fn pointer_drag_places_a_mix_at_the_previewed_edge() {
+        use std::{
+            process::Command,
+            time::{Duration, Instant},
+        };
+
+        adw::init().expect("private GTK display");
+        let rig = Rig::new(serde_json::json!({}), vec![]);
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let collected = commands.clone();
+        let view = MatrixView::new(
+            icons(),
+            Rc::new(move |command| collected.borrow_mut().push(command)),
+        );
+        view.render(rig.snapshot());
+        let order = view.state.mix_order.borrow().clone();
+        assert_eq!(order.len(), 3);
+        let (source, target) = {
+            let headers = view.state.headers.borrow();
+            (
+                headers[&order[0]].drag_area.clone(),
+                headers[&order[2]].widget.clone(),
+            )
+        };
+        let window = gtk::Window::builder()
+            .title("OpenWave mix drag test")
+            .decorated(false)
+            .default_width(1340)
+            .default_height(640)
+            .child(&view.widget)
+            .build();
+        window.present();
+        let pump = || {
+            while glib::MainContext::default().pending() {
+                glib::MainContext::default().iteration(false);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !source.is_mapped() || source.width() == 0 {
+            assert!(Instant::now() < deadline, "source mapping deadline");
+            pump();
+        }
+        let from = source.compute_bounds(&window).expect("source bounds");
+        let to = target.compute_bounds(&window).expect("target bounds");
+        let x = (from.x() + 12.0).round() as i32;
+        let y = (from.y() + from.height() / 2.0).round() as i32;
+        let destination = (to.x() + to.width() * 0.8).round() as i32;
+        let found = Command::new("xdotool")
+            .args([
+                "search",
+                "--onlyvisible",
+                "--name",
+                "^OpenWave mix drag test$",
+            ])
+            .output()
+            .expect("private X11 tooling");
+        assert!(found.status.success());
+        let id = String::from_utf8(found.stdout).unwrap();
+        let id = id.trim();
+        let mut input = Command::new("xdotool");
+        input.args([
+            "mousemove",
+            "--window",
+            id,
+            &x.to_string(),
+            &y.to_string(),
+            "mousedown",
+            "1",
+            "sleep",
+            "0.2",
+        ]);
+        for step in 1..=16 {
+            let motion_x = x + (destination - x) * step / 16;
+            input.args([
+                "mousemove",
+                "--window",
+                id,
+                &motion_x.to_string(),
+                &y.to_string(),
+                "sleep",
+                "0.06",
+            ]);
+        }
+        input.args(["sleep", "0.3", "mouseup", "1"]);
+        let mut mouse = input.spawn().expect("pointer injection");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut previewed = false;
+        loop {
+            pump();
+            previewed |= target.has_css_class("openwave-mix-drop-after");
+            if let Some(status) = mouse.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            if Instant::now() >= deadline {
+                let _ = mouse.kill();
+                let _ = mouse.wait();
+                panic!("pointer injection timed out");
+            }
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while commands.borrow().is_empty() && Instant::now() < deadline {
+            pump();
+        }
+        assert!(
+            previewed,
+            "drop should show the trailing edge before release"
+        );
+        assert!(!target.has_css_class("openwave-mix-drop-after"));
+        let mut commands = commands.borrow_mut();
+        assert_eq!(commands.len(), 1);
+        let command = commands.pop().unwrap();
+        let expected = [order[1].clone(), order[2].clone(), order[0].clone()];
+        assert!(matches!(&command, AppCommand::OrderMixes { order } if order == &expected));
+        rig.handle().submit(command).expect("submit the GTK order");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let snapshot = rig.snapshot();
+            if snapshot.desired.mixes.keys().eq(expected.iter()) {
+                view.render(snapshot);
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "controller did not publish the mix order"
+            );
+            pump();
+        }
+        assert_eq!(*view.state.mix_order.borrow(), expected);
+        window.destroy();
+    }
 
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]

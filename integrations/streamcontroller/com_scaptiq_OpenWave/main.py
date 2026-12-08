@@ -218,6 +218,18 @@ class MonitorBlend(DeviceDial):
         return f"{blend / 2:g}% PC" if blend is not None else None
 
 
+class MicGain(DeviceDial):
+    press_label = "Lower microphone gain"
+    raise_label = "Raise microphone gain"
+    action = "adjust-mic-gain"
+    step = 1
+
+    def _device_status(self, device):
+        if device.mic_gain_db is None:
+            return None
+        return "Gain locked" if device.mic_gain_locked else f"{device.mic_gain_db} dB"
+
+
 class Scene(DeckAction):
     topic = "scenes"
     target_label = "Scene"
@@ -248,6 +260,7 @@ class OpenWavePlugin(PluginBase):
             (Mix, "Mix Level & Mute"),
             (Headphones, "Wave XLR MK.2 Headphone Level"),
             (MonitorBlend, "Wave XLR MK.2 Mic/PC Blend"),
+            (MicGain, "Wave XLR MK.2 Microphone Gain"),
             (Scene, "Recall Scene"),
             (PlaySound, "Play Sound"),
             (StopSound, "Stop Sound"),

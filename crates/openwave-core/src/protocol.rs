@@ -197,7 +197,7 @@ impl ConfigBuffer {
                 voice_tune: profile.has_wave_fx().then(|| self.bytes[1] & 0x40 != 0),
                 voice_tune_strength: profile.has_wave_fx().then(|| u16::from(self.bytes[10])),
                 hardware_clipguard: self.mk2_limiter_layout.then(|| self.bytes[2] & 0x10 == 0),
-                hardware_gain_lock: self.mk2_limiter_layout.then(|| self.bytes[2] & 0x04 != 0),
+                hardware_gain_lock: self.hardware_gain_lock(),
                 hardware_eq: self
                     .mk2_limiter_layout
                     .then(|| crate::hardware_eq::decode(&self.bytes))
@@ -267,6 +267,22 @@ impl ConfigBuffer {
                     unreachable!("handled before config edits")
                 }
                 DeviceSetting::GainRaw(value) => self.bytes[0] = value as u8,
+                DeviceSetting::AdjustGainIfUnlocked(delta) => {
+                    if self.hardware_gain_lock() != Some(false) {
+                        return Err(OperationError::new(
+                            ErrorCode::DeviceGainLocked,
+                            "Device gain lock is on or unknown",
+                        ));
+                    }
+                    let gain = u16::from(self.bytes[0]);
+                    if gain > profile.gain_max {
+                        return Err(OperationError::invalid(
+                            "Observed microphone gain is outside its supported range",
+                        ));
+                    }
+                    self.bytes[0] =
+                        (i32::from(gain) + delta).clamp(0, i32::from(profile.gain_max)) as u8;
+                }
                 DeviceSetting::Mute(value) => {
                     self.bytes[1] = (self.bytes[1] & !1) | u8::from(value);
                 }
@@ -368,6 +384,7 @@ impl ConfigBuffer {
             }
             DeviceSetting::LowCut(_) => unreachable!("legacy profiles have no hardware low cut"),
             DeviceSetting::Expander(_)
+            | DeviceSetting::AdjustGainIfUnlocked(_)
             | DeviceSetting::VoiceTune(_)
             | DeviceSetting::VoiceTuneStrength(_)
             | DeviceSetting::HardwareClipGuard(_)
@@ -384,6 +401,10 @@ impl ConfigBuffer {
 
     fn put_u16(&mut self, offset: usize, value: u16) {
         self.bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn hardware_gain_lock(&self) -> Option<bool> {
+        self.mk2_limiter_layout.then(|| self.bytes[2] & 0x04 != 0)
     }
 }
 
@@ -440,6 +461,18 @@ pub fn validate_setting(profile: ProfileId, setting: DeviceSetting) -> Result<De
             DeviceSetting::HardwareLed(change)
         }
         DeviceSetting::GainRaw(value) => DeviceSetting::GainRaw(value.min(p.gain_max)),
+        DeviceSetting::AdjustGainIfUnlocked(delta) => {
+            if profile != ProfileId::WaveXlrMk2 {
+                return Err(unsupported("external microphone gain control"));
+            }
+            let max_db = i32::from(p.gain_max);
+            if !(-max_db..=max_db).contains(&delta) {
+                return Err(OperationError::invalid(
+                    "Microphone gain delta exceeds its supported range",
+                ));
+            }
+            setting
+        }
         DeviceSetting::HeadphoneDb(db) => {
             if !db.is_finite() {
                 return Err(OperationError::invalid("Headphone volume must be finite"));
