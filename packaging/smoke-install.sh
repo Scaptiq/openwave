@@ -457,6 +457,10 @@ if [[ -x /gtk-tests ]]; then
     while IFS= read -r test_case; do
         [[ $test_case == *": test" ]] || continue
         test_case=${test_case%: test}
+        if [[ $test_case == ui::obs::live_tests::live_obs_connection_export_preview_and_confirmed_restore ]]; then
+            echo 'OBS live GTK acceptance runs separately with packaging/smoke-obs.sh --gtk-tests; no OBS claim in this run.'
+            continue
+        fi
         gtk_count=$((gtk_count + 1))
         timeout --signal=TERM --kill-after=3 30 /gtk-tests \
             --ignored --exact "$test_case" --test-threads=1 \

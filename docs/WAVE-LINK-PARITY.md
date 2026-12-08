@@ -7,7 +7,7 @@ hardware behavior or acoustic equivalence.
 
 ## Current status
 
-The latest normal-scheduling installed release passes all 42 isolated GTK cases and
+The latest normal-scheduling installed release passes all 43 isolated GTK cases and
 the complete PCM/routing/recovery smoke. Earlier VM dropouts were traced to
 SCHED_IDLE/nice +16 inherited from SSH; the test launcher now uses normal
 scheduling without changing the quantum or PCM criteria. See the final
@@ -19,7 +19,7 @@ The complete Linux workspace and focused portal/MK.2 GTK regressions pass. The
 new release also passes the full installed smoke, and an additional real WAV/PNG
 test restores and decodes media after deleting every original and cache. Large-
 archive work now runs on an owned worker, with snapshot witnesses, publication
-approval and shutdown drain. Pinned Rust 1.98.1 workspace checks and all 630
+approval and shutdown drain. Pinned Rust 1.98.1 workspace checks and all 667
 regular tests pass, including the slow-worker and cancellation regressions.
 
 System/English/German preference, embedded Fluent catalogs and live translation
@@ -30,7 +30,13 @@ preserved. Some dialogs and technical views remain English; this is the initial
 localization foundation, not the complete Wave Link language set. The fresh
 worker/language release also passes the full installed smoke with exit 0.
 
-Major remaining work includes localization, OBS configuration integration,
+Manual OBS audio backup/preview/restore now supports existing audio inputs,
+with live PulseAudio device relinking and explicit confirmation. The actual
+disposable OBS and GTK-to-worker-to-OBS tests pass. See the latest OBS acceptance
+section for scope and retained evidence.
+
+Major remaining work includes localization, complete OBS automatic backup and
+source/scene restoration,
 network mix transport, Stream Deck/MyInstants integration, native plugin editors,
 hardware VST reinsertion/monitor-point selection and physical MK.2 validation.
 Software tests and an extra MicrophoneFX source do not complete those items.
@@ -860,7 +866,7 @@ adds capabilities beyond the initial baseline:
 | Audio Flow | Interactive signal tracing and routing/mute/double-monitoring explanations are implemented. Core tests and the isolated GTK interaction case pass under Linux. Physical-device explanation accuracy and wider graph/topology acceptance remain required. |
 | Wave Cast | Bidirectional network transport of five mixes and remote configuration. A separate paid Elgato component; equivalent functionality remains an explicit gap. |
 | Backup/restore | Automatic and manual complete configuration snapshots, including upgrade recovery. Scenes alone are insufficient. |
-| OBS integration | Audio configuration backup and restoration through OBS WebSocket, including device relinking. Missing. |
+| OBS integration | Manual audio backup, preview and verified restoration through OBS WebSocket now cover existing audio sources and PulseAudio device relinking. Real isolated OBS and GTK acceptance pass. Automatic startup connection/backups, source recreation and wider scene/filter audio restoration remain open. |
 | Monitor selection and layout | Explicit listening-mix/output controls and Matrix/CompactVertical/CompactHorizontal layouts are implemented. Core, Linux controller and isolated GTK layout tests pass; broader visual/device acceptance remains required. |
 | Routing isolation and output defaults | The controller refuses an implicit default-output fallback when a mix has no eligible output (`no_output_still_publishes_and_missing_explicit_output_never_falls_back`). Current installed acceptance must prove a mix with no outputs stays silent, a fresh setup routes the default output only through Personal Mix, and MK.2 stereo mixes do not become one-sided or leak across mixes after driver update/reconnect. Wave Link 3.5 documents these as fixed Windows/macOS regressions. |
 | Localization | System/selected language handling across the advertised 14 languages. Missing. |
@@ -1543,9 +1549,10 @@ console, pinned release build and exact GTK artifact selection. This is the
 device-free installed FLATPAK_ID panel/routing test, not physical USB, native
 first-run/Polkit, a real Flatpak package or host-service acceptance.
 
-### Next OBS implementation boundary
+### OBS investigation before implementation
 
-OBS integration remains unimplemented. The first useful increment should use a
+At commit 96912b4, OBS integration was unimplemented. The first increment was
+planned around a
 separate audio archive for existing Linux PulseAudio capture inputs, including
 device relinking, levels, mute, tracks, balance, monitoring and sync offset.
 It should not make OBS availability part of local configuration recovery.
@@ -1562,3 +1569,82 @@ execution, not rollback: a connection lost after a setter requires a reread and
 an explicit partial/unknown outcome. Capture/preview/restore networking belongs
 on an owned worker, with a durable before-image and stale-preview checks before
 any approved mutation. No OBS state was changed during this investigation.
+
+## Manual OBS audio backup and restoration — 2026-12-08
+
+Application menu → OBS Studio now opens a native dark connection and backup
+window in English or German. Its loopback-only OBS WebSocket client authenticates
+using RPC 1 and retains the password only while connecting. Networking, archive
+IO and restoration run on a separately owned worker; shutdown cancels and joins
+that worker outside GTK. Frame logging is excluded even under explicit
+`RUST_LOG=tungstenite::protocol::frame=trace`, while ordinary diagnostic tracing
+remains available.
+
+Schema-1 OBS audio archives are separate from OpenWave configuration backups.
+They retain existing audio input identity, level, mute, all six track assignments,
+balance, sync offset and monitoring. PulseAudio capture bindings additionally
+retain the actual device value and a stable OpenWave mix association when it
+can be proven. Input capture uses `openwave_capture_<mix_id>`; output capture
+uses the mix sink's `.monitor` source. Neither friendly labels nor disabled
+device items authorize a replacement. A native selection placeholder keeps
+missing devices unresolved until an explicit valid choice is made.
+
+Export requires two consistent reads. Preview resolves live input identities
+and device choices, and restoration rechecks the full before-image, saves a
+private durable no-clobber recovery archive, then rechecks again before writing.
+Each setter is fenced against collection/input replacement and followed by
+readback; a final full audio read prevents an earlier input's later drift from
+being reported as success. Selected devices are checked against enabled live
+choices immediately before binding writes and again at final verification;
+an acknowledged but orphaned device ID cannot count as success. Lost responses
+are not retried. Partial or unknown
+outcomes retain the before-image and require a new connection/preview. Archived
+Linux distribution metadata is informational; compatible source identities and
+live device values remain the restoration guards across distributions.
+
+Pinned Rust 1.98.1 workspace checks and all 667 regular tests across 67 suites
+pass. This includes nine archive/model cases; sixteen stateful engine cases;
+nine real mock-WebSocket transport cases; worker cancellation/private-directory
+tests; and authentication-payload log exclusion. The native preview test passes
+with `G_DEBUG=fatal-criticals`, exercising unavailable/duplicate-label device
+choices, explicit confirmation, missing-source blocking and retained uncertain
+results. Actual English/German dark captures in `target/evidence/obs-ui/` were
+visually inspected.
+
+The reproducible `packaging/smoke-obs.sh` runs OBS 33.0.3 / obs-websocket 5.7.6
+with a disposable profile, network/PID/device namespaces, private PipeWire/Pulse,
+session bus and Xvfb/Mesa. The complete actual OBS and GTK acceptance passes at
+`target/evidence/obs-disposable.lP45ko` in the CachyOS VM, with console retained
+as `target/obs-real-gtk.log`. It verifies authentication failure, export/read,
+automatic and explicit device relinking, fourteen verified setters, stale
+preview rejection, missing-device and genuinely retired-input rejection, and
+unchanged video/scenes/filters/opaque plugin settings. The specialized GTK case
+then drives the real Connect and Restore buttons, worker export/preview,
+default-Cancel confirmation, actual OBS readback, a private before-image and
+joined shutdown. File chooser completion commands are exercised; native file
+chooser interaction itself is not. No physical audio or OBS PCM recording
+acceptance is claimed. OBS 28/name-only compatibility is tested with protocol
+fixtures, not a second installed OBS version.
+
+Fixture setup marks OBS's first-run configuration complete and enables the
+private preview. OBS starts its WebSocket listener before loading collections,
+so the driver waits for the unique collection identity before any mutation.
+Removed sources are checked only after OBS has rendered and pruned their scene
+references, rather than treating a RemoveInput acknowledgement as retirement.
+
+This remains a manual existing-source feature. Startup secret storage and
+automatic connection/backups, pre-update OBS snapshots, recreation of missing
+sources and broader scene/filter audio restoration are still required for full
+Wave Link parity. Physical MK.2, network transport, other language coverage,
+Stream Deck/MyInstants and native plugin editor work also remain open.
+Idle OBS connection closure is currently discovered by the next operation;
+continuous liveness reporting and prompt idle close-handshake handling remain
+part of the next connection-lifecycle increment.
+
+The optimized pinned-toolchain build also passes the complete installed
+OpenWave smoke at `target/evidence/obs-release.AvOBnc`, retained in
+`target/obs-installed-smoke.log`. All 43 ordinary isolated GTK cases and the
+unchanged strict PCM, Soundboard/VST3, routing, Smart Switch, unplug/replug,
+private-server recovery and GUI lifecycle checks pass. The live-OBS GTK case
+runs separately in the OBS fixture and is explicitly excluded from the generic
+device-free smoke; neither run's case count implies coverage of the other.

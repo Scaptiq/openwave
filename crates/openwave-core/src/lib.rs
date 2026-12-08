@@ -10,6 +10,7 @@ pub mod hardware_meters;
 pub mod hardware_status;
 pub mod health;
 pub mod model;
+pub mod obs_backup;
 pub mod outputs;
 pub mod plugins;
 pub mod profiles;

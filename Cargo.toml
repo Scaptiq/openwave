@@ -36,3 +36,5 @@ signal-hook = "=0.4.4"
 toml = "=1.1.5"
 fluent-bundle = "=0.16.0"
 unic-langid = "=0.9.6"
+tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+base64 = { version = "=0.23.1", default-features = false, features = ["std"] }

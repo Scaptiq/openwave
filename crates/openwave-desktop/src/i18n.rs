@@ -112,6 +112,18 @@ mod tests {
     #[test]
     fn embedded_catalogs_have_matching_keys_and_resolve_without_errors() {
         assert_eq!(keys(ENGLISH), keys(GERMAN));
+        let arguments: BTreeSet<_> = [ENGLISH, GERMAN]
+            .into_iter()
+            .flat_map(|catalog| {
+                catalog.split('$').skip(1).map(|suffix| {
+                    suffix
+                        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                        .next()
+                        .unwrap()
+                })
+            })
+            .filter(|name| !name.is_empty())
+            .collect();
         let mut argument_usage = Vec::new();
         for language in [UiLanguage::English, UiLanguage::German] {
             let localizer = Localizer::new(language);
@@ -123,8 +135,8 @@ mod tests {
                     .expect("message must exist in the selected catalog");
                 let pattern = message.value().expect("message value");
                 let mut args = FluentArgs::new();
-                for (key, value) in [("name", "User's name"), ("count", "2"), ("detail", "Live")] {
-                    args.set(key, value);
+                for argument in &arguments {
+                    args.set(*argument, "value");
                 }
                 let mut errors = Vec::new();
                 let result = localizer
@@ -138,11 +150,11 @@ mod tests {
                 // Omitting each known runtime argument verifies both catalogs
                 // require the same variables, even when a translator drops one.
                 let mut required = BTreeSet::new();
-                for omitted in ["name", "count", "detail"] {
+                for omitted in &arguments {
                     let mut args = FluentArgs::new();
-                    for argument in ["name", "count", "detail"] {
+                    for argument in &arguments {
                         if argument != omitted {
-                            args.set(argument, "value");
+                            args.set(*argument, "value");
                         }
                     }
                     let mut errors = Vec::new();

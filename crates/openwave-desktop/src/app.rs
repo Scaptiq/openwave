@@ -33,7 +33,7 @@ pub fn run(args: Vec<String>) -> i32 {
             return 1;
         }
     };
-    let _ = env_logger::try_init();
+    crate::logging::init();
     let application = adw::Application::builder()
         .application_id("com.github.openwave")
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
@@ -105,6 +105,9 @@ pub fn run(args: Vec<String>) -> i32 {
     // Application::shutdown must not join workers. Even unusual loop exits drain here,
     // after GTK has returned, and retain ownership of temporary inspection threads.
     if let Some(ui) = state.borrow_mut().take() {
+        if let Some(obs) = ui.obs.borrow().as_ref() {
+            obs.shutdown();
+        }
         if let Some(tray) = ui.tray.borrow().as_ref() {
             tray.shutdown();
         }
@@ -151,6 +154,7 @@ struct AppUi {
     submit: Submit,
     soundboard: RefCell<Option<Rc<crate::ui::soundboard::SoundboardWindow>>>,
     audio_flow: RefCell<Option<Rc<crate::ui::audio_flow::AudioFlowWindow>>>,
+    obs: RefCell<Option<Rc<crate::ui::obs::ObsWindow>>>,
     registry: RefCell<Option<ActionRegistry>>,
     tray: RefCell<Option<Tray>>,
     tray_hold: RefCell<Option<gio::ApplicationHoldGuard>>,
@@ -318,6 +322,7 @@ impl AppUi {
                 submit,
                 soundboard: RefCell::new(None),
                 audio_flow: RefCell::new(None),
+                obs: RefCell::new(None),
                 registry: RefCell::new(None),
                 tray: RefCell::new(None),
                 tray_hold: RefCell::new(None),
@@ -388,6 +393,26 @@ impl AppUi {
             }
         });
         ui.window.add_action(&settings);
+        let obs = gio::SimpleAction::new("obs", None);
+        let weak = Rc::downgrade(&ui);
+        obs.connect_activate(move |_, _| {
+            let Some(ui) = weak.upgrade().filter(|ui| !ui.shutdown_requested.get()) else {
+                return;
+            };
+            if ui.obs.borrow().is_none() {
+                let view = crate::ui::obs::ObsWindow::new(
+                    &ui.window,
+                    ui.handle.snapshot().desired.mixes.clone(),
+                    ui.inspection_workers.clone(),
+                );
+                *ui.obs.borrow_mut() = Some(view);
+            }
+            if let Some(view) = ui.obs.borrow().as_ref() {
+                view.set_mixes(&ui.handle.snapshot().desired.mixes);
+                view.window.present();
+            }
+        });
+        ui.window.add_action(&obs);
         let soundboard = gio::SimpleAction::new("soundboard", None);
         let weak = Rc::downgrade(&ui);
         soundboard.connect_activate(move |_, _| {
@@ -697,6 +722,9 @@ impl AppUi {
         }
     }
     fn request_quit(self: &Rc<Self>) {
+        if let Some(obs) = self.obs.borrow().as_ref() {
+            obs.shutdown();
+        }
         if let Some(dialog) = self
             .uninstall
             .borrow()
@@ -1094,6 +1122,9 @@ impl AppUi {
         }
         if let Some(view) = self.audio_flow.borrow().as_ref() {
             view.render(snapshot.clone());
+        }
+        if let Some(view) = self.obs.borrow().as_ref() {
+            view.set_mixes(&snapshot.desired.mixes);
         }
         let active = matches!(snapshot.lifecycle, Lifecycle::Starting | Lifecycle::Running)
             && snapshot.setup_phase == SetupPhase::Ready;
@@ -1553,6 +1584,7 @@ fn application_menu() -> gio::Menu {
     menu.append(Some(&tr("app-audio-flow")), Some("win.audio-flow"));
     menu.append(Some(&tr("menu-soundboard")), Some("win.soundboard"));
     menu.append(Some(&tr("menu-settings")), Some("win.settings"));
+    menu.append(Some("OBS Studio"), Some("win.obs"));
     menu.append(Some(&tr("menu-export-backup")), Some("win.export-backup"));
     menu.append(Some(&tr("menu-preview-backup")), Some("win.preview-backup"));
     menu.append(Some(&tr("menu-reload")), Some("win.reload-interface"));
@@ -1845,6 +1877,7 @@ mod tests {
                 "win.audio-flow",
                 "win.soundboard",
                 "win.settings",
+                "win.obs",
                 "win.export-backup",
                 "win.preview-backup",
                 "win.reload-interface",

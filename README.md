@@ -187,6 +187,38 @@ the desktop's preferred languages, with English as the fallback. Some dialogs
 and technical views are currently available only in English. Saved source,
 mix, scene and device names retain their original text.
 
+### OBS Studio audio backups
+
+Open **Application menu → OBS Studio**. In OBS Studio 28 or later, enable
+**Tools → WebSocket Server Settings**, then enter its port and password in
+OpenWave. The connection is local, and the password is retained only for that
+connection.
+
+Choose **Save audio backup** to export the current audio state. **Preview audio
+backup** compares a saved setup with the current sources. Review the current
+and saved values, select an available replacement for each missing device, then
+choose **Restore OBS audio** and confirm. OpenWave checks the preview again and
+saves the current audio settings under `$XDG_STATE_HOME/openwave/obs-backups`
+(normally `~/.local/state/openwave/obs-backups`) before changing OBS. A lost
+connection after a change reports an uncertain result and retains that backup.
+
+This increment covers existing audio sources: level, mute, all six audio tracks,
+balance, sync offset, monitoring and PulseAudio device assignments. Video,
+filters and scene visibility are preserved. Missing or replaced sources block
+restoration. Automatic startup connection/backups, source recreation and wider
+scene/filter audio restoration remain work toward complete Wave Link parity.
+
+The disposable OBS acceptance uses its own profile, network and audio server:
+
+```bash
+cargo build --locked -p openwave-runtime --example obs-audio-smoke
+bash packaging/smoke-obs.sh
+```
+
+An optional `--gtk-tests FILE` also runs the specialized desktop test executable
+against that disposable OBS instance. The native file chooser interaction and
+physical audio recording are outside this test.
+
 ### Reload the interface
 
 If the window shows stale or glitched controls, choose **Application menu → Reload interface**. It rebuilds the mixer matrix and device panel from the current state inside the running app; audio routing, mixes and device connections are not interrupted and no settings are re-applied.

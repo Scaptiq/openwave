@@ -9,6 +9,7 @@ pub mod health;
 pub mod installation;
 pub mod meter;
 pub mod mixer;
+pub mod obs;
 pub mod paths;
 pub mod plugins;
 pub mod probe;

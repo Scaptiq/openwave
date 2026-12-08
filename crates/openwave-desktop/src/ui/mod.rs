@@ -3,6 +3,7 @@ pub(crate) mod components;
 pub mod dialogs;
 pub mod matrix;
 mod plugins;
+pub(crate) mod obs;
 pub mod sidebar;
 mod smart_switch;
 pub(crate) mod soundboard;
