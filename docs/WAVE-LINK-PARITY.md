@@ -2179,6 +2179,14 @@ measured continuous stereo PCM and revealed that an Audio Flow selection could
 be lost while the recording client disconnected. The same issue reproduced
 with the native staged build.
 
+A Windows `git archive` then exposed a separate packaging error: CRLF in the
+Nix expressions broke shell commands during installation after the tests had
+passed. The Git attributes now keep the Nix expressions and lock file LF in
+Windows exports. The corrected archive at `9b40217` passed 750 workspace tests,
+the installed Nix package check and the live Audio Flow recording test. The
+Record selection survived the recorder disconnect and stereo PCM stayed
+continuous. See `target/evidence/nix-source-local.eE0eVu/revision-9b402170.wcBrqp`.
+
 ## Smart Switch in the Listening toolbar
 
 The listening toolbar opens the current mix's Smart Switch priority editor.
