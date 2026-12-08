@@ -246,6 +246,11 @@ Use **Preview configuration backup...** to compare an archive with the current
 setup. Preview changes nothing. **Restore and close OpenWave** saves a private
 before-image in the configuration folder, stops audio, restores the selected
 configuration and closes the application. Start OpenWave again to use it.
+
+**Restore from automatic history…** opens the same preview for a recent
+automatic backup. OpenWave checks for a backup after 30 seconds without a saved
+configuration change. While the app is running, it saves at most one new
+automatic backup every 15 minutes. It keeps up to five archives within 512 MiB.
 See [Soundboard backup behavior and acceptance](docs/SOUNDBOARD.md).
 
 ### OBS Studio audio backups

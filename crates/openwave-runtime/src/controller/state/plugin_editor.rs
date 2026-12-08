@@ -46,7 +46,7 @@ impl Controller {
                 "Close the current plugin editor first",
             ));
         }
-        if self.backup_job.is_some() {
+        if self.user_backup_pending() {
             return Err(OperationError::new(
                 ErrorCode::Busy,
                 "Wait for the configuration backup to finish",

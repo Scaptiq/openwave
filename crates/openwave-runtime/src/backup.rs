@@ -1,4 +1,5 @@
 //! Read a persisted configuration snapshot without following file symlinks.
+pub mod history;
 pub mod restore;
 mod soundboard;
 pub mod versions;
@@ -39,7 +40,7 @@ pub(crate) fn read_archive_with(
     check: &dyn Fn() -> Result<()>,
 ) -> Result<ConfigurationBackup> {
     check()?;
-    let mut file = File::from(
+    let file = File::from(
         open(
             path,
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
@@ -47,6 +48,10 @@ pub(crate) fn read_archive_with(
         )
         .map_err(io_error)?,
     );
+    decode_archive(file, check)
+}
+
+fn decode_archive(mut file: File, check: &dyn Fn() -> Result<()>) -> Result<ConfigurationBackup> {
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(OperationError::invalid(
@@ -145,7 +150,17 @@ impl PreparedExport {
 }
 impl Drop for PreparedExport {
     fn drop(&mut self) {
-        let _ = unlinkat(&self.parent, self.temporary.as_str(), AtFlags::empty());
+        if let Ok(held) = self.file.metadata()
+            && let Ok(named) = statat(
+                &self.parent,
+                self.temporary.as_str(),
+                AtFlags::SYMLINK_NOFOLLOW,
+            )
+            && held.dev() == named.st_dev
+            && held.ino() == named.st_ino
+        {
+            let _ = unlinkat(&self.parent, self.temporary.as_str(), AtFlags::empty());
+        }
     }
 }
 pub(crate) fn prepare_export(
@@ -173,7 +188,7 @@ pub(crate) fn prepare_export(
             "A backup cannot replace an application configuration file",
         ));
     }
-    let archive = capture_configuration_with(root, created_unix_seconds, check)?;
+    let archive = capture_validated(root, created_unix_seconds, check)?;
     check()?;
     let bytes = archive.encode()?;
     check()?;
@@ -189,6 +204,15 @@ pub(crate) fn prepare_export(
         )
         .map_err(io_error)?,
     );
+    prepare_archive_bytes(parent, destination, &bytes, check)
+}
+
+fn prepare_archive_bytes(
+    parent: File,
+    destination: std::ffi::OsString,
+    bytes: &[u8],
+    check: &dyn Fn() -> Result<()>,
+) -> Result<PreparedExport> {
     let temporary = format!(".openwave-backup-{}", uuid::Uuid::new_v4().simple());
     let file = File::from(
         openat(
@@ -290,6 +314,18 @@ pub(crate) fn capture_configuration_with(
     created_unix_seconds: u64,
     check: &dyn Fn() -> Result<()>,
 ) -> Result<ConfigurationBackup> {
+    let archive = capture_validated(root, created_unix_seconds, check)?;
+    // Serialized JSON expansion must fit the archive's limit as well.
+    archive.encode()?;
+    check()?;
+    Ok(archive)
+}
+
+fn capture_validated(
+    root: &Path,
+    created_unix_seconds: u64,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<ConfigurationBackup> {
     check()?;
     let directory = File::from(
         open(
@@ -299,8 +335,16 @@ pub(crate) fn capture_configuration_with(
         )
         .map_err(io_error)?,
     );
-    let original = read_files(&directory, check)?;
-    let original_soundboard = soundboard::capture_with(&directory, check)?;
+    capture_from_directory(&directory, created_unix_seconds, check)
+}
+
+fn capture_from_directory(
+    directory: &File,
+    created_unix_seconds: u64,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<ConfigurationBackup> {
+    let original = read_files(directory, check)?;
+    let original_soundboard = soundboard::capture_with(directory, check)?;
     let files = original
         .iter()
         .map(|(name, bytes)| {
@@ -313,25 +357,23 @@ pub(crate) fn capture_configuration_with(
             ))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
-    let archive = ConfigurationBackup {
-        schema: 2,
-        application_version: openwave_core::VERSION.into(),
-        created_unix_seconds,
-        files,
-        soundboard: Some(original_soundboard.backup.clone()),
-    };
     check()?;
-    archive.validate()?;
-    check()?;
-    if read_files(&directory, check)? != original
-        || soundboard::capture_with(&directory, check)? != original_soundboard
+    if read_files(directory, check)? != original
+        || soundboard::capture_with(directory, check)? != original_soundboard
     {
         return Err(OperationError::unavailable(
             "Configuration changed during backup; retry after edits finish",
         ));
     }
-    // Serialized JSON expansion must fit the archive's limit as well.
-    archive.encode()?;
+    let archive = ConfigurationBackup {
+        schema: 2,
+        application_version: openwave_core::VERSION.into(),
+        created_unix_seconds,
+        files,
+        soundboard: Some(original_soundboard.backup),
+    };
+    check()?;
+    archive.validate()?;
     check()?;
     Ok(archive)
 }

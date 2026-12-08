@@ -32,8 +32,8 @@ The microphone-fx case requires the worker and native gain fixture. It measures
 wet, bypassed and wet PCM on the same installed capture and recording links.
 The smart-switch case uses the Listening controls and measures automatic
 output fallback, priority recovery, and switching back to manual selection.
-The soundboard-backup case runs a separate installed media export/restore/cold
-playback acceptance; it does not claim the full routing/plugin/GTK suite.
+The soundboard-backup case checks automatic full history, media export and
+restore, and cold playback in the installed app.
 The plugin-editor case requires the worker and native gain fixture. It tests
 the installed worker over private IPC and the desktop's native editor workflow
 with X11 and measured PCM.
@@ -971,6 +971,7 @@ fi
 if [[ $OPENWAVE_SMOKE_CASE == soundboard-backup ]]; then
     /smoke-control soundboard-backup prepare
     screenshot soundboard-backup-ready
+    /smoke-control soundboard-backup automatic
     /smoke-control soundboard-backup export
     /smoke-control tray /work/tray-item.json quit
     wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
@@ -990,10 +991,23 @@ if [[ $OPENWAVE_SMOKE_CASE == soundboard-backup ]]; then
     /smoke-control tray /work/tray-item.json quit
     wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
     finish app_pid
+
+    /smoke-control soundboard-backup automatic-forget
+    start_watcher_session_app openwave-backup-automatic-empty.log
+    /smoke-control soundboard-backup automatic-restore
+    wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
+    finish app_pid
+    /smoke-control soundboard-backup automatic-verify-offline
     cat > /work/evidence/result.txt <<'RESULT'
+PASS: installed automatic history captures all five configuration stores and the
+exact Soundboard audio and artwork while the app responds to public actions. Its
+native file chooser opens in history, and closing preview preserves live state.
 PASS: installed Soundboard media export with continuous PCM, native Save/Open dialogs,
 cancelled preview, explicit restore/shutdown, exact audio/artwork recovery and cold
 playback after removing original sources, managed fixtures and decoded caches.
+PASS: explicitly restoring the same automatic archive shuts down the installed app,
+recreates the missing Soundboard audio and artwork byte-for-byte, and recovers all
+five configuration stores after a live Music level change.
 Scope: private device-free installed panel/routing mode; physical USB, native first-run,
 host services, managed-package installation and the separate full smoke are outside this run.
 RESULT

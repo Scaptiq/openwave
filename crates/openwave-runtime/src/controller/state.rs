@@ -116,6 +116,7 @@ struct Controller {
     sound_load: Option<sound_playback::LoadJob>,
     sound_shuffle: sound_playback::SoundShuffle,
     backup_job: Option<backup::BackupJob>,
+    automatic_backups: backup::AutomaticBackups,
     plugin_editor: Option<plugin_editor::Job>,
     #[cfg(test)]
     backup_hook: Option<backup::Hook>,
@@ -303,6 +304,7 @@ impl Controller {
             sound_load: None,
             sound_shuffle: sound_playback::SoundShuffle::default(),
             backup_job: None,
+            automatic_backups: backup::AutomaticBackups::default(),
             #[cfg(test)]
             backup_hook: None,
             pending_shutdown: None,
@@ -384,6 +386,7 @@ impl Controller {
                     self.apply(edit.id, edit.command);
                 }
             }
+            self.poll_automatic_backups(Instant::now());
             self.publish();
             if disconnected {
                 if self.backup_job.is_none() && self.plugin_editor.is_none() {

@@ -884,7 +884,7 @@ adds capabilities beyond the initial baseline:
 | Smart Switch | User-ordered output preference with automatic disconnect/reconnect selection. Explicit output lists alone do not satisfy this. |
 | Audio Flow | Four stages trace capture devices, app streams, Soundboard and Wave Cast inputs through channels and mixes to monitor outputs and verified recording publications. The Potential issues list jumps to affected cards. Recording cards identify directly connected apps. Broader physical-device topology validation remains open. |
 | Wave Cast | Two OpenWave peers exchange share codes, assign send and receive mixes, and control the session from the GTK dialog. QUIC carries up to five stereo mixes in both directions. The private two-server PCM test checks all 20 receive channels at once. The remote mixer supports session-scoped permission, level and mute edits, and adding app channels and mixes. Live connection details show network round-trip time, recent transport loss and audio buffer activity. Cross-host validation and official protocol interoperability remain open. |
-| Backup/restore | Automatic and manual complete configuration snapshots, including upgrade recovery. Scenes alone are insufficient. |
+| Backup/restore | Full manual export, automatic history after saved edits, preview and restore are implemented for the OpenWave configuration and Soundboard media. Package-managed pre-update snapshots remain open. |
 | OBS integration | Audio backup, preview and verified restoration through OBS WebSocket cover existing audio sources and PulseAudio device relinking. Opt-in keyring startup and private automatic history are implemented. Source recreation, pre-update hooks and wider scene/filter audio restoration remain open. See the latest acceptance section for validation scope. |
 | Monitor selection and layout | Explicit listening-mix/output controls, three main-window layouts and simultaneous detached vertical and horizontal compact mixers are implemented. Detached windows restore their saved open state and size on normal launch. Desktop window placement and broader device acceptance remain open. |
 | Routing isolation and output defaults | The controller refuses an implicit default-output fallback when a mix has no eligible output (`no_output_still_publishes_and_missing_explicit_output_never_falls_back`). Current installed acceptance must prove a mix with no outputs stays silent, a fresh setup routes the default output only through Personal Mix, and MK.2 stereo mixes do not become one-sided or leak across mixes after driver update/reconnect. Wave Link 3.5 documents these as fixed Windows/macOS regressions. |
@@ -2286,3 +2286,30 @@ mutation tests passed. The installed CachyOS `--case compact-mixer` run at
 `target/evidence/detached-compact-installed.sz8Vh9` verified simultaneous
 windows, singleton actions, and both sizes after quitting and relaunching.
 The main layout and monitoring selections were preserved.
+
+## Automatic configuration backup history — 2026-12-08
+
+After startup or a saved configuration or Soundboard edit, OpenWave waits for
+30 seconds of quiet before checking for a new snapshot. It skips an unchanged
+archive and leaves manual backup and preview commands available. After writing
+a new archive, the running process waits at least 15 minutes before writing the
+next. OpenWave picks up any changes it saved but had no time to archive the next
+time it runs.
+
+OpenWave keeps up to five private archives in `backup-history/automatic` inside
+the configuration directory, with a combined limit of 512 MiB after pruning.
+Each uses the manual archive format and carries the five configuration stores
+and referenced original Soundboard audio and artwork. **Restore from automatic
+history…** opens the history folder and uses the same preview and explicit
+confirmation as an imported archive. Package-managed pre-update snapshots
+remain open. [Wave Link 3.5 backup and restore](https://www.elgato.com/us/en/explorer/products/wave/whats-new-in-wave-link-3-5/)
+
+CachyOS passed all 758 regular workspace tests and the device-free installed
+`--case soundboard-backup` run at
+`target/evidence/soundboard-automatic-installed.Y8aTBo`. The native chooser
+opened at the published archive. Cancelling preview preserved the running
+state. Confirming the same archive after removing the managed test media
+restored all five stores and the original audio and artwork byte-for-byte. The
+test confirmed that the recovery archive still held the newer Music level.
+The separate manual export and restore path also passed uninterrupted PCM
+during export and cold playback after restore.

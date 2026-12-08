@@ -10,8 +10,9 @@ use crate::{
 use adw::prelude::*;
 use openwave_core::model::*;
 use openwave_runtime::{
+    backup::history,
     controller::{AppCommand, RuntimeEvent, RuntimeHandle},
-    paths::RuntimePaths,
+    paths::{RuntimePaths, config_dir},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -684,51 +685,19 @@ impl AppUi {
             });
         });
         ui.window.add_action(&export);
-        let inspect = gio::SimpleAction::new("preview-backup", None);
-        let weak = Rc::downgrade(&ui);
-        inspect.connect_activate(move |_, _| {
-            let Some(ui) = weak.upgrade().filter(|ui| !ui.shutdown_requested.get()) else {
-                return;
-            };
-            if ui.backup_command.get().is_some()
-                || ui.inspect_command.get().is_some()
-                || ui.backup_chooser_open.replace(true)
-            {
-                return;
-            }
-            let chooser = gtk::FileDialog::builder()
-                .title("Preview configuration backup")
-                .build();
+        for (name, automatic) in [
+            ("preview-backup", false),
+            ("restore-automatic-backup", true),
+        ] {
+            let inspect = gio::SimpleAction::new(name, None);
             let weak = Rc::downgrade(&ui);
-            chooser.open(Some(&ui.window), gio::Cancellable::NONE, move |result| {
-                let Some(ui) = weak.upgrade().filter(|ui| !ui.shutdown_requested.get()) else {
-                    return;
-                };
-                ui.backup_chooser_open.set(false);
-                match result {
-                    Ok(file) => {
-                        let Some(archive) = file.path() else {
-                            ui.error("Backup unavailable", "Choose a local backup file.");
-                            return;
-                        };
-                        match ui.handle.submit(AppCommand::InspectBackup { archive }) {
-                            Ok(id) => {
-                                ui.inspect_command.set(Some(id));
-                                ui.set_status("Reading configuration backup...");
-                            }
-                            Err(error) => {
-                                ui.error("Backup preview unavailable", &error.to_string())
-                            }
-                        }
-                    }
-                    Err(error)
-                        if error.matches(gtk::DialogError::Dismissed)
-                            || error.matches(gtk::DialogError::Cancelled) => {}
-                    Err(error) => ui.error("Could not choose a backup file", &error.to_string()),
+            inspect.connect_activate(move |_, _| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.choose_backup_to_preview(automatic);
                 }
             });
-        });
-        ui.window.add_action(&inspect);
+            ui.window.add_action(&inspect);
+        }
         let reload = gio::SimpleAction::new("reload-interface", None);
         let weak = Rc::downgrade(&ui);
         reload.connect_activate(move |_, _| {
@@ -1537,6 +1506,89 @@ impl AppUi {
             self.scene_button.set_menu_model(Some(&menu));
         }
     }
+    fn choose_backup_to_preview(self: &Rc<Self>, automatic: bool) {
+        if self.shutdown_requested.get()
+            || self.backup_command.get().is_some()
+            || self.inspect_command.get().is_some()
+            || self.backup_chooser_open.get()
+        {
+            return;
+        }
+        let chooser = if automatic {
+            let root = match config_dir() {
+                Ok(root) => root,
+                Err(error) => {
+                    self.error(
+                        &tr("automatic-backup-history-unavailable"),
+                        &error.to_string(),
+                    );
+                    return;
+                }
+            };
+            let folder = history::directory(&root);
+            match std::fs::read_dir(&folder).and_then(|mut entries| entries.next().transpose()) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    self.set_status(&tr("automatic-backup-history-empty"));
+                    return;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    self.set_status(&tr("automatic-backup-history-empty"));
+                    return;
+                }
+                Err(error) => {
+                    self.error(
+                        &tr("automatic-backup-history-unavailable"),
+                        &error.to_string(),
+                    );
+                    return;
+                }
+            }
+            let filter = gtk::FileFilter::new();
+            filter.set_name(Some(&tr("automatic-backup-files")));
+            filter.add_pattern("*.json");
+            let filters = gio::ListStore::new::<gtk::FileFilter>();
+            filters.append(&filter);
+            gtk::FileDialog::builder()
+                .title(tr("automatic-backup-choose"))
+                .initial_folder(&gio::File::for_path(folder))
+                .filters(&filters)
+                .default_filter(&filter)
+                .build()
+        } else {
+            gtk::FileDialog::builder()
+                .title("Preview configuration backup")
+                .build()
+        };
+        self.backup_chooser_open.set(true);
+        let weak = Rc::downgrade(self);
+        chooser.open(Some(&self.window), gio::Cancellable::NONE, move |result| {
+            let Some(ui) = weak.upgrade().filter(|ui| !ui.shutdown_requested.get()) else {
+                return;
+            };
+            ui.backup_chooser_open.set(false);
+            match result {
+                Ok(file) => {
+                    let Some(archive) = file.path() else {
+                        ui.error("Backup unavailable", "Choose a local backup file.");
+                        return;
+                    };
+                    match ui.handle.submit(AppCommand::InspectBackup { archive }) {
+                        Ok(id) => {
+                            ui.inspect_command.set(Some(id));
+                            ui.set_status("Reading configuration backup...");
+                        }
+                        Err(error) => ui.error("Backup preview unavailable", &error.to_string()),
+                    }
+                }
+                Err(error)
+                    if error.matches(gtk::DialogError::Dismissed)
+                        || error.matches(gtk::DialogError::Cancelled) => {}
+                Err(error) => ui.error("Could not choose a backup file", &error.to_string()),
+            }
+        });
+    }
+
     fn set_status(&self, text: &str) {
         self.status.set_label(text);
         self.status.set_visible(!text.is_empty());
@@ -1947,6 +1999,10 @@ fn application_menu() -> gio::Menu {
     menu.append(Some("OBS Studio"), Some("win.obs"));
     menu.append(Some(&tr("menu-export-backup")), Some("win.export-backup"));
     menu.append(Some(&tr("menu-preview-backup")), Some("win.preview-backup"));
+    menu.append(
+        Some(&tr("menu-restore-automatic-backup")),
+        Some("win.restore-automatic-backup"),
+    );
     menu.append(Some(&tr("menu-reload")), Some("win.reload-interface"));
     menu.append(Some(&tr("menu-uninstall")), Some("app.uninstall"));
     menu
@@ -2243,6 +2299,7 @@ mod tests {
                 "win.obs",
                 "win.export-backup",
                 "win.preview-backup",
+                "win.restore-automatic-backup",
                 "win.reload-interface",
                 "app.uninstall"
             ]

@@ -4,6 +4,8 @@ use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const PREPARATION_TIMEOUT: Duration = Duration::from_secs(300);
+const AUTOMATIC_QUIET: Duration = Duration::from_secs(30);
+const AUTOMATIC_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Clone)]
 struct Witness {
@@ -27,7 +29,9 @@ impl Witness {
         }
     }
     fn matches(&self, controller: &Controller) -> bool {
-        let current = Self::capture(controller);
+        self.same(&Self::capture(controller))
+    }
+    fn same(&self, current: &Self) -> bool {
         self.stores
             .iter()
             .zip(&current.stores)
@@ -37,6 +41,45 @@ impl Witness {
                 (None, None) => true,
                 _ => false,
             }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct AutomaticBackups {
+    observed: Option<Witness>,
+    changed_at: Option<Instant>,
+    eligible_at: Option<Instant>,
+    deferred: Option<(CommandId, Operation)>,
+}
+impl AutomaticBackups {
+    fn observe(&mut self, witness: Witness, now: Instant) {
+        if self.observed.as_ref().is_none_or(|old| !old.same(&witness)) {
+            self.observed = Some(witness);
+            self.changed_at = Some(now);
+        }
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        self.changed_at
+            .is_some_and(|changed| now.saturating_duration_since(changed) >= AUTOMATIC_QUIET)
+            && self.eligible_at.is_none_or(|eligible| now >= eligible)
+    }
+
+    fn finish(&mut self, now: Instant, unchanged_since_start: bool, result: &Result<Completed>) {
+        match result {
+            Ok(completed) => {
+                if matches!(completed, Completed::Automatic { published: true }) {
+                    self.eligible_at = Some(now + AUTOMATIC_INTERVAL);
+                }
+                if unchanged_since_start {
+                    self.changed_at = None;
+                }
+            }
+            Err(error) if matches!(error.code, ErrorCode::Cancelled | ErrorCode::Busy) => {
+                self.changed_at = Some(now);
+            }
+            Err(_) => self.eligible_at = Some(now + AUTOMATIC_INTERVAL),
+        }
     }
 }
 
@@ -107,6 +150,9 @@ fn stale() -> OperationError {
 }
 
 pub(super) enum Operation {
+    Automatic {
+        created: u64,
+    },
     Export {
         destination: PathBuf,
         created: u64,
@@ -119,12 +165,13 @@ pub(super) enum Operation {
     },
 }
 enum Completed {
+    Automatic { published: bool },
     Exported,
     Inspected(Arc<crate::backup::RestoreInspection>),
     RestoreValidated(Arc<crate::backup::RestoreInspection>),
 }
 pub(super) struct BackupJob {
-    id: CommandId,
+    id: Option<CommandId>,
     witness: Witness,
     control: Arc<Control>,
     ready: mpsc::Receiver<()>,
@@ -133,12 +180,21 @@ pub(super) struct BackupJob {
     rejected: Option<OperationError>,
 }
 impl BackupJob {
-    fn spawn(root: PathBuf, id: CommandId, witness: Witness, operation: Operation) -> Result<Self> {
+    pub(super) fn user_requested(&self) -> bool {
+        self.id.is_some()
+    }
+
+    fn spawn(
+        root: PathBuf,
+        id: Option<CommandId>,
+        witness: Witness,
+        operation: Operation,
+    ) -> Result<Self> {
         Self::spawn_with(root, id, witness, operation, |_, _| Ok(()))
     }
     fn spawn_with(
         root: PathBuf,
-        id: CommandId,
+        id: Option<CommandId>,
         witness: Witness,
         operation: Operation,
         hook: impl Fn(Phase, &Control) -> Result<()> + Send + 'static,
@@ -151,31 +207,42 @@ impl BackupJob {
             .name("openwave-backup".into())
             .spawn(move || {
                 let check = || stopping.check();
+                let grant = || {
+                    hook(Phase::Prepared, &stopping)?;
+                    ready_send.send(()).map_err(|_| cancelled())?;
+                    loop {
+                        // The actor grants this coherent snapshot before signalling
+                        // us. Cancellation after the grant cannot retract it.
+                        stopping.check_preparing()?;
+                        match approval.recv_timeout(Duration::from_millis(10)) {
+                            Ok(()) => break,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(cancelled()),
+                        }
+                    }
+                    hook(Phase::Approved, &stopping)
+                };
                 hook(Phase::Preparing, &stopping)?;
                 check()?;
                 match operation {
+                    Operation::Automatic { created } => {
+                        let Some(prepared) =
+                            crate::backup::history::prepare(&root, created, &check)?
+                        else {
+                            return Ok(Completed::Automatic { published: false });
+                        };
+                        grant()?;
+                        prepared.publish()?;
+                        hook(Phase::Published, &stopping)?;
+                        Ok(Completed::Automatic { published: true })
+                    }
                     Operation::Export {
                         destination,
                         created,
                     } => {
                         let prepared =
                             crate::backup::prepare_export(&root, &destination, created, &check)?;
-                        hook(Phase::Prepared, &stopping)?;
-                        ready_send.send(()).map_err(|_| cancelled())?;
-                        loop {
-                            // The actor grants this coherent snapshot before
-                            // signalling us. Cancellation after that grant must
-                            // not retract it while its worker is being drained.
-                            stopping.check_preparing()?;
-                            match approval.recv_timeout(Duration::from_millis(10)) {
-                                Ok(()) => break,
-                                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                                    return Err(cancelled());
-                                }
-                            }
-                        }
-                        hook(Phase::Approved, &stopping)?;
+                        grant()?;
                         prepared.publish()?;
                         hook(Phase::Published, &stopping)?;
                         Ok(Completed::Exported)
@@ -246,18 +313,38 @@ impl Controller {
                 "Close the live plugin editor before working with a backup",
             ));
         }
-        if self.backup_job.is_some() {
-            return Err(OperationError::new(
-                ErrorCode::Busy,
-                "A backup operation is already running",
-            ));
-        }
         if !self.pending.is_empty() {
             return Err(OperationError::new(
                 ErrorCode::Busy,
                 "Finish pending control edits before working with a backup",
             ));
         }
+        if self.automatic_backups.deferred.is_some()
+            || self
+                .backup_job
+                .as_ref()
+                .is_some_and(BackupJob::user_requested)
+        {
+            return Err(OperationError::new(
+                ErrorCode::Busy,
+                "A backup operation is already running",
+            ));
+        }
+        if let Some(job) = &self.backup_job {
+            // A manual request takes precedence over unapproved automatic work.
+            // An already approved archive must finish while we retain the lease.
+            if !job.control.committing() {
+                job.control.cancel();
+            }
+            self.automatic_backups.deferred = Some((id, operation));
+        } else {
+            self.launch_backup(Some(id), operation)?;
+        }
+        self.requests.get_mut(&id).expect("accepted backup").waiting = true;
+        Ok(())
+    }
+
+    fn launch_backup(&mut self, id: Option<CommandId>, operation: Operation) -> Result<()> {
         let root = self
             .store
             .matrix
@@ -280,14 +367,70 @@ impl Controller {
         #[cfg(not(test))]
         let job = BackupJob::spawn(root, id, Witness::capture(self), operation)?;
         self.backup_job = Some(job);
-        self.requests.get_mut(&id).expect("accepted backup").waiting = true;
         Ok(())
     }
+
+    pub(super) fn poll_automatic_backups(&mut self, now: Instant) {
+        if self.frozen {
+            return;
+        }
+        if self.backup_job.is_none()
+            && let Some((id, operation)) = self.automatic_backups.deferred.take()
+        {
+            if let Err(error) = self.start_backup(id, operation) {
+                self.finish_backup_failure(id, error);
+            }
+            return;
+        }
+        let witness = Witness::capture(self);
+        self.automatic_backups.observe(witness, now);
+        if !self.automatic_backups.due(now)
+            || self.backup_job.is_some()
+            || self.plugin_editor.is_some()
+            || !self.pending.is_empty()
+            || !self.store.preferences.writable()
+        {
+            return;
+        }
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| OperationError::invalid("System clock is before the Unix epoch"))
+            .and_then(|time| {
+                self.launch_backup(
+                    None,
+                    Operation::Automatic {
+                        created: time.as_secs(),
+                    },
+                )
+            });
+        if let Err(error) = started {
+            self.finish_automatic_backup(now, true, Err(error));
+        }
+    }
+
     pub(super) fn cancel_backup(&mut self) {
         if let Some(job) = &self.backup_job {
             job.control.cancel();
         }
+        if let Some((id, _)) = self.automatic_backups.deferred.take() {
+            self.finish(id, CommandOutcome::Cancelled);
+        }
     }
+
+    pub(super) fn user_backup_pending(&self) -> bool {
+        self.automatic_backups.deferred.is_some()
+            || self
+                .backup_job
+                .as_ref()
+                .is_some_and(BackupJob::user_requested)
+    }
+
+    fn backup_invalidated(&self, job: &BackupJob) -> bool {
+        !self.pending.is_empty()
+            || !job.witness.matches(self)
+            || (!job.user_requested() && self.plugin_editor.is_some())
+    }
+
     pub(super) fn poll_backup(&mut self) {
         let Some(mut job) = self.backup_job.take() else {
             return;
@@ -295,9 +438,7 @@ impl Controller {
         if !job.control.committing() {
             if self.frozen {
                 job.control.cancel();
-            } else if job.rejected.is_none()
-                && (!self.pending.is_empty() || !job.witness.matches(self))
-            {
+            } else if job.rejected.is_none() && self.backup_invalidated(&job) {
                 job.rejected = Some(stale());
                 job.control.cancel();
             }
@@ -308,7 +449,7 @@ impl Controller {
         if job.ready.try_recv().is_ok() && job.rejected.is_none() {
             if self.frozen {
                 job.control.cancel();
-            } else if !self.pending.is_empty() || !job.witness.matches(self) {
+            } else if self.backup_invalidated(&job) {
                 job.rejected = Some(stale());
                 job.control.cancel();
             } else if let Some(approve) = job.approve.take() {
@@ -336,7 +477,7 @@ impl Controller {
             self.backup_job = Some(job);
             return;
         }
-        let result = job
+        let mut result = job
             .thread
             .take()
             .unwrap()
@@ -346,21 +487,21 @@ impl Controller {
             if self.frozen
                 || job.control.cancelled.load(Ordering::Acquire) && job.rejected.is_none()
             {
-                self.finish(job.id, CommandOutcome::Cancelled);
-                return;
-            }
-            if let Some(error) = job.rejected.take() {
-                self.finish_backup_failure(job.id, error);
-                return;
-            }
-            if !self.pending.is_empty() || !job.witness.matches(self) {
-                self.finish_backup_failure(job.id, stale());
-                return;
+                result = Err(cancelled());
+            } else if let Some(error) = job.rejected.take() {
+                result = Err(error);
+            } else if self.backup_invalidated(&job) {
+                result = Err(stale());
             }
         }
+        let Some(id) = job.id else {
+            let unchanged_since_start = job.witness.matches(self);
+            self.finish_automatic_backup(Instant::now(), unchanged_since_start, result);
+            return;
+        };
         match result {
-            Ok(Completed::Exported) => self.finish(
-                job.id,
+            Ok(Completed::Automatic { .. } | Completed::Exported) => self.finish(
+                id,
                 CommandOutcome::Applied {
                     revision: self.view.revision,
                 },
@@ -369,21 +510,33 @@ impl Controller {
                 let _ = self
                     .events
                     .completions
-                    .try_send(RuntimeEvent::BackupInspected {
-                        id: job.id,
-                        inspection,
-                    });
+                    .try_send(RuntimeEvent::BackupInspected { id, inspection });
                 self.finish(
-                    job.id,
+                    id,
                     CommandOutcome::Applied {
                         revision: self.view.revision,
                     },
                 );
             }
             Ok(Completed::RestoreValidated(inspection)) => {
-                self.shutdown(job.id, None, Some(inspection))
+                self.shutdown(id, None, Some(inspection))
             }
-            Err(error) => self.finish_backup_failure(job.id, error),
+            Err(error) => self.finish_backup_failure(id, error),
+        }
+    }
+
+    fn finish_automatic_backup(
+        &mut self,
+        now: Instant,
+        unchanged_since_start: bool,
+        result: Result<Completed>,
+    ) {
+        self.automatic_backups
+            .finish(now, unchanged_since_start, &result);
+        match result {
+            Ok(_) => self.clear_issue("automatic-backup"),
+            Err(error) if matches!(error.code, ErrorCode::Cancelled | ErrorCode::Busy) => {}
+            Err(error) => self.issue("automatic-backup", error),
         }
     }
     fn finish_backup_failure(&mut self, id: CommandId, error: OperationError) {
@@ -445,6 +598,10 @@ mod tests {
     }
     impl Fixture {
         fn new(phase: Phase) -> Self {
+            Self::with_automatic_due(phase, false)
+        }
+
+        fn with_automatic_due(phase: Phase, automatic_due: bool) -> Self {
             let root = tempfile::tempdir().unwrap();
             let lease = crate::backup::restore::ConfigurationLease::acquire(root.path()).unwrap();
             let store = ConfigStore::load(root.path());
@@ -493,6 +650,12 @@ mod tests {
                 }
                 Ok(())
             }));
+            if automatic_due {
+                let witness = Witness::capture(&controller);
+                controller
+                    .automatic_backups
+                    .observe(witness, Instant::now() - AUTOMATIC_QUIET);
+            }
             let actor = std::thread::spawn(move || {
                 let _lease = lease;
                 controller.run(receive);
@@ -600,6 +763,78 @@ mod tests {
             let _ = self.handle.submit(AppCommand::Shutdown);
             let _ = self.handle.wait_stopped();
         }
+    }
+
+    #[test]
+    fn automatic_backups_follow_durable_changes_and_wait_for_a_quiet_interval() {
+        let start = Instant::now();
+        let original = Witness {
+            stores: std::array::from_fn(|_| Arc::new(())),
+            soundboard: Some(Arc::new(())),
+        };
+        let mut schedule = AutomaticBackups::default();
+        schedule.observe(original.clone(), start);
+        assert!(!schedule.due(start));
+
+        let startup = start + AUTOMATIC_QUIET;
+        assert!(schedule.due(startup));
+        schedule.finish(
+            startup,
+            true,
+            &Ok(Completed::Automatic { published: false }),
+        );
+        assert!(!schedule.due(startup));
+
+        let changed_at = startup + Duration::from_secs(8);
+        let mut updated = original.clone();
+        updated.soundboard = Some(Arc::new(()));
+        schedule.observe(updated.clone(), changed_at);
+        assert!(!schedule.due(startup + AUTOMATIC_QUIET));
+        let first = changed_at + AUTOMATIC_QUIET;
+        assert!(schedule.due(first));
+
+        // A newer change while the approved archive is publishing remains
+        // dirty even though this successful result advances the pacing limit.
+        let mut newer = updated;
+        newer.stores[2] = Arc::new(());
+        schedule.observe(newer.clone(), first);
+        schedule.finish(first, false, &Ok(Completed::Automatic { published: true }));
+        assert!(!schedule.due(first + AUTOMATIC_QUIET));
+        let second = first + AUTOMATIC_INTERVAL;
+        assert!(schedule.due(second));
+        schedule.finish(second, true, &Ok(Completed::Automatic { published: true }));
+        schedule.observe(newer, second + AUTOMATIC_INTERVAL);
+        assert!(!schedule.due(second + AUTOMATIC_INTERVAL));
+    }
+
+    #[test]
+    fn manual_export_takes_priority_over_unapproved_automatic_backup() {
+        let mut f = Fixture::with_automatic_due(Phase::Preparing, true);
+        f.wait_held();
+        let manual = f.submit(f.command(0));
+        let reconnect = f.submit(AppCommand::Reconnect);
+        assert!(matches!(
+            f.outcome(reconnect),
+            CommandOutcome::Applied { .. }
+        ));
+        f.unfinished(manual);
+        assert!(!f.root.path().join("exported.json").exists());
+
+        f.release();
+        assert!(matches!(f.outcome(manual), CommandOutcome::Applied { .. }));
+        f.exactly_once(manual);
+        assert!(f.root.path().join("exported.json").is_file());
+        let history = crate::backup::history::directory(f.root.path());
+        assert!(
+            !history.exists()
+                || !fs::read_dir(history).unwrap().any(|entry| {
+                    entry
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .ends_with(".json")
+                })
+        );
     }
 
     #[test]

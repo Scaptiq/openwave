@@ -1,5 +1,5 @@
-//! External installed-app acceptance. Backup mutations enter only through the
-//! actual GTK file choosers and confirmation dialog, never a controller seam.
+//! External installed-app acceptance for the production automatic backup timer
+//! and the actual GTK manual backup and restore dialogs.
 use super::*;
 use openwave_core::{
     backup::{CONFIG_FILES, ConfigurationBackup, decode_blob, encode_blob},
@@ -8,7 +8,7 @@ use openwave_core::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs::{File, OpenOptions},
     io::Read,
     os::unix::{fs::MetadataExt, process::CommandExt},
@@ -20,6 +20,10 @@ const ROOT: &str = "/work/config/openwave";
 const EVIDENCE: &str = "/work/evidence";
 const EXPECTED: &str = "/work/evidence/soundboard-backup-expected.json";
 const ARCHIVE: &str = "/work/evidence/soundboard-backup.json";
+const AUTOMATIC_HISTORY: &str = "/work/config/openwave/backup-history/automatic";
+const AUTOMATIC_CHOOSER_TITLE: &str = "Choose an automatic configuration backup";
+const AUTOMATIC_RESULT: &str = "/work/evidence/soundboard-backup-automatic-result.json";
+const PRE_RESTORE_MUSIC_LEVEL: f64 = 0.375;
 const WAV: &str = "/work/backup-original.wav";
 const PNG: &str = "/work/backup-original.png";
 const NAME: &str = "Backup <b>tone</b> & echo";
@@ -41,11 +45,15 @@ pub(super) fn run(phase: &str) -> Result {
     guarded_root()?;
     match phase {
         "prepare" => prepare(),
+        "automatic" => automatic(),
         "export" => export(),
-        "forget" => forget(),
+        "forget" => forget(false),
+        "automatic-forget" => forget(true),
         "preview-cancel" => preview_cancel(),
-        "restore" => restore(),
-        "verify-offline" => verify_offline(),
+        "restore" => restore(false),
+        "automatic-restore" => restore(true),
+        "verify-offline" => verify_offline(false),
+        "automatic-verify-offline" => verify_offline(true),
         "verify-playback" => verify_playback(),
         _ => Err("Unknown Soundboard backup acceptance phase".into()),
     }
@@ -511,13 +519,17 @@ fn sentinels(expected: &Expected) -> Result {
 }
 
 fn archive(expected: &Expected) -> Result<ConfigurationBackup> {
+    archive_at(Path::new(ARCHIVE), expected)
+}
+
+fn archive_at(path: &Path, expected: &Expected) -> Result<ConfigurationBackup> {
     let archive = ConfigurationBackup::decode(&read_regular(
-        Path::new(ARCHIVE),
+        path,
         openwave_core::backup::MAX_ARCHIVE_BYTES,
     )?)?;
     require(
         archive.schema == 2 && archive.files == expected.files,
-        "Export did not capture the exact five expected configuration files",
+        "Archive does not contain schema 2 and the exact five expected configuration files",
     )?;
     let soundboard = archive
         .soundboard
@@ -527,13 +539,129 @@ fn archive(expected: &Expected) -> Result<ConfigurationBackup> {
         soundboard.library.as_ref() == Some(&serde_json::to_value(&expected.library)?)
             && soundboard.media == expected.media
             && soundboard.artwork == expected.artwork,
-        "Exported Soundboard metadata or exact referenced blobs differ",
+        "Archived Soundboard metadata or exact referenced blobs differ",
     )?;
     require(
-        fs::metadata(ARCHIVE)?.mode() & 0o7777 == 0o600,
-        "Exported backup must be private mode 0600",
+        fs::metadata(path)?.mode() & 0o7777 == 0o600,
+        "Archive must be private mode 0600",
     )?;
     Ok(archive)
+}
+
+fn automatic() -> Result {
+    let expected = expected()?;
+    let history = Path::new(AUTOMATIC_HISTORY);
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(75);
+    let mut examined = HashSet::new();
+    let mut last_mismatch = None;
+    let mut response_times = Vec::new();
+    let path = 'poll: loop {
+        let started_read = Instant::now();
+        public_metadata(&expected, &state("soundboard")?)?;
+        response_times.push(started_read.elapsed().as_millis());
+
+        match fs::symlink_metadata(history) {
+            Ok(metadata) => {
+                require(
+                    metadata.is_dir()
+                        && metadata.uid() == rustix::process::geteuid().as_raw()
+                        && metadata.mode() & 0o7777 == 0o700
+                        && fs::canonicalize(history)? == history,
+                    "Automatic history must be a private directory in the fixture configuration",
+                )?;
+                for entry in fs::read_dir(history)? {
+                    let entry = entry?;
+                    let filename = entry.file_name();
+                    let Some(name) = filename.to_str() else {
+                        continue;
+                    };
+                    if !name.starts_with("openwave-auto-")
+                        || !name.ends_with(".json")
+                        || !examined.insert(filename)
+                    {
+                        continue;
+                    }
+                    let path = entry.path();
+                    match archive_at(&path, &expected) {
+                        Ok(_) => break 'poll path,
+                        Err(error) => last_mismatch = Some(format!("{}: {error}", path.display())),
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        require(
+            Instant::now() < deadline,
+            format!(
+                "Installed app did not create an automatic full backup for the edited Soundboard: {}",
+                last_mismatch
+                    .as_deref()
+                    .unwrap_or("no automatic archives appeared")
+            ),
+        )?;
+        thread::sleep(Duration::from_secs(1));
+    };
+    let elapsed_ms = start.elapsed().as_millis();
+    let started_read = Instant::now();
+    public_metadata(&expected, &state("soundboard")?)?;
+    response_times.push(started_read.elapsed().as_millis());
+
+    let before = current_proof()?;
+    open_automatic_preview(
+        &path,
+        "/work/evidence/soundboard-backup-automatic-chooser-accessibility.json",
+    )?;
+    let shown = tree()?;
+    json_file(
+        "/work/evidence/soundboard-backup-automatic-preview-accessibility.json",
+        &shown,
+    )?;
+    close_preview(&shown)?;
+    require(
+        app_present()? && current_proof()? == before,
+        "Closing the automatic history preview changed the installed app or its configuration",
+    )?;
+    sentinels(&expected)?;
+    json_file(
+        AUTOMATIC_RESULT,
+        &json!({
+            "history_archive": path.strip_prefix(ROOT)?,
+            "schema": 2,
+            "matched_configuration_files": expected.files.len(),
+            "matched_audio_blobs": expected.media.len(),
+            "matched_artwork_blobs": expected.artwork.len(),
+            "waited_ms": elapsed_ms,
+            "completed_state_reads": response_times.len(),
+            "max_state_read_ms": response_times.iter().max(),
+            "initial_history_listing_verified": true,
+            "preview_cancelled_without_changes": true,
+        }),
+    )?;
+    println!("OPENWAVE_SMOKE_SOUNDBOARD_BACKUP_AUTOMATIC");
+    Ok(())
+}
+
+fn restore_archive_path(automatic: bool) -> Result<PathBuf> {
+    if !automatic {
+        return Ok(PathBuf::from(ARCHIVE));
+    }
+    let evidence: Value =
+        serde_json::from_slice(&read_regular(Path::new(AUTOMATIC_RESULT), 8192)?)?;
+    let relative = evidence["history_archive"]
+        .as_str()
+        .ok_or("Automatic history evidence omitted the selected archive")?;
+    let path = Path::new(ROOT).join(relative);
+    require(
+        path.parent() == Some(Path::new(AUTOMATIC_HISTORY))
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("openwave-auto-") && name.ends_with(".json")),
+        "Selected archive is outside the expected automatic history directory",
+    )?;
+    Ok(path)
 }
 
 fn export() -> Result {
@@ -601,10 +729,10 @@ fn export() -> Result {
     Ok(())
 }
 
-fn forget() -> Result {
+fn forget(automatic: bool) -> Result {
     let _lease = offline()?;
     let expected = expected()?;
-    archive(&expected)?;
+    archive_at(&restore_archive_path(automatic)?, &expected)?;
     require(
         library()? == expected.library,
         "Current library changed before offline fixture reset",
@@ -656,7 +784,11 @@ fn forget() -> Result {
     )?;
     sentinels(&expected)?;
     json_file(
-        "/work/evidence/soundboard-backup-forgotten.json",
+        if automatic {
+            "/work/evidence/soundboard-backup-automatic-forgotten.json"
+        } else {
+            "/work/evidence/soundboard-backup-forgotten.json"
+        },
         &json!({"external_originals_absent":true,"managed_originals_absent":true,"decoded_caches_absent":true,"app_bus_owner_absent":true,"configuration_lease_available":true,"sentinels_unchanged":true}),
     )?;
     println!("OPENWAVE_SMOKE_SOUNDBOARD_BACKUP_FORGOTTEN");
@@ -692,10 +824,66 @@ fn originals_absent(expected: &Expected) -> Result {
 fn open_preview() -> Result {
     activate("/com/github/openwave/window/1", "preview-backup", None)?;
     choose_file("Preview configuration backup", ARCHIVE, "Open")?;
+    wait_preview()
+}
+
+fn open_automatic_preview(path: &Path, chooser_evidence: &str) -> Result {
+    let filename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Automatic history archive has no UTF-8 filename")?;
+    activate(
+        "/com/github/openwave/window/1",
+        "restore-automatic-backup",
+        None,
+    )?;
+    let shown = wait_for(
+        "automatic archive in the initial native history chooser",
+        || {
+            let shown = tree()?;
+            let dialog = shown
+                .iter()
+                .position(|node| {
+                    node.visible && node.name == AUTOMATIC_CHOOSER_TITLE && node.role == "dialog"
+                })
+                .ok_or("Native history chooser is not exposed yet")?;
+            require(
+                shown.iter().enumerate().any(|(index, node)| {
+                    node.visible
+                        && node.name.contains(filename)
+                        && common_ancestor(&shown, dialog, index) == Some(dialog)
+                }),
+                format!("Initial history listing does not show {filename}"),
+            )?;
+            Ok(shown)
+        },
+    )?;
+    json_file(chooser_evidence, &shown)?;
+    choose_file(
+        AUTOMATIC_CHOOSER_TITLE,
+        path.to_str().ok_or("Automatic history path is not UTF-8")?,
+        "Open",
+    )?;
+    wait_preview()
+}
+
+fn wait_preview() -> Result {
     wait_for("actual installed backup preview", || {
         let tree = tree()?;
         let _ = preview_button(&tree, "Close")?;
         Ok(())
+    })
+}
+
+fn close_preview(shown: &[Accessible]) -> Result {
+    click_node(&preview_button(shown, "Close")?)?;
+    wait_for("backup preview cancellation", || {
+        require(
+            tree()?
+                .iter()
+                .all(|node| !node.visible || node.name != "Backup preview"),
+            "Backup preview is still open",
+        )
     })
 }
 
@@ -721,15 +909,7 @@ fn preview_cancel() -> Result {
             "/work/evidence/soundboard-backup-preview.png",
         ],
     )?;
-    click_node(&preview_button(&shown, "Close")?)?;
-    wait_for("backup preview cancellation", || {
-        require(
-            tree()?
-                .iter()
-                .all(|node| !node.visible || node.name != "Backup preview"),
-            "Backup preview is still open",
-        )
-    })?;
+    close_preview(&shown)?;
     require(
         current_proof()? == before,
         "Cancelling preview changed configuration or public state",
@@ -748,31 +928,86 @@ fn preview_cancel() -> Result {
     Ok(())
 }
 
-fn restore() -> Result {
+fn music_source_level(files: &BTreeMap<String, Option<Value>>) -> Option<f64> {
+    files.get("sources.json")?.as_ref()?["music"]["level"].as_f64()
+}
+
+fn restore(automatic: bool) -> Result {
     let expected = expected()?;
     originals_absent(&expected)?;
     require(
         library()? == Library::default(),
         "Restore requires the valid empty current fixture",
     )?;
-    open_preview()?;
+    if automatic {
+        let path = restore_archive_path(true)?;
+        archive_at(&path, &expected)?;
+        require(
+            music_source_level(&expected.files)
+                .is_some_and(|level| level != PRE_RESTORE_MUSIC_LEVEL),
+            "Automatic restore fixture must change a different saved Music level",
+        )?;
+        activate(
+            APP_PATH,
+            "set-source-level",
+            Some(&("music", PRE_RESTORE_MUSIC_LEVEL).to_variant().print(true)),
+        )?;
+        wait_for(
+            "live Music level change persisted before automatic restore",
+            || {
+                require(
+                    music_source_level(&config_files()?) == Some(PRE_RESTORE_MUSIC_LEVEL),
+                    "Installed app has not persisted the changed Music level",
+                )
+            },
+        )?;
+        open_automatic_preview(
+            &path,
+            "/work/evidence/soundboard-backup-automatic-restore-chooser-accessibility.json",
+        )?;
+    } else {
+        open_preview()?;
+    }
     let shown = tree()?;
+    if automatic {
+        require(
+            shown.iter().any(|node| {
+                node.visible
+                    && node
+                        .name
+                        .contains("Sources and effects: Replace with backup")
+                    && node
+                        .name
+                        .contains("Soundboard and media: Replace with backup")
+            }),
+            "Automatic restore preview omitted the persisted level and Soundboard changes",
+        )?;
+    }
     json_file(
-        "/work/evidence/soundboard-backup-restore-accessibility.json",
+        if automatic {
+            "/work/evidence/soundboard-backup-automatic-restore-accessibility.json"
+        } else {
+            "/work/evidence/soundboard-backup-restore-accessibility.json"
+        },
         &shown,
     )?;
     originals_absent(&expected)?;
     click_node(&preview_button(&shown, "Restore and close OpenWave")?)?;
     // The shell owns and joins this installed app; this driver does not kill it
     // or start a replacement that could conceal a failed restore lifecycle.
-    println!("OPENWAVE_SMOKE_SOUNDBOARD_BACKUP_RESTORE_CONFIRMED");
+    if automatic {
+        println!("OPENWAVE_SMOKE_SOUNDBOARD_BACKUP_AUTOMATIC_RESTORE_CONFIRMED");
+    } else {
+        println!("OPENWAVE_SMOKE_SOUNDBOARD_BACKUP_RESTORE_CONFIRMED");
+    }
     Ok(())
 }
 
-fn verify_offline() -> Result {
+fn verify_offline(automatic: bool) -> Result {
     let _lease = offline()?;
     let expected = expected()?;
-    let archive = archive(&expected)?;
+    let archive_path = restore_archive_path(automatic)?;
+    let archive = archive_at(&archive_path, &expected)?;
     require(
         config_files()? == archive.files,
         "Restored five configuration files differ from the selected archive",
@@ -796,6 +1031,7 @@ fn verify_offline() -> Result {
         "Restore journal remains after successful installed-app exit",
     )?;
     let mut recovery = Vec::new();
+    let mut changed_recovery = None;
     for entry in fs::read_dir(ROOT)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
@@ -812,18 +1048,49 @@ fn verify_offline() -> Result {
                     == Some(&serde_json::to_value(Library::default())?),
                 "Before-image did not retain the actual empty pre-restore library",
             )?;
+            if music_source_level(&backup.files) == Some(PRE_RESTORE_MUSIC_LEVEL) {
+                require(
+                    changed_recovery.replace(name.clone()).is_none(),
+                    "Several before-images contain the automatic restore's changed Music level",
+                )?;
+            }
             recovery.push(name);
         }
     }
     require(
-        recovery.len() == 1,
-        "Expected one durable pre-restore recovery archive",
+        recovery.len() == if automatic { 2 } else { 1 },
+        "Expected a durable recovery archive for each confirmed restore",
+    )?;
+    require(
+        !automatic || changed_recovery.is_some(),
+        "Automatic restore's before-image omitted the live Music level change",
     )?;
     sentinels(&expected)?;
     require(
         !Path::new(WAV).exists() && !Path::new(PNG).exists(),
         "Offline verification found an external import original",
     )?;
+    if automatic {
+        json_file(
+            "/work/evidence/soundboard-backup-automatic-restore-result.json",
+            &json!({
+                "history_archive": archive_path.strip_prefix(ROOT)?,
+                "app_exited": true,
+                "exact_config_files": true,
+                "exact_library": true,
+                "recreated_audio": true,
+                "recreated_artwork": true,
+                "journal_absent": true,
+                "before_restore_music_level": PRE_RESTORE_MUSIC_LEVEL,
+                "restored_music_level": music_source_level(&archive.files),
+                "automatic_restore_recovery_archive": changed_recovery,
+                "caches_absent": true,
+                "sentinels_unchanged": true,
+            }),
+        )?;
+        println!("OPENWAVE_SMOKE_SOUNDBOARD_BACKUP_AUTOMATIC_RESTORE_VERIFIED");
+        return Ok(());
+    }
     json_file(
         "/work/evidence/soundboard-backup-offline-result.json",
         &json!({"app_exited":true,"exact_config_files":true,"exact_library":true,"exact_media":true,"exact_artwork":true,"png_dimensions":[32,32],"png_rgba":COLOR,"journal_absent":true,"recovery_archives":recovery,"caches_absent":true,"sentinels_unchanged":true}),
@@ -1438,6 +1705,12 @@ fn choose_file(title: &str, path: &str, button: &str) -> Result {
         "/work/evidence/backup-artwork-chooser.png"
     } else if title == "Export new configuration backup" {
         "/work/evidence/backup-export-chooser.png"
+    } else if title == AUTOMATIC_CHOOSER_TITLE {
+        if Path::new("/work/evidence/backup-automatic-chooser.png").exists() {
+            "/work/evidence/backup-automatic-chooser-restore.png"
+        } else {
+            "/work/evidence/backup-automatic-chooser.png"
+        }
     } else if !Path::new("/work/evidence/backup-preview-chooser.png").exists() {
         "/work/evidence/backup-preview-chooser.png"
     } else {
