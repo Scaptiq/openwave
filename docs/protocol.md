@@ -277,8 +277,7 @@ installed-app run 47386266749 at `dd06d94` (18 GTK cases, 21 strict PCM reports)
 The final contrast/width correction at `22345d7` passed full installed run
 47388548376 (18 GTK cases and 21 strict PCM reports) and Nix source run
 47388548183. The final screenshot was inspected: all four readings are legible,
-with no overlap or unnecessary connection/sample-rate line breaks. Physical
-validation remains open.
+with no overlap or unnecessary connection/sample-rate line breaks.
 
 For readback on Windows, `diagnostics/read-mk2-windows.ps1` accepts the optional
 `-IncludeStatus` switch together with the explicit MK.2 vendor-interface path.
@@ -291,7 +290,10 @@ Win32 error 5 (access denied). PnP reported the MK.2 vendor interface present
 and OK; the session was not elevated and `WavelinkSEService` was running.
 These observations do not distinguish permissions from another access
 restriction. No interface was opened, no transfer was submitted, and no service
-was stopped. Physical status/meter readback remains unverified.
+was stopped. On 2026-12-08, the authorized CachyOS probe read status and
+idle meters from firmware 1.0.15, including microphone and headphone presence,
+48 kHz, and the post-DSP USB capture tap. Physical settings writes and acoustic
+validation remain open.
 
 | Bytes | Encoding | Reported meaning |
 |---|---|---|

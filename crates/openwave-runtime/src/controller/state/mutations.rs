@@ -907,6 +907,17 @@ impl Controller {
                 }
                 if let Some(layout) = changes.layout {
                     preferences.layout = layout;
+                    if layout.is_compact() {
+                        preferences.compact_horizontal = layout == MixerLayout::CompactHorizontal;
+                    }
+                }
+                if let Some(view) = changes.compact_view {
+                    if let CompactMixerView::Mix(mix) = &view
+                        && !self.view.desired.mixes.contains_key(mix)
+                    {
+                        return Err(OperationError::invalid("Unknown compact mixer mix"));
+                    }
+                    preferences.compact_view = view;
                 }
                 if let Some(language) = changes.language {
                     preferences.language = language;
@@ -1346,11 +1357,9 @@ impl Controller {
                         .node_name
                         .strip_prefix("alsa_input.usb-")
                         .is_some_and(|name| {
-                            name.starts_with(
-                                openwave_core::profiles::ProfileId::XlrDockMk2
-                                    .profile()
-                                    .capture_serial_prefix,
-                            )
+                            openwave_core::profiles::PROFILES
+                                .iter()
+                                .any(|profile| name.starts_with(profile.capture_serial_prefix))
                         })
             })
             .cloned()

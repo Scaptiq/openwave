@@ -964,6 +964,154 @@ fn single_wave_legacy_send_migrates_and_removed_connected_row_stays_removed() {
 }
 
 #[test]
+fn removing_mk2_capture_keeps_hardware_controls_available_across_replug_and_restart() {
+    let profile = ProfileId::WaveXlrMk2;
+    let firmware = "1.0.15";
+    let serial = "MK2_FIXTURE";
+    let capture_serial = format!("{}{serial}", profile.profile().capture_serial_prefix);
+    let node_name = format!("alsa_input.usb-{capture_serial}-00.analog-stereo");
+    let mut f = Rig::new(json!({}), json!({}), None);
+    let mut state = ConfigBuffer::decode_vendor(profile, &[0; 38], &[0; 2], &[0; 6])
+        .unwrap()
+        .with_firmware(firmware)
+        .state();
+    let status = Observation::Known(openwave_core::hardware_status::Status {
+        microphone_connected: true,
+        headphones_connected: true,
+        sample_rate_hz: 48_000,
+        storing_settings: false,
+        microphone_detection_raw: 12,
+    });
+    state.hardware_status = Some(status.clone());
+    let mut mk2 = unit(3, serial, false);
+    mk2.id.profile = profile;
+    mk2.id.bus = 2;
+    mk2.info.firmware = firmware.into();
+    mk2.state = Observation::Known(state.clone());
+    f.incoming.send(BackendEvent::Unit(mk2.clone())).unwrap();
+    let mut capture = capture(&node_name, Some(&capture_serial), Some(false));
+    f.graph(vec![capture.clone()], IndexMap::new());
+    f.barrier("mk2-capture-bound");
+    let snapshot = f.handle.snapshot();
+    assert_eq!(snapshot.selected_unit, Some(mk2.id));
+    assert_eq!(snapshot.units[0].desired_mute, Some(false));
+    let input = snapshot
+        .desired
+        .sources
+        .values()
+        .find(|row| row.node_name == node_name)
+        .expect("MK.2 capture is offered automatically")
+        .id
+        .clone();
+    let personal = MixId::new("personal").unwrap();
+    f.apply(AppCommand::SetCell {
+        source: input.clone(),
+        mix: personal,
+        level: 0.5,
+        muted: false,
+        timing: EditTiming::Immediate,
+    });
+
+    f.apply(AppCommand::RemoveSource {
+        source: input.clone(),
+    });
+    f.graph(vec![capture.clone()], IndexMap::new());
+    f.barrier("mk2-still-connected");
+    let snapshot = f.handle.snapshot();
+    assert!(!snapshot.desired.sources.contains_key(&input));
+    assert!(
+        !snapshot
+            .desired
+            .matrix
+            .cells
+            .contains_key(&format!("{input}.personal"))
+    );
+    assert_eq!(snapshot.captures.as_slice(), [capture.clone()]);
+    assert_eq!(snapshot.selected_unit, Some(mk2.id));
+    assert_eq!(snapshot.units[0].desired_mute, None);
+    assert_eq!(snapshot.units[0].state.known(), Some(&state));
+
+    f.incoming.send(BackendEvent::UnitRetired(mk2.id)).unwrap();
+    f.graph(vec![], IndexMap::new());
+    f.barrier("mk2-unplugged");
+    assert_eq!(f.handle.snapshot().selected_unit, None);
+    mk2.id.address += 1;
+    mk2.id.incarnation += 1;
+    capture.identity.object_serial = "mk2-replugged".into();
+    f.incoming.send(BackendEvent::Unit(mk2.clone())).unwrap();
+    f.graph(vec![capture.clone()], IndexMap::new());
+    f.barrier("mk2-replugged");
+    let snapshot = f.handle.snapshot();
+    assert_eq!(snapshot.selected_unit, Some(mk2.id));
+    assert!(
+        snapshot
+            .desired
+            .sources
+            .values()
+            .all(|row| row.node_name != node_name)
+    );
+
+    let sources =
+        serde_json::from_slice(&std::fs::read(f.root.path().join("sources.json")).unwrap())
+            .unwrap();
+    let mixes =
+        serde_json::from_slice(&std::fs::read(f.root.path().join("mixes.json")).unwrap()).unwrap();
+    let preferences = std::fs::read_to_string(f.root.path().join("ui-state.json")).unwrap();
+    drop(f);
+    let mut fresh = Rig::new(sources, mixes, Some(("ui-state.json", &preferences)));
+    fresh
+        .incoming
+        .send(BackendEvent::Unit(mk2.clone()))
+        .unwrap();
+    fresh.graph(vec![capture], IndexMap::new());
+    fresh.barrier("mk2-fresh-controller");
+    let snapshot = fresh.handle.snapshot();
+    let selected = snapshot.selected_unit.unwrap();
+    assert_eq!(mk2.id, selected);
+    assert!(
+        snapshot
+            .preferences
+            .offered_capture_nodes
+            .contains(&node_name)
+    );
+    assert!(
+        snapshot
+            .desired
+            .sources
+            .values()
+            .all(|row| row.node_name != node_name)
+    );
+    assert_eq!(
+        snapshot.units[0].state.known().unwrap().hardware_status,
+        Some(status)
+    );
+
+    let setting = DeviceSetting::HeadphoneDb(-18.25);
+    let command = fresh.submit(AppCommand::SetDeviceSetting {
+        unit: selected,
+        setting,
+        timing: EditTiming::Immediate,
+    });
+    let (job, target, settings) = fresh.device_job();
+    assert_eq!(target, selected);
+    assert_eq!(settings, [setting]);
+    state.hp_volume_db = -18.25;
+    fresh
+        .incoming
+        .send(BackendEvent::DeviceFinished {
+            job,
+            unit: target,
+            result: Ok(state.clone()),
+        })
+        .unwrap();
+    assert!(matches!(
+        fresh.result(command),
+        CommandOutcome::Applied { .. }
+    ));
+    assert_eq!(fresh.handle.snapshot().units[0].state.known(), Some(&state));
+}
+
+#[test]
 fn corrupt_topology_never_creates_routes_or_replaces_original_bytes() {
     let mut f = Rig::new(json!({}), json!({}), Some(("sources.json", "{corrupt")));
     let rejected = f.submit(AppCommand::AddSource {

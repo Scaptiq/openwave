@@ -657,6 +657,22 @@ pub enum MixerLayout {
     CompactHorizontal,
 }
 
+impl MixerLayout {
+    pub const fn is_compact(self) -> bool {
+        matches!(self, Self::CompactVertical | Self::CompactHorizontal)
+    }
+}
+
+/// Selects which faders the compact mixer displays independently of monitoring.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactMixerView {
+    #[default]
+    FollowListening,
+    AllChannels,
+    Mix(MixId),
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Preferences {
     pub width: i32,
@@ -667,6 +683,10 @@ pub struct Preferences {
     pub tray_icon_color: String,
     #[serde(default)]
     pub layout: MixerLayout,
+    #[serde(default)]
+    pub compact_view: CompactMixerView,
+    #[serde(default)]
+    pub compact_horizontal: bool,
     #[serde(default)]
     pub language: LanguagePreference,
     #[serde(default)]
@@ -684,6 +704,8 @@ impl Default for Preferences {
             gain_locked: false,
             tray_icon_color: "white".into(),
             layout: MixerLayout::Matrix,
+            compact_view: CompactMixerView::FollowListening,
+            compact_horizontal: false,
             language: LanguagePreference::System,
             obs: ObsPreferences::default(),
             extra: Map::new(),
@@ -721,6 +743,14 @@ impl Preferences {
         if let Some(value) = map.remove("layout") {
             prefs.layout = serde_json::from_value(value)?;
         }
+        if let Some(value) = map.remove("compact_view") {
+            prefs.compact_view = serde_json::from_value(value)?;
+        }
+        prefs.compact_horizontal = take_bool(
+            &mut map,
+            "compact_horizontal",
+            prefs.layout == MixerLayout::CompactHorizontal,
+        )?;
         if let Some(value) = map.remove("language") {
             prefs.language = serde_json::from_value(value)?;
         }
@@ -740,6 +770,7 @@ pub struct PreferencesEdit {
     pub offered_capture_nodes: Option<Vec<String>>,
     pub tray_icon_color: Option<String>,
     pub layout: Option<MixerLayout>,
+    pub compact_view: Option<CompactMixerView>,
     pub language: Option<LanguagePreference>,
     pub obs: Option<ObsPreferences>,
 }
@@ -1168,5 +1199,50 @@ impl AppSnapshot {
             .map(|(id, peak)| (id, (peak * 10_000.0).round_ties_even() / 10_000.0))
             .collect();
         Ok(serde_json::to_string(&levels)?)
+    }
+}
+
+#[cfg(test)]
+mod preferences_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_layout_sets_the_initial_compact_orientation() {
+        for (layout, horizontal) in [
+            ("matrix", false),
+            ("compact_vertical", false),
+            ("compact_horizontal", true),
+        ] {
+            let preferences = Preferences::from_value(json!({"layout":layout})).unwrap();
+            assert_eq!(preferences.compact_horizontal, horizontal);
+            assert_eq!(preferences.compact_view, CompactMixerView::FollowListening);
+        }
+    }
+
+    #[test]
+    fn compact_preferences_and_unknown_fields_round_trip() {
+        for (view, encoded) in [
+            (CompactMixerView::FollowListening, json!("follow_listening")),
+            (CompactMixerView::AllChannels, json!("all_channels")),
+            (
+                CompactMixerView::Mix(MixId::new("chat").unwrap()),
+                json!({"mix":"chat"}),
+            ),
+        ] {
+            let preferences = Preferences::from_value(json!({
+                "layout": "matrix",
+                "compact_view": encoded,
+                "compact_horizontal": true,
+                "future_preference": {"enabled": true}
+            }))
+            .unwrap();
+            assert_eq!(preferences.compact_view, view);
+            assert!(preferences.compact_horizontal);
+            let saved = serde_json::to_value(&preferences).unwrap();
+            assert_eq!(saved["compact_view"], encoded);
+            assert_eq!(saved["future_preference"], json!({"enabled":true}));
+            assert_eq!(Preferences::from_value(saved).unwrap(), preferences);
+        }
     }
 }

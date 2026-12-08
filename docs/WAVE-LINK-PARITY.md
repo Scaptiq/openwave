@@ -5,6 +5,14 @@ The target remains a usable Linux equivalent with verified Wave XLR MK.2 support
 not just settings-byte compatibility. A passing software test does not establish
 hardware behavior or acoustic equivalence.
 
+## Interface and interaction target
+
+Bring OpenWave's appearance and everyday interactions closer to Wave Link 3.
+Use Wave Link 3 as the reference for visual hierarchy, navigation, mixer and
+compact layouts, and common channel and mix workflows. Keep a distinct
+OpenWave design and a consistent dark theme. Verify the revised workflows in
+the installed Linux application.
+
 ## Current status
 
 The Soundboard release passed all 45 isolated GTK cases and the complete
@@ -1963,5 +1971,46 @@ frequencies and RMS levels. An earlier run at
 `target/evidence/wavecast-desktop-five-lane.Ur1sGD`, without mixer requests,
 recorded 256-frame gaps on the PipeWire graph and sustained 120-frame gaps on
 one receiver lane. On the latter direction all sent packets were accounted
-for by the receiver's accepted and discarded counters. Recovery from the
-receiver timing condition and the graph gaps remains open.
+for by the receiver's accepted and discarded counters.
+
+## Wave Cast receiver recovery — 2026-12-08
+
+Per-lane counters separated receiver sequence failures from gaps downstream in
+the PCM graph. In `target/evidence/wavecast-desktop-five-lane.Z71d8W`, a lane
+rejected 1,429 packets ahead of its receive window and recorded zero late
+packets. The receiver can now restart from fresh PCM after repeated overflows
+near that window edge. It can also rebuild its lead when several distinct
+packets miss their deadlines and then arrive late. Both paths preserve the
+sequence floor and use bounded preroll.
+
+The final CachyOS build passed all 20 channel measurements in the five-mix
+audio smoke at `target/evidence/wavecast-desktop-five-lane.JpUTNU`.
+On the isolated loopback, adding 35 ms (`wavecast-media-delay.s2UmXC`) and
+removing 85 ms of delay (`wavecast-media-delay.BC1i4K`) triggered receiver
+recovery. All four checks in each recorded window passed with zero silent
+frames there. The final installed transport and remote mixer run at
+`target/evidence/wavecast-installed-ui.cB4Sj9` passed as well. Diagnosing the
+separate 256-frame PipeWire graph gaps remains open.
+
+## Compact mixer workflow and MK.2 capture discovery
+
+The window header now switches directly between the matrix and compact mixer
+and reopens the last compact orientation. In the compact mixer, **All channels**
+controls input levels and mutes, a named mix shows its own sends and master,
+and **Follow listening mix** follows the monitor selection. Choosing an
+editing scope leaves the monitor route intact. Both selection and orientation
+persist, including migration of older horizontal layouts.
+
+Native GTK acceptance at `target/evidence/compact-mixer.3qTrsM` checked both
+orientations at a compact window size, control targeting, meter refresh, the
+header shortcut, and live English/German localization. The workflow reference
+is [the Wave Link 3 software overview](https://www.elgato.com/us/en/explorer/products/wave/wave-link-3-0-software-overview/).
+The final installed Linux build also passed the Wave Cast and remote-mixing
+smoke at `target/evidence/wavecast-installed-ui.nL72dp`.
+
+Capture discovery now uses the supported device profiles, including Wave XLR
+MK.2. The Linux controller fixture verifies that the MK.2 capture is offered
+automatically. After intentional removal, the mixer row stays removed through
+replug and restart, while the unit remains available for status and verified
+headphone setting commands. The separate physical acceptance recorded above
+covers authorized readback at rest.

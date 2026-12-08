@@ -40,8 +40,9 @@ struct MatrixState {
     listening_mix: gtk::DropDown,
     listening_output: gtk::DropDown,
     smart_switch_badge: gtk::Label,
-    add_source_compact: gtk::Button,
     layout_selector: gtk::DropDown,
+    compact_scope: gtk::DropDown,
+    compact_scope_entries: RefCell<Vec<(CompactMixerView, String)>>,
     listening_mix_entries: RefCell<Vec<(MixId, String)>>,
     listening_output_entries: RefCell<Vec<(String, String)>>,
     icons: Rc<Icons>,
@@ -53,7 +54,7 @@ struct MatrixState {
     cells: RefCell<HashMap<(SourceId, MixId), Fader>>,
     source_order: RefCell<Vec<SourceId>>,
     mix_order: RefCell<Vec<MixId>>,
-    compact_key: RefCell<Option<(MixerLayout, MixId, Vec<SourceId>, bool)>>,
+    compact_key: RefCell<Option<(MixerLayout, Option<MixId>, Vec<SourceId>)>>,
     compact_rows: RefCell<HashMap<SourceId, CompactChannelStrip>>,
     compact_master: RefCell<Option<CompactMasterStrip>>,
 }
@@ -218,8 +219,6 @@ impl MatrixView {
         listening_toolbar.append(&spacer);
         let add_source_compact = gtk::Button::with_label(&tr("matrix-add-source"));
         add_source_compact.add_css_class("openwave-add-source");
-        add_source_compact.set_visible(false);
-        listening_toolbar.append(&add_source_compact);
         let layout_label = gtk::Label::new(Some(&tr("matrix-layout")));
         layout_label.add_css_class("dim-label");
         listening_toolbar.append(&layout_label);
@@ -264,8 +263,28 @@ impl MatrixView {
             .build();
         wrapper.append(&grid);
 
+        let compact_page = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let editing_toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        padding(&editing_toolbar, 12, 4);
+        let editing_label = gtk::Label::new(Some(&tr("matrix-compact-editing")));
+        editing_label.add_css_class("heading");
+        editing_toolbar.append(&editing_label);
+        let compact_scope = gtk::DropDown::from_strings(&[]);
+        compact_scope.set_widget_name("compact-scope");
+        compact_scope.set_size_request(168, -1);
+        compact_scope.update_property(&[gtk::accessible::Property::Label(&tr(
+            "matrix-compact-scope",
+        ))]);
+        editing_toolbar.append(&compact_scope);
+        let editing_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        editing_spacer.set_hexpand(true);
+        editing_toolbar.append(&editing_spacer);
+        editing_toolbar.append(&add_source_compact);
+        compact_page.append(&editing_toolbar);
+
         let compact_root = gtk::Box::new(gtk::Orientation::Vertical, 8);
         compact_root.set_widget_name("compact-view");
+        compact_root.set_vexpand(true);
         padding(&compact_root, 12, 8);
         let compact_scroll = gtk::ScrolledWindow::builder()
             .vexpand(true)
@@ -279,7 +298,8 @@ impl MatrixView {
         compact_root.append(&compact_separator);
         let compact_master_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
         compact_root.append(&compact_master_slot);
-        stack.add_named(&compact_root, Some("compact"));
+        compact_page.append(&compact_root);
+        stack.add_named(&compact_page, Some("compact"));
         stack.set_visible_child_name("matrix");
 
         let state = Rc::new(MatrixState {
@@ -295,8 +315,9 @@ impl MatrixView {
             listening_mix,
             listening_output,
             smart_switch_badge,
-            add_source_compact: add_source_compact.clone(),
             layout_selector,
+            compact_scope,
+            compact_scope_entries: RefCell::new(Vec::new()),
             listening_mix_entries: RefCell::new(Vec::new()),
             listening_output_entries: RefCell::new(Vec::new()),
             icons,
@@ -363,6 +384,32 @@ impl MatrixView {
                         (state.submit)(AppCommand::SetPreferences {
                             changes: PreferencesEdit {
                                 layout: Some(layout),
+                                ..PreferencesEdit::default()
+                            },
+                        });
+                    }
+                });
+        }
+        {
+            let weak = Rc::downgrade(&state);
+            state
+                .compact_scope
+                .connect_selected_notify(move |selector| {
+                    let Some(state) = weak.upgrade() else { return };
+                    if state.updating.get() {
+                        return;
+                    }
+                    let view = state
+                        .compact_scope_entries
+                        .borrow()
+                        .get(selector.selected() as usize)
+                        .map(|(view, _)| view.clone());
+                    if let Some(view) = view
+                        && state.latest.borrow().preferences.compact_view != view
+                    {
+                        (state.submit)(AppCommand::SetPreferences {
+                            changes: PreferencesEdit {
+                                compact_view: Some(view),
                                 ..PreferencesEdit::default()
                             },
                         });
@@ -442,7 +489,8 @@ impl MatrixView {
     pub fn render(&self, snapshot: Arc<AppSnapshot>) {
         let previous = self.state.latest.replace(snapshot.clone());
         let desired_changed = !Arc::ptr_eq(&previous.desired, &snapshot.desired);
-        let layout_changed = previous.preferences.layout != snapshot.preferences.layout;
+        let layout_changed = previous.preferences.layout != snapshot.preferences.layout
+            || previous.preferences.compact_view != snapshot.preferences.compact_view;
         let data_changed = desired_changed
             || layout_changed
             || !Arc::ptr_eq(&previous.pending_cells, &snapshot.pending_cells)
@@ -538,8 +586,6 @@ impl MatrixState {
         if self.layout_selector.selected() != layout_index {
             self.layout_selector.set_selected(layout_index);
         }
-        self.add_source_compact
-            .set_visible(snapshot.preferences.layout != MixerLayout::Matrix);
         self.stack
             .set_visible_child_name(if snapshot.preferences.layout == MixerLayout::Matrix {
                 "matrix"
@@ -659,20 +705,23 @@ impl MatrixState {
             }
             return;
         }
-        let listening_mix = snapshot
-            .desired
-            .matrix
-            .smart_switch()
-            .map(|policy| policy.listening_mix)
-            .ok()
-            .filter(|id| snapshot.desired.mixes.contains_key(id))
-            .or_else(|| snapshot.desired.mixes.keys().next().cloned())
-            .unwrap_or_else(|| MixId::new("personal").expect("default mix id"));
+        let scope = self.render_compact_scope(snapshot);
+        let editing_mix = match scope {
+            CompactMixerView::AllChannels => None,
+            CompactMixerView::Mix(id) => Some(id),
+            CompactMixerView::FollowListening => snapshot
+                .desired
+                .matrix
+                .smart_switch()
+                .ok()
+                .map(|policy| policy.listening_mix)
+                .filter(|id| snapshot.desired.mixes.contains_key(id))
+                .or_else(|| snapshot.desired.mixes.keys().next().cloned()),
+        };
         let source_order: Vec<_> = snapshot.desired.sources.keys().cloned().collect();
-        let mix_exists = snapshot.desired.mixes.contains_key(&listening_mix);
-        let key = (layout, listening_mix.clone(), source_order, mix_exists);
+        let key = (layout, editing_mix.clone(), source_order);
         if self.compact_key.borrow().as_ref() != Some(&key) {
-            self.rebuild_compact(snapshot, layout, &listening_mix);
+            self.rebuild_compact(snapshot, layout, editing_mix.as_ref());
             *self.compact_key.borrow_mut() = Some(key);
         }
 
@@ -686,6 +735,7 @@ impl MatrixState {
         )
         .unwrap_or_default();
 
+        let muted_label = tr("matrix-muted");
         for (id, strip) in self.compact_rows.borrow().iter() {
             if let Some(source) = snapshot.desired.sources.get(id) {
                 strip.title.set_label(&source.name);
@@ -705,7 +755,7 @@ impl MatrixState {
                 let display_status = if !status_text.is_empty() {
                     status_text
                 } else if source.muted {
-                    "Input muted"
+                    muted_label.as_str()
                 } else {
                     ""
                 };
@@ -714,14 +764,18 @@ impl MatrixState {
                 css(&strip.widget, "openwave-source-waiting", waiting);
                 css(&strip.widget, "openwave-muted", source.muted);
                 css(&strip.title, "dim-label", !available);
-                let cell_key = format!("{id}.{listening_mix}");
-                let committed = snapshot.desired.matrix.cells.get(&cell_key);
-                if let Some(level) = snapshot.pending_cells.get(&cell_key).or(committed) {
-                    strip
-                        .fader
-                        .render(level.volume, level.muted || level.volume == 0.0);
+                if let Some(mix) = &editing_mix {
+                    let cell_key = format!("{id}.{mix}");
+                    let committed = snapshot.desired.matrix.cells.get(&cell_key);
+                    if let Some(level) = snapshot.pending_cells.get(&cell_key).or(committed) {
+                        strip
+                            .fader
+                            .render(level.volume, level.muted || level.volume == 0.0);
+                    } else {
+                        strip.fader.render(0.0, true);
+                    }
                 } else {
-                    strip.fader.render(0.0, true);
+                    strip.fader.render(source.level, source.muted);
                 }
                 strip.fx.render(
                     snapshot
@@ -734,14 +788,14 @@ impl MatrixState {
             }
         }
 
-        if let Some(master) = self.compact_master.borrow().as_ref() {
-            if let Some(mix) = snapshot.desired.mixes.get(&listening_mix) {
+        if let (Some(master), Some(id)) = (self.compact_master.borrow().as_ref(), &editing_mix) {
+            if let Some(mix) = snapshot.desired.mixes.get(id) {
                 master.title.set_label(&mix.name);
                 master.title.set_tooltip_text(Some(&mix.name));
                 if previous
                     .desired
                     .mixes
-                    .get(&listening_mix)
+                    .get(id)
                     .is_some_and(|old| old.icon_name != mix.icon_name)
                 {
                     while let Some(child) = master.icon.first_child() {
@@ -749,24 +803,56 @@ impl MatrixState {
                     }
                     master.icon.append(&self.icons.image(&mix.icon_name, 22));
                 }
-                let level = snapshot.desired.matrix.volumes.get(&listening_mix);
+                let level = snapshot.desired.matrix.volumes.get(id);
                 master.fader.render(
                     level.map(|m| m.volume).unwrap_or(1.0),
                     level.is_some_and(|m| m.muted),
                 );
-                let (description, _) =
-                    mix_output_summary(&listening_mix, snapshot, &output_assignments);
+                let (description, _) = mix_output_summary(id, snapshot, &output_assignments);
                 master.output.set_label(&description);
                 master.output.set_tooltip_text(Some(&description));
             }
         }
     }
 
+    fn render_compact_scope(&self, snapshot: &AppSnapshot) -> CompactMixerView {
+        let mut entries = vec![(CompactMixerView::AllChannels, tr("matrix-compact-all"))];
+        if !snapshot.desired.mixes.is_empty() {
+            entries.push((
+                CompactMixerView::FollowListening,
+                tr("matrix-compact-follow"),
+            ));
+            entries.extend(
+                snapshot
+                    .desired
+                    .mixes
+                    .iter()
+                    .map(|(id, mix)| (CompactMixerView::Mix(id.clone()), mix.name.clone())),
+            );
+        }
+        let view = &snapshot.preferences.compact_view;
+        let selected = entries
+            .iter()
+            .position(|(item, _)| item == view)
+            .unwrap_or_else(|| usize::from(entries.len() > 1));
+        let effective = entries[selected].0.clone();
+        if *self.compact_scope_entries.borrow() != entries {
+            let labels: Vec<_> = entries.iter().map(|(_, label)| label.as_str()).collect();
+            self.compact_scope
+                .set_model(Some(&gtk::StringList::new(&labels)));
+            *self.compact_scope_entries.borrow_mut() = entries;
+        }
+        if self.compact_scope.selected() != selected as u32 {
+            self.compact_scope.set_selected(selected as u32);
+        }
+        effective
+    }
+
     fn rebuild_compact(
         self: &Rc<Self>,
         snapshot: &AppSnapshot,
         layout: MixerLayout,
-        listening_mix: &MixId,
+        editing_mix: Option<&MixId>,
     ) {
         while let Some(child) = self.compact_channels.first_child() {
             self.compact_channels.remove(&child);
@@ -776,6 +862,9 @@ impl MatrixState {
         }
         self.compact_rows.borrow_mut().clear();
         *self.compact_master.borrow_mut() = None;
+        let editing_mix = editing_mix.and_then(|id| snapshot.desired.mixes.get(id));
+        self.compact_separator.set_visible(editing_mix.is_some());
+        self.compact_master_slot.set_visible(editing_mix.is_some());
 
         let horizontal = layout == MixerLayout::CompactHorizontal;
         self.compact_root.set_orientation(if horizontal {
@@ -809,13 +898,13 @@ impl MatrixState {
             self.compact_channels.append(&empty);
         } else {
             for (id, source) in &snapshot.desired.sources {
-                let strip = self.build_compact_channel(source, listening_mix, horizontal);
+                let strip = self.build_compact_channel(source, editing_mix, horizontal);
                 self.compact_channels.append(&strip.widget);
                 self.compact_rows.borrow_mut().insert(id.clone(), strip);
             }
         }
 
-        if let Some(mix) = snapshot.desired.mixes.get(listening_mix) {
+        if let Some(mix) = editing_mix {
             let (widget, master) = self.build_compact_master(mix, horizontal);
             self.compact_master_slot.append(&widget);
             *self.compact_master.borrow_mut() = Some(master);
@@ -825,7 +914,7 @@ impl MatrixState {
     fn build_compact_channel(
         self: &Rc<Self>,
         source: &Source,
-        listening_mix: &MixId,
+        editing_mix: Option<&Mix>,
         horizontal: bool,
     ) -> CompactChannelStrip {
         let orientation = if horizontal {
@@ -863,32 +952,43 @@ impl MatrixState {
         };
         let fader = Fader::new_with_orientation(
             fader_orientation,
-            false,
-            &format!("{} level in {}", source.name, listening_mix),
+            editing_mix.is_none() && source.kind == SourceKind::Device,
+            &match editing_mix {
+                Some(mix) => tr_args(
+                    "matrix-compact-send-level",
+                    &[("source", &source.name), ("mix", &mix.name)],
+                ),
+                None => tr_args("matrix-compact-source-level", &[("source", &source.name)]),
+            },
         );
-        fader
-            .scale
-            .set_widget_name(&format!("compact-send-{}", source.id));
-        let (sid, mid, weak) = (
-            source.id.clone(),
-            listening_mix.clone(),
-            Rc::downgrade(self),
-        );
-        fader.connect_changed(LevelMute::FollowLevel, move |change| {
-            if let Some(state) = weak.upgrade() {
-                let (level, muted, timing) = match change {
-                    FaderChange::Level { level, muted } => (level, muted, EditTiming::Debounced),
-                    FaderChange::Mute { level, muted } => (level, muted, EditTiming::Immediate),
-                };
-                (state.submit)(AppCommand::SetCell {
-                    source: sid.clone(),
-                    mix: mid.clone(),
-                    level,
-                    muted,
-                    timing,
-                });
-            }
-        });
+        if let Some(mix) = editing_mix {
+            fader
+                .scale
+                .set_widget_name(&format!("compact-send-{}", source.id));
+            let (sid, mid, weak) = (source.id.clone(), mix.id.clone(), Rc::downgrade(self));
+            fader.connect_changed(LevelMute::FollowLevel, move |change| {
+                if let Some(state) = weak.upgrade() {
+                    let (level, muted, timing) = match change {
+                        FaderChange::Level { level, muted } => {
+                            (level, muted, EditTiming::Debounced)
+                        }
+                        FaderChange::Mute { level, muted } => (level, muted, EditTiming::Immediate),
+                    };
+                    (state.submit)(AppCommand::SetCell {
+                        source: sid.clone(),
+                        mix: mid.clone(),
+                        level,
+                        muted,
+                        timing,
+                    });
+                }
+            });
+        } else {
+            fader
+                .scale
+                .set_widget_name(&format!("compact-input-{}", source.id));
+            self.bind_source_fader(&fader, source.id.clone());
+        }
 
         let meter = if horizontal {
             let bar = meter(8, 130);
@@ -982,7 +1082,7 @@ impl MatrixState {
         let fader = Fader::new_with_orientation(
             fader_orientation,
             false,
-            &format!("{} master volume", mix.name),
+            &tr_args("matrix-compact-master-level", &[("mix", &mix.name)]),
         );
         fader
             .scale
@@ -1022,7 +1122,7 @@ impl MatrixState {
             strip.append(&fader.widget);
             strip.append(&meter);
             widget.append(&strip);
-            let badge = gtk::Label::new(Some("Listening master"));
+            let badge = gtk::Label::new(Some(&tr("matrix-compact-master")));
             badge.add_css_class("caption");
             badge.add_css_class("dim-label");
             widget.append(&badge);
@@ -1052,6 +1152,24 @@ impl MatrixState {
                 meter_key: format!("mix:{}", mix.id),
             },
         )
+    }
+
+    fn bind_source_fader(self: &Rc<Self>, fader: &Fader, source: SourceId) {
+        let weak = Rc::downgrade(self);
+        fader.connect_changed(LevelMute::Independent, move |change| {
+            if let Some(state) = weak.upgrade() {
+                let command = match change {
+                    FaderChange::Level { level, .. } => AppCommand::SetSourceLevel {
+                        source: source.clone(),
+                        level,
+                    },
+                    FaderChange::Mute { .. } => AppCommand::ToggleSourceMute {
+                        source: source.clone(),
+                    },
+                };
+                (state.submit)(command);
+            }
+        });
     }
 
     fn build_fx_button(
@@ -1242,21 +1360,7 @@ impl MatrixState {
             .set_widget_name(&format!("source-{}-trim", source.id));
         fader.widget.set_hexpand(true);
         controls.append(&fader.widget);
-        let (sid, weak) = (source.id.clone(), Rc::downgrade(self));
-        fader.connect_changed(LevelMute::Independent, move |change| {
-            if let Some(state) = weak.upgrade() {
-                let command = match change {
-                    FaderChange::Level { level, .. } => AppCommand::SetSourceLevel {
-                        source: sid.clone(),
-                        level,
-                    },
-                    FaderChange::Mute { .. } => AppCommand::ToggleSourceMute {
-                        source: sid.clone(),
-                    },
-                };
-                (state.submit)(command);
-            }
-        });
+        self.bind_source_fader(&fader, source.id.clone());
         let meter = meter(56, 8);
         controls.append(&meter);
         let (fx_button, fx) = self.build_fx_button(source, &title);
@@ -2296,7 +2400,7 @@ mod smart_switch_visual_tests {
 
         // Rendering CompactVertical switches container and fader orientation cleanly.
         Arc::make_mut(&mut snapshot.preferences).layout = MixerLayout::CompactVertical;
-        view.render(Arc::new(snapshot));
+        view.render(Arc::new(snapshot.clone()));
         assert_eq!(
             view.state.compact_root.orientation(),
             gtk::Orientation::Vertical
@@ -2308,5 +2412,145 @@ mod smart_switch_visual_tests {
                 .orientation(),
             gtk::Orientation::Horizontal
         );
+
+        let record = MixId::new("record").unwrap();
+        let record_scope = CompactMixerView::Mix(record.clone());
+        let index = view
+            .state
+            .compact_scope_entries
+            .borrow()
+            .iter()
+            .position(|(scope, _)| scope == &record_scope)
+            .unwrap() as u32;
+        submitted.borrow_mut().clear();
+        view.state.compact_scope.set_selected(index);
+        assert!(
+            matches!(submitted.borrow().as_slice(), [AppCommand::SetPreferences {
+            changes: PreferencesEdit { compact_view: Some(CompactMixerView::Mix(mix)), .. }
+        }] if mix == &record)
+        );
+        Arc::make_mut(&mut snapshot.preferences).compact_view = record_scope;
+        view.render(Arc::new(snapshot.clone()));
+        let selected_listening = view.state.listening_mix.selected() as usize;
+        assert_eq!(
+            view.state.listening_mix_entries.borrow()[selected_listening]
+                .0
+                .as_str(),
+            "personal"
+        );
+        let scope_model = view.state.compact_scope.model().unwrap();
+        let record_fader = view.state.compact_rows.borrow()[&mic].fader.scale.clone();
+        snapshot.meters = Arc::new([("src:mic".into(), 0.6)].into_iter().collect());
+        view.render(Arc::new(snapshot.clone()));
+        assert_eq!(view.state.compact_scope.model().unwrap(), scope_model);
+        assert_eq!(view.state.compact_scope.selected(), index);
+        assert_eq!(
+            view.state.compact_rows.borrow()[&mic].fader.scale,
+            record_fader
+        );
+        record_fader.set_value(0.61);
+        assert!(
+            matches!(submitted.borrow().last(), Some(AppCommand::SetCell { source, mix, level, .. })
+            if source == &mic && mix == &record && (*level - 0.61).abs() < 1e-6)
+        );
+        let master = view
+            .state
+            .compact_master
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .fader
+            .scale
+            .clone();
+        master.set_value(0.82);
+        assert!(
+            matches!(submitted.borrow().last(), Some(AppCommand::SetMaster { mix, level, .. })
+            if mix == &record && (*level - 0.82).abs() < 1e-6)
+        );
+
+        submitted.borrow_mut().clear();
+        view.state.compact_scope.set_selected(0);
+        assert!(matches!(
+            submitted.borrow().as_slice(),
+            [AppCommand::SetPreferences {
+                changes: PreferencesEdit {
+                    compact_view: Some(CompactMixerView::AllChannels),
+                    ..
+                }
+            }]
+        ));
+        Arc::make_mut(&mut snapshot.preferences).compact_view = CompactMixerView::AllChannels;
+        view.render(Arc::new(snapshot.clone()));
+        assert!(view.state.compact_master.borrow().is_none());
+        assert!(!view.state.compact_master_slot.is_visible());
+        let input = view.state.compact_rows.borrow()[&mic].fader.scale.clone();
+        input.set_value(0.58);
+        assert!(
+            matches!(submitted.borrow().last(), Some(AppCommand::SetSourceLevel { source, level })
+            if source == &mic && (*level - 0.58).abs() < 1e-6)
+        );
+
+        if let Some(directory) = std::env::var_os("OPENWAVE_TEST_SCREENSHOT_DIR") {
+            let directory = std::path::PathBuf::from(directory);
+            adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+            gtk::Settings::default()
+                .unwrap()
+                .set_gtk_enable_animations(false);
+            let window = adw::Window::builder()
+                .default_width(820)
+                .default_height(480)
+                .build();
+            window.set_content(Some(&view.widget));
+            window.present();
+            capture_compact_window(&window, &directory.join("compact-all-channels.png"));
+            Arc::make_mut(&mut snapshot.preferences).compact_view =
+                CompactMixerView::Mix(record.clone());
+            Arc::make_mut(&mut snapshot.preferences).layout = MixerLayout::CompactHorizontal;
+            view.render(Arc::new(snapshot.clone()));
+            capture_compact_window(&window, &directory.join("compact-record-mix.png"));
+            window.close();
+        }
+
+        Arc::make_mut(&mut snapshot.preferences).compact_view =
+            CompactMixerView::Mix(record.clone());
+        Arc::make_mut(&mut snapshot.desired)
+            .mixes
+            .shift_remove(&record);
+        view.render(Arc::new(snapshot));
+        let fallback = view.state.compact_scope.selected() as usize;
+        assert_eq!(
+            view.state.compact_scope_entries.borrow()[fallback].0,
+            CompactMixerView::FollowListening
+        );
+        assert!(view.state.compact_master.borrow().is_some());
+    }
+
+    fn capture_compact_window(window: &adw::Window, path: &std::path::Path) {
+        let context = glib::MainContext::default();
+        let paintable = gtk::WidgetPaintable::new(Some(window));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            while context.pending() {
+                context.iteration(false);
+            }
+            let snapshot = gtk::Snapshot::new();
+            if window.is_mapped() {
+                paintable.snapshot(&snapshot, window.width().into(), window.height().into());
+                if let Some(node) = snapshot.to_node() {
+                    window
+                        .renderer()
+                        .unwrap()
+                        .render_texture(&node, None)
+                        .save_to_png(path)
+                        .unwrap();
+                    break;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "compact mixer mapping deadline"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }

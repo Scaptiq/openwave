@@ -152,6 +152,7 @@ struct AppUi {
     audio_flow_button: gtk::Button,
     menu_button: gtk::MenuButton,
     reconnect: gtk::Button,
+    mixer_view_button: gtk::Button,
     panel_toggle: gtk::ToggleButton,
     status: gtk::Label,
     submit: Submit,
@@ -267,6 +268,35 @@ impl AppUi {
             let send = submit.clone();
             reconnect.connect_clicked(move |_| send(AppCommand::Reconnect));
             header.pack_end(&reconnect);
+            let mixer_view_button = gtk::Button::builder()
+                .name("mixer-view-toggle")
+                .sensitive(false)
+                .build();
+            update_mixer_view_button(&mixer_view_button, snapshot.preferences.layout);
+            let target = weak.clone();
+            mixer_view_button.connect_clicked(move |button| {
+                let Some(ui) = target
+                    .upgrade()
+                    .filter(|ui| button.is_sensitive() && !ui.shutdown_requested.get())
+                else {
+                    return;
+                };
+                let snapshot = ui.handle.snapshot();
+                let layout = match snapshot.preferences.layout {
+                    MixerLayout::Matrix if snapshot.preferences.compact_horizontal => {
+                        MixerLayout::CompactHorizontal
+                    }
+                    MixerLayout::Matrix => MixerLayout::CompactVertical,
+                    _ => MixerLayout::Matrix,
+                };
+                ui.submit_command(AppCommand::SetPreferences {
+                    changes: PreferencesEdit {
+                        layout: Some(layout),
+                        ..PreferencesEdit::default()
+                    },
+                });
+            });
+            header.pack_end(&mixer_view_button);
             let toggle = gtk::ToggleButton::builder()
                 .icon_name("sidebar-show-symbolic")
                 .tooltip_text(tr("app-toggle-panel"))
@@ -322,6 +352,7 @@ impl AppUi {
                 audio_flow_button,
                 menu_button,
                 reconnect,
+                mixer_view_button,
                 panel_toggle: toggle.clone(),
                 status,
                 submit,
@@ -1064,6 +1095,11 @@ impl AppUi {
     }
     fn refresh(self: &Rc<Self>, snapshot: Arc<AppSnapshot>) {
         let language_changed = i18n::select(snapshot.preferences.language);
+        if language_changed
+            || self.latest.borrow().preferences.layout != snapshot.preferences.layout
+        {
+            update_mixer_view_button(&self.mixer_view_button, snapshot.preferences.layout);
+        }
         if let Some(registry) = self.registry.borrow().as_ref() {
             registry.refresh(&snapshot);
         }
@@ -1195,6 +1231,7 @@ impl AppUi {
         }
         let active = matches!(snapshot.lifecycle, Lifecycle::Starting | Lifecycle::Running)
             && snapshot.setup_phase == SetupPhase::Ready;
+        self.mixer_view_button.set_sensitive(active);
         matrix.widget.set_sensitive(active);
         sidebar.widget.set_sensitive(active);
         let subtitle = snapshot
@@ -1644,6 +1681,17 @@ fn backup_preview_text(preview: &openwave_core::backup::RestorePreview) -> Strin
     }
     text.push_str("\n\nYour configuration has not been changed. Restoring stops audio and closes OpenWave. Reopen it to use the restored configuration. A backup of your current settings is kept in the configuration folder.");
     text
+}
+
+fn update_mixer_view_button(button: &gtk::Button, layout: MixerLayout) {
+    let (icon, label) = match layout {
+        MixerLayout::Matrix => ("view-restore-symbolic", "app-open-compact-mixer"),
+        _ => ("view-fullscreen-symbolic", "app-expand-mixer"),
+    };
+    let label = tr(label);
+    button.set_icon_name(icon);
+    button.set_tooltip_text(Some(&label));
+    button.update_property(&[gtk::accessible::Property::Label(&label)]);
 }
 
 fn application_menu() -> gio::Menu {
@@ -2173,6 +2221,51 @@ mod tests {
             current.files
         );
         assert_eq!(rig.shutdown_attempts(), 1);
+        ui.window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn header_mixer_view_button_restores_the_last_compact_orientation() {
+        let (rig, ui) = fixture();
+        ui.activate();
+        until(&rig, &ui, || ui.mixer_view_button.is_sensitive());
+        let listening = rig.snapshot().desired.matrix.smart_switch().unwrap();
+        assert_eq!(
+            ui.mixer_view_button.tooltip_text().as_deref(),
+            Some(tr("app-open-compact-mixer").as_str())
+        );
+
+        ui.mixer_view_button.emit_clicked();
+        until(&rig, &ui, || {
+            ui.latest.borrow().preferences.layout == MixerLayout::CompactVertical
+        });
+        assert_eq!(
+            ui.mixer_view_button.tooltip_text().as_deref(),
+            Some(tr("app-expand-mixer").as_str())
+        );
+
+        ui.submit_command(AppCommand::SetPreferences {
+            changes: PreferencesEdit {
+                layout: Some(MixerLayout::CompactHorizontal),
+                ..PreferencesEdit::default()
+            },
+        });
+        until(&rig, &ui, || {
+            ui.latest.borrow().preferences.layout == MixerLayout::CompactHorizontal
+        });
+        ui.mixer_view_button.emit_clicked();
+        until(&rig, &ui, || {
+            ui.latest.borrow().preferences.layout == MixerLayout::Matrix
+        });
+        ui.mixer_view_button.emit_clicked();
+        until(&rig, &ui, || {
+            ui.latest.borrow().preferences.layout == MixerLayout::CompactHorizontal
+        });
+        assert_eq!(
+            rig.snapshot().desired.matrix.smart_switch().unwrap(),
+            listening
+        );
         ui.window.destroy();
     }
 
