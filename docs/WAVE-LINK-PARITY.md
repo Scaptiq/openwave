@@ -2566,6 +2566,13 @@ The dial mode remains unmapped. A physical comparison can cycle the four dial
 modes using short presses while leaving all levels fixed, then check whether one
 byte follows both cycles and returns to its starting value. [Elgato's Wave XLR MK.2 controls guide](https://www.elgato.com/us/en/explorer/products/wave/wave-xlr-mk2-give-your-mic-superpowers/)
 
+When an MK.2 poll fails after connecting, the desktop now receives an unknown
+device state and hardware commands pause until a successful observation.
+Recovery uses the same USB owner and device incarnation. The existing
+retirement rule still applies if consecutive polls fail. All seven native
+device-worker tests passed in CachyOS, including rejection of a new write during
+the fault and successful recovery without reopening the simulated device.
+
 ## Wave Cast timing at the receive boundary
 
 The opt-in PCM trace now keeps the first four and newest 28 events for each

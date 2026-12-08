@@ -19,9 +19,21 @@ mod device {
         scanned: mpsc::Sender<()>,
         gate: (Mutex<bool>, Condvar),
         block_address: u8,
+        hold_recovery_after_poll_failure: AtomicBool,
         fail_polls: AtomicBool,
         failed_polls: AtomicUsize,
         opens: AtomicUsize,
+    }
+    impl Fixture {
+        fn wait_for_release(&self) {
+            let mut released = fixture_lock(&self.gate.0);
+            while !*released {
+                released = match self.gate.1.wait(released) {
+                    Ok(guard) => guard,
+                    Err(_) => panic!("test fixture wait poisoned"),
+                };
+            }
+        }
     }
     struct ReleaseGate(Arc<Fixture>);
     impl Drop for ReleaseGate {
@@ -79,12 +91,20 @@ mod device {
             })
         }
         fn poll(&mut self) -> Result<(DeviceState, Vec<OperationIssue>)> {
-            if self.fixture.fail_polls.load(Ordering::SeqCst) {
+            let hold_recovery = self
+                .fixture
+                .hold_recovery_after_poll_failure
+                .load(Ordering::SeqCst);
+            if self.fixture.fail_polls.load(Ordering::SeqCst)
+                || (hold_recovery && self.fixture.failed_polls.load(Ordering::SeqCst) == 0)
+            {
                 self.fixture.failed_polls.fetch_add(1, Ordering::SeqCst);
-                Err(OperationError::unavailable("fixture transfer timeout"))
-            } else {
-                Ok((self.state.clone(), vec![]))
+                return Err(OperationError::unavailable("fixture transfer timeout"));
             }
+            if hold_recovery {
+                self.fixture.wait_for_release();
+            }
+            Ok((self.state.clone(), vec![]))
         }
         fn apply(&mut self, settings: &[DeviceSetting]) -> Result<DeviceState> {
             self.fixture
@@ -92,13 +112,7 @@ mod device {
                 .send((self.unit, settings.to_vec()))
                 .unwrap();
             if self.unit.address == self.fixture.block_address {
-                let mut released = fixture_lock(&self.fixture.gate.0);
-                while !*released {
-                    released = match self.fixture.gate.1.wait(released) {
-                        Ok(guard) => guard,
-                        Err(_) => panic!("test fixture wait poisoned"),
-                    };
-                }
+                self.fixture.wait_for_release();
             }
             for setting in settings {
                 if let DeviceSetting::Mute(value) = setting {
@@ -136,6 +150,7 @@ mod device {
                 scanned,
                 gate: (Mutex::new(false), Condvar::new()),
                 block_address,
+                hold_recovery_after_poll_failure: AtomicBool::new(false),
                 fail_polls: AtomicBool::new(false),
                 failed_polls: AtomicUsize::new(0),
                 opens: AtomicUsize::new(0),
@@ -303,6 +318,60 @@ mod device {
                 panic!("duplicate completion {job}");
             }
         }
+    }
+
+    #[test]
+    fn mk2_poll_fault_hides_stale_state_and_pauses_work_until_same_owner_recovers() {
+        let (fixture, written, _, _) = fixture(&[1], 0);
+        *fixture_lock(&fixture.found) = vec![(ProfileId::WaveXlrMk2, 1, 1)];
+        let (mut manager, events) =
+            DeviceManager::start_with(Arc::new(Factory(fixture.clone()))).unwrap();
+        let release_recovery = ReleaseGate(fixture.clone());
+        let unit = connected(&events);
+        fixture
+            .hold_recovery_after_poll_failure
+            .store(true, Ordering::SeqCst);
+        loop {
+            match event(&events) {
+                DeviceEvent::Observed(snapshot) if snapshot.id == unit => {
+                    if let Observation::Unknown(error) = snapshot.state {
+                        assert_eq!(error.message, "fixture transfer timeout");
+                        assert_eq!(snapshot.info.firmware, "1.2.3");
+                        break;
+                    }
+                }
+                DeviceEvent::Retired(id) if id == unit => panic!("transient fault retired MK.2"),
+                _ => {}
+            }
+        }
+        assert!(
+            manager
+                .submit(unit, 1, vec![DeviceSetting::Mute(true)])
+                .is_err(),
+            "mutations must be refused while the observation is unavailable",
+        );
+        assert!(written.try_recv().is_err());
+        drop(release_recovery);
+        loop {
+            match event(&events) {
+                DeviceEvent::Observed(snapshot) if snapshot.id == unit => {
+                    assert!(!snapshot.state.known().unwrap().muted);
+                    break;
+                }
+                DeviceEvent::Retired(id) if id == unit => panic!("recovery retired MK.2"),
+                _ => {}
+            }
+        }
+        manager
+            .submit(unit, 2, vec![DeviceSetting::Mute(true)])
+            .unwrap();
+        assert_eq!(
+            written.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (unit, vec![DeviceSetting::Mute(true)]),
+        );
+        assert_eq!(fixture.failed_polls.load(Ordering::SeqCst), 1);
+        assert_eq!(fixture.opens.load(Ordering::SeqCst), 1);
+        manager.stop().unwrap();
     }
 
     #[test]

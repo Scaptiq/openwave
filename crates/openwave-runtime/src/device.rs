@@ -1349,6 +1349,17 @@ impl Queue {
             }
         }
     }
+    fn set_ready(&self, ready: bool) -> Result<bool> {
+        let mut state = self.lock_state();
+        if self.state.is_poisoned() {
+            return Err(poisoned_owner());
+        }
+        if state.retiring {
+            return Ok(false);
+        }
+        state.ready = ready;
+        Ok(true)
+    }
     fn retire(&self) {
         let mut state = self.lock_state();
         state.ready = false;
@@ -1559,7 +1570,7 @@ fn cancelled() -> OperationError {
 fn snapshot(
     unit: UnitId,
     info: &DeviceInfo,
-    state: DeviceState,
+    state: Observation<DeviceState>,
     errors: Vec<OperationIssue>,
 ) -> UnitSnapshot {
     // Vendor u32 meter units have no verified PCM normalization. These legacy
@@ -1567,7 +1578,7 @@ fn snapshot(
     UnitSnapshot {
         id: unit,
         info: info.clone(),
-        state: Observation::Known(state),
+        state,
         desired_mute: None,
         input_peak: 0.0,
         output_peak: 0.0,
@@ -1595,23 +1606,24 @@ fn unit_worker(
         let run = (|| -> Result<()> {
             let info = device.info()?;
             let (state, errors) = device.poll()?;
-            {
-                let mut state_queue = queue.lock_state();
-                if queue.state.is_poisoned() {
-                    return Err(poisoned_owner());
-                }
-                if state_queue.retiring {
-                    return Ok(());
-                }
-                state_queue.ready = true;
+            if !queue.set_ready(true)? {
+                return Ok(());
             }
-            let _ = events.send(DeviceEvent::Connected(snapshot(unit, &info, state, errors)));
+            let _ = events.send(DeviceEvent::Connected(snapshot(
+                unit,
+                &info,
+                Observation::Known(state),
+                errors,
+            )));
             let mut next_poll = Instant::now() + POLL;
             let mut failures = 0;
             loop {
                 let job = {
                     let mut state = queue.lock_state();
-                    while !state.retiring && state.jobs.is_empty() && Instant::now() < next_poll {
+                    while !state.retiring
+                        && (!state.ready || state.jobs.is_empty())
+                        && Instant::now() < next_poll
+                    {
                         let timeout = next_poll.saturating_duration_since(Instant::now());
                         state = match queue.wake.wait_timeout(state, timeout) {
                             Ok((state, _)) => state,
@@ -1704,14 +1716,37 @@ fn unit_worker(
                 } else {
                     match device.poll() {
                         Ok((state, errors)) => {
+                            if unit.profile == ProfileId::WaveXlrMk2
+                                && failures != 0
+                                && !queue.set_ready(true)?
+                            {
+                                break;
+                            }
                             failures = 0;
-                            let _ = events
-                                .send(DeviceEvent::Observed(snapshot(unit, &info, state, errors)));
+                            let _ = events.send(DeviceEvent::Observed(snapshot(
+                                unit,
+                                &info,
+                                Observation::Known(state),
+                                errors,
+                            )));
                         }
                         Err(error) => {
                             failures += 1;
                             if failures >= 3 {
                                 return Err(error);
+                            }
+                            if unit.profile == ProfileId::WaveXlrMk2 {
+                                // Keep this incarnation alive while retrying. Pending
+                                // work stays queued until the next complete observation.
+                                if !queue.set_ready(false)? {
+                                    break;
+                                }
+                                let _ = events.send(DeviceEvent::Observed(snapshot(
+                                    unit,
+                                    &info,
+                                    Observation::Unknown(error.clone()),
+                                    Vec::new(),
+                                )));
                             }
                             let _ = events.send(DeviceEvent::Error {
                                 unit: Some(unit),
