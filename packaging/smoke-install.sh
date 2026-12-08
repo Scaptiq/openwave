@@ -9,7 +9,7 @@ usage() {
 Usage: smoke-install.sh --stage DIR [--output-dir DIR] [--driver FILE]
                         [--gtk-tests FILE] [--source-archive FILE --sha256 HEX]
                         [--plugin-worker FILE --plugin-fixture FILE]
-                        [--case full|soundboard-backup]
+                        [--case full|soundboard-backup|plugin-editor]
 
 DIR is either an installed prefix or a DESTDIR containing usr/bin/openwave.
 Build the external driver beforehand (not during a concurrent source edit):
@@ -23,6 +23,9 @@ archive/digest pair ties installed supplied artwork/CSS/VERSION to the single
 prepared release source archive. No package publication or build occurs here.
 The soundboard-backup case runs a separate installed media export/restore/cold
 playback acceptance; it does not claim the full routing/plugin/GTK suite.
+The plugin-editor case requires the worker and native gain fixture. It tests
+the installed worker over private IPC and the desktop's native editor workflow
+with X11 and measured PCM.
 
 Requires bubblewrap with user/PID namespaces, Xvfb, D-Bus/AT-SPI activation,
 xdotool, ImageMagick import, jq, PipeWire/Pulse clients (including pacat), and the
@@ -44,7 +47,7 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
             *) echo "Unknown smoke argument: $1" >&2; usage >&2; exit 2;;
         esac
     done
-    [[ $smoke_case == full || $smoke_case == soundboard-backup ]] || { echo 'Unknown installed smoke case.' >&2; exit 2; }
+    case $smoke_case in full|soundboard-backup|plugin-editor) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
     # SSH/job launchers can propagate SCHED_IDLE into every audio child. A
     # continuity failure under that policy is not a valid native-session test.
     while read -r field separator value rest; do
@@ -71,6 +74,10 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
         [[ -x $plugin_worker && -f $plugin_fixture ]] || { echo 'Live plugin smoke requires both worker and native gain fixture.' >&2; exit 2; }
         plugin_worker=$(realpath "$plugin_worker")
         plugin_fixture=$(realpath "$plugin_fixture")
+    fi
+    if [[ $smoke_case == plugin-editor && -z $plugin_worker ]]; then
+        echo 'The plugin-editor case requires --plugin-worker and --plugin-fixture.' >&2
+        exit 2
     fi
     if [[ -n $gtk_tests ]]; then
         [[ -f $gtk_tests && -x $gtk_tests ]] || { echo 'Missing compiled desktop GTK tests.' >&2; exit 1; }
@@ -163,7 +170,7 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
     # the user's audio/session bus. bwrap's PID-1 reaper owns the whole subtree.
     if timeout --signal=TERM --kill-after=10 480 bwrap "${bwrap_args[@]}" bash /smoke-install.sh --inside 2>&1 | tee "$output/logs/session.log"; then
         cat "$output/evidence/result.txt"
-        printf 'Actual GTK screenshots and evidence: %s/evidence/\n' "$output"
+        printf 'Screenshots and evidence: %s/evidence/\n' "$output"
     else
         status=$?
         cat "$output/logs/session.log" >&2
@@ -175,7 +182,7 @@ fi
 
 # The internal entry points are not a user-selectable host execution mode.
 [[ ${OPENWAVE_SMOKE_SANDBOX-} == 1 && $HOME == /work/home && $XDG_RUNTIME_DIR == /work/run && ! -e /dev/snd && ! -e /dev/bus/usb ]] || { echo 'Private sandbox guard failed.' >&2; exit 1; }
-[[ ${OPENWAVE_SMOKE_CASE-} == full || ${OPENWAVE_SMOKE_CASE-} == soundboard-backup ]] || { echo 'Private smoke case guard failed.' >&2; exit 1; }
+case ${OPENWAVE_SMOKE_CASE-} in full|soundboard-backup|plugin-editor) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
 if [[ $1 == --inside ]]; then
     # Activate only the accessibility bus required by the GTK checks. Importing
     # host service directories advertises unrelated services, including a
@@ -405,6 +412,15 @@ start_watcher() {
     start watcher_pid watcher.log /smoke-control watcher /work/tray-item.json /work/watcher-ready
     wait_command test -s /work/watcher-ready
 }
+start_watcher_session_app() {
+    # Watcher stays live across app restarts. Wait for a fresh tray item file.
+    rm -f /work/tray-item.json
+    start app_pid "$1" env FLATPAK_ID=com.github.openwave /installed/bin/openwave --hide
+    wait_command test -s /work/tray-item.json
+    /smoke-control tray /work/tray-item.json open
+    wait_command visible_window
+    /smoke-control wait-node openwave_capture_personal
+}
 start_audio
 if [[ $OPENWAVE_SMOKE_CASE == full ]]; then
 # Exercise the actual soundboard player/worker/output against the private sink.
@@ -459,6 +475,15 @@ fi
 start xvfb_pid xvfb.log Xvfb :99 -screen 0 1440x1000x24 -nolisten tcp -noreset -extension GLX
 export DISPLAY=:99
 wait_command xdotool getdisplaygeometry
+if [[ $OPENWAVE_SMOKE_CASE == plugin-editor ]]; then
+    cmp /plugin-worker /installed/libexec/openwave-plugin-live
+    sha256sum /installed/libexec/openwave-plugin-live /plugin-gain.so > /work/evidence/editor-binaries.sha256
+    start_tone
+    /smoke-control wait-node fixture_music
+    /smoke-control plugin-editor
+    stop tone_pid
+    printf '%s\n' OPENWAVE_SMOKE_VST3_WORKER_EDITOR_PASSED
+fi
 if [[ $OPENWAVE_SMOKE_CASE == full && -x /gtk-tests ]]; then
     /gtk-tests --list --ignored --format terse > /work/evidence/gtk-tests.txt
     gtk_count=0
@@ -493,6 +518,34 @@ printf '%s\n' OPENWAVE_SMOKE_GUI_READY
 /smoke-control action set-source-level "('music', 0.5)"
 /smoke-control action set-cell-level "('music', 'personal', 0.4)"
 assert_state '.sources[] | select(.id == "music") | .level == 0.5'
+if [[ $OPENWAVE_SMOKE_CASE == plugin-editor ]]; then
+    /smoke-control action apply-scene "'app-plugin'"
+    assert_state '.sources[] | select(.id == "music") | .plugins[0].id == "gain"'
+    start_tone
+    /smoke-control wait-node fixture_music
+    /smoke-control plugin-editor app-edit
+    /smoke-control tray /work/tray-item.json quit
+    wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
+    finish app_pid
+    start_watcher_session_app openwave-plugin-recalled.log
+    /smoke-control plugin-editor app-recall
+    /smoke-control tray /work/tray-item.json quit
+    wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
+    finish app_pid
+    stop tone_pid
+    printf '%s\n' OPENWAVE_SMOKE_VST3_GTK_EDITOR_PASSED
+    cat > /work/evidence/result.txt <<'RESULT'
+PASS: installed live VST3 worker and installed GTK editor workflow under X11.
+The worker case measures gain changes and recall with a native fixture editor.
+It exercises resize, detach, reopen, disconnect and clean worker shutdown.
+The GTK case opens the editor from Music FX, clicks native Gain, measures the
+live Personal mix, closes via WM_DELETE_WINDOW and verifies saved plugin state
+and unchanged PipeWire worker and links. A fresh app recalls the measured gain.
+Scope: X11 fixture and device-free PipeWire. Other native plugins, Wayland-only
+sessions and physical routing require separate acceptance.
+RESULT
+    exit 0
+fi
 if [[ $OPENWAVE_SMOKE_CASE == soundboard-backup ]]; then
     /smoke-control soundboard-backup prepare
     screenshot soundboard-backup-ready
@@ -502,16 +555,6 @@ if [[ $OPENWAVE_SMOKE_CASE == soundboard-backup ]]; then
     finish app_pid
     /smoke-control soundboard-backup forget
 
-    start_watcher_session_app() {
-        # The watcher remains ours across application restarts. Wait for the
-        # previous item to disappear rather than accepting a stale registration.
-        rm -f /work/tray-item.json
-        start app_pid "$1" env FLATPAK_ID=com.github.openwave /installed/bin/openwave --hide
-        wait_command test -s /work/tray-item.json
-        /smoke-control tray /work/tray-item.json open
-        wait_command visible_window
-        /smoke-control wait-node openwave_capture_personal
-    }
     start_watcher_session_app openwave-backup-empty.log
     /smoke-control soundboard-backup preview-cancel
     screenshot soundboard-backup-cancelled

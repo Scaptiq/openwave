@@ -898,7 +898,7 @@ impl MatrixState {
         } else {
             meter(56, 8)
         };
-        let (fx_button, fx) = self.build_fx_button(source);
+        let (fx_button, fx) = self.build_fx_button(source, &title);
 
         if horizontal {
             let header = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -1054,13 +1054,30 @@ impl MatrixState {
         )
     }
 
-    fn build_fx_button(self: &Rc<Self>, source: &Source) -> (gtk::MenuButton, FxControls) {
+    fn build_fx_button(
+        self: &Rc<Self>,
+        source: &Source,
+        title: &gtk::Label,
+    ) -> (gtk::MenuButton, FxControls) {
         let fx_button = gtk::MenuButton::builder()
             .label("FX")
             .valign(gtk::Align::Center)
             .tooltip_text("Effects: low cut, gate, compressor, EQ, delay")
             .build();
         fx_button.add_css_class("flat");
+        let label_button = |button: &gtk::MenuButton, title: &gtk::Label| {
+            button.update_property(&[gtk::accessible::Property::Label(&format!(
+                "Effects: {}",
+                title.label()
+            ))]);
+        };
+        label_button(&fx_button, title);
+        let accessible_button = fx_button.downgrade();
+        title.connect_label_notify(move |title| {
+            if let Some(button) = accessible_button.upgrade() {
+                label_button(&button, title);
+            }
+        });
         let (sid, weak) = (source.id.clone(), Rc::downgrade(self));
         let (calibration_source, calibration_state) = (source.id.clone(), Rc::downgrade(self));
         let fx = FxControls::new(
@@ -1242,7 +1259,7 @@ impl MatrixState {
         });
         let meter = meter(56, 8);
         controls.append(&meter);
-        let (fx_button, fx) = self.build_fx_button(source);
+        let (fx_button, fx) = self.build_fx_button(source, &title);
         controls.append(&fx_button);
         let fx = Some(fx);
         let edit = button(&self.icons, "document-edit-symbolic", "Edit source");

@@ -35,3 +35,6 @@ base64.workspace = true
 
 [dev-dependencies]
 image.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+xcb = "=1.7.1"

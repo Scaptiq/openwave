@@ -82,9 +82,29 @@ state transport, not scene integration or arbitrary third-party compatibility.
 Implemented integration includes per-source chain ownership, explicit bypass,
 worker restart, a generic parameter editor, scene configuration persistence and
 installation. Active chains fail closed while their worker is unavailable.
-Remaining work includes catalog caching, embedded native plugin editors,
-runtime opaque-state capture, seamless parameter changes, dynamic latency
-handling and full end-to-end live-audio acceptance with third-party effects.
+Remaining work includes catalog caching, support for Wayland-only native
+windows, dynamic latency and bus changes, and acceptance with more
+third-party effects.
+
+## Editing a running plugin
+
+The mixer opens an enabled entry's native window on the exact instance already
+processing its input. Windows use X11 or Xwayland. The worker pumps X11 and
+plugin events on its owner thread between audio callbacks. Plugin code can
+still block that worker. The private control socket moves serialization and
+I/O off the PipeWire and GTK loops.
+
+Closing the native window triggers state capture by stable entry ID. If the
+graph has not processed an edit yet, the worker sends a VST3 zero-sample
+parameter flush before asking for the plugin state. The saved state supersedes
+older parameter overrides. The mixer retains its worker and links when the
+captured state is the only processing change. Captured state is limited to 4
+MiB per plugin. A plugin that requests a component reload, audio bus change or
+changed latency ends its worker so routing can recover.
+
+The installed `packaging/smoke-install.sh --case plugin-editor` test uses a
+native fixture with a clickable gain and resize control. It measures the
+live PCM change, verifies route identity, and tests persisted state recall.
 
 ## Ordered chains
 
@@ -146,8 +166,8 @@ Ports explicitly negotiate two buffers without the `format.dsp` shorthand's
 locked single-buffer alternative. Acquired buffers remain owned until processing
 finishes; staggered stereo output buffers are retained until both are available.
 Server disconnection terminates the worker so the mixer can recreate it.
-Windows tests cover the shared engine, not this Linux transport. Reliability
-under load and runtime state capture still need further work.
+Windows tests cover the shared engine. Reliability with other third-party
+plugins and under load remains a separate acceptance task.
 
 Linux CI now supplies the live executable and the locked gain fixture to the
 private installed-app smoke session. Before launching the app, it links the

@@ -1,15 +1,68 @@
-//! Background-only plugin inspection. Native code runs in a bounded child group.
+//! Plugin request encoding and background inspection of native modules.
 use crate::{paths::RuntimePaths, process::CommandRunner};
 use openwave_core::{
     model::{OperationError, Result},
-    plugins::{ParameterReport, PluginClass, PluginEntry, decode_inspection},
+    plugins::{CHAIN_REQUEST_LIMIT, ParameterReport, PluginClass, PluginEntry, decode_inspection},
 };
+use serde::Serialize;
 use std::{
-    io::Read,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
+
+pub(crate) fn write_live_request(
+    output: impl Write,
+    entries: &[PluginEntry],
+    publish_capture_source: bool,
+) -> Result<()> {
+    #[derive(Serialize)]
+    struct Request<'a> {
+        sample_rate: u32,
+        channels: usize,
+        block_size: usize,
+        publish_capture_source: bool,
+        effects: &'a [PluginEntry],
+    }
+
+    struct Capped<W> {
+        remaining: usize,
+        output: W,
+    }
+
+    impl<W: Write> Write for Capped<W> {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if data.len() > self.remaining {
+                return Err(io::Error::other(
+                    "Saved plugin chain exceeds the worker's request size limit",
+                ));
+            }
+            let written = self.output.write(data)?;
+            self.remaining -= written;
+            Ok(written)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.output.flush()
+        }
+    }
+
+    serde_json::to_writer(
+        Capped {
+            remaining: CHAIN_REQUEST_LIMIT,
+            output,
+        },
+        &Request {
+            sample_rate: 48000,
+            channels: 2,
+            block_size: 4096,
+            publish_capture_source,
+            effects: entries,
+        },
+    )?;
+    Ok(())
+}
 
 #[derive(Debug)]
 pub struct InspectedModule {

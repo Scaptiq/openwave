@@ -784,6 +784,14 @@ impl Controller {
                 sources.get_mut(&source).expect("validated source").plugins = plugins;
                 self.commit_sources(sources)?;
             }
+            AppCommand::OpenPluginEditor {
+                source,
+                expected,
+                entry,
+            } => {
+                self.require_fx_source(&source)?;
+                self.start_plugin_editor(id, source, expected, entry)?;
+            }
             AppCommand::JoinGroup { source, target } => {
                 if source == target {
                     return Err(OperationError::invalid("Cannot group a source with itself"));
@@ -1367,6 +1375,7 @@ impl Controller {
         }
         self.frozen = true;
         self.cancel_backup();
+        self.close_plugin_editor();
         self.view.lifecycle = Lifecycle::Frozen;
         self.view.soundboard_output = None;
         self.held_captures.clear();
@@ -1404,13 +1413,13 @@ impl Controller {
         self.view.lifecycle = Lifecycle::Draining;
         self.dirty = true;
         self.publish();
-        if self.backup_job.is_some() {
-            if self.pending_backup_shutdown.is_some() {
+        if self.backup_job.is_some() || self.plugin_editor.is_some() {
+            if self.pending_shutdown.is_some() {
                 self.finish(
                     id,
                     CommandOutcome::Rejected(OperationError::new(
                         ErrorCode::Busy,
-                        "Shutdown is waiting for its owned backup worker to stop",
+                        "Shutdown is waiting for an active backup or plugin editor to finish",
                     )),
                 );
             } else {
@@ -1418,7 +1427,7 @@ impl Controller {
                     .get_mut(&id)
                     .expect("accepted shutdown")
                     .waiting = true;
-                self.pending_backup_shutdown = Some(backup::PendingShutdown {
+                self.pending_shutdown = Some(PendingShutdown {
                     id,
                     removal,
                     restore,

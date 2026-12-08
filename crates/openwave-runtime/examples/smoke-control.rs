@@ -13,6 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "linux")]
+#[path = "smoke_control/plugin_editor.rs"]
+mod plugin_editor;
 #[path = "smoke_control/backup.rs"]
 mod soundboard_backup;
 
@@ -1591,6 +1594,8 @@ fn run() -> Result {
         "soundboard-output" => soundboard_output(),
         "soundboard-app" => soundboard_app(),
         "soundboard-backup" => soundboard_backup::run(arg(1)?),
+        #[cfg(target_os = "linux")]
+        "plugin-editor" => plugin_editor::run(args.get(1).map_or("worker", String::as_str)),
         "state" => { println!("{}",state(arg(1)?)?); Ok(()) },
         "action" => activate(APP_PATH,arg(1)?,args.get(2).map(String::as_str)),
         "window-action" => activate(&format!("{APP_PATH}/window/{}",arg(1)?),arg(2)?,args.get(3).map(String::as_str)),
@@ -1605,7 +1610,7 @@ fn run() -> Result {
         "watcher" => watcher(arg(1)?,arg(2)?),
         "tray" => tray(arg(1)?,arg(2)?),
         "ui" => ui(arg(1)?,args.get(2).map_or("",String::as_str),args.get(3).map(String::as_str)),
-        _ => Err("Commands: fixtures, fixture-output, tone, state, action, window-action, activate, identity, wait-node, link-fixture, record, assert-routes, break-link, external-unmute, watcher, tray, ui".into()),
+        _ => Err("Commands: fixtures, fixture-output, tone, soundboard-backup, plugin-editor, state, action, window-action, activate, identity, wait-node, link-fixture, record, assert-routes, break-link, external-unmute, watcher, tray, ui".into()),
     }
 }
 fn main() {

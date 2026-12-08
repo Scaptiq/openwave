@@ -1388,6 +1388,7 @@ name = "openwave-plugin-fixture"
 version = "1.2.0"
 dependencies = [
  "vst3",
+ "xcb",
 ]
 
 [[package]]
@@ -1430,6 +1431,7 @@ dependencies = [
  "toml",
  "tungstenite",
  "uuid",
+ "xcb",
 ]
 
 [[package]]

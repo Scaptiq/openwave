@@ -6,6 +6,11 @@ use std::{
     path::PathBuf,
 };
 
+pub mod live;
+
+/// Maximum encoded size of an offline or live VST3 chain request.
+pub const CHAIN_REQUEST_LIMIT: usize = 32 * 1024 * 1024;
+
 /// UI-facing projection of the versioned probe protocol; no VST3 ABI dependency.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct PluginClass {

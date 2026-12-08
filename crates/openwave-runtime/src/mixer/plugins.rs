@@ -1,11 +1,28 @@
 //! One supervised native chain per input, after built-in DSP and before mix sends.
 use super::*;
-use openwave_core::plugins::{PluginEntry, validate_chain};
+use openwave_core::plugins::validate_chain;
+
+mod editor;
+use editor::Endpoint;
+pub use editor::LivePluginSession;
+pub(super) use editor::ReadyEditor;
+
+pub(super) fn same_chain(left: &[PluginEntry], right: &[PluginEntry]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(left, right)| {
+            left.id == right.id
+                && left.module == right.module
+                && left.class_id == right.class_id
+                && left.bypassed == right.bypassed
+                && left.parameters == right.parameters
+                && left.state == right.state
+        })
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Spec {
     raw: NodeIdentity,
-    entries: Vec<PluginEntry>,
+    entries: Arc<[PluginEntry]>,
 }
 pub(super) struct RunningChain {
     child: Box<dyn RoutingChild>,
@@ -13,13 +30,34 @@ pub(super) struct RunningChain {
     spec: Spec,
     owner: String,
     started: Instant,
+    editor: Option<Arc<Endpoint>>,
+}
+impl Drop for RunningChain {
+    fn drop(&mut self) {
+        if let Some(editor) = &self.editor {
+            editor.retire();
+        }
+    }
 }
 pub(super) fn node_name(id: &SourceId) -> String {
     format!("{}_vst3", effects::fx_node_name(id))
 }
 impl Reconciler {
     pub(super) fn drop_plugins(&mut self, id: &SourceId) -> Result<()> {
+        if let Some(ready) = self
+            .shared
+            .control
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .plugin_endpoints
+            .remove(id)
+        {
+            ready.retire();
+        }
         if let Some(chain) = self.plugins.get_mut(id) {
+            if let Some(editor) = &chain.editor {
+                editor.retire();
+            }
             chain.child.terminate()?;
         }
         self.plugins.remove(id);
@@ -98,10 +136,32 @@ impl Reconciler {
             for entry in &mut entries {
                 entry.name.clear();
             }
-            let spec = Spec { raw, entries };
-            if let Some(chain) = self.plugins.get_mut(id)
-                && (chain.spec != spec || !chain.child.running()?)
-            {
+            let spec = Spec {
+                raw,
+                entries: entries.into(),
+            };
+            let mut replace = false;
+            if let Some(chain) = self.plugins.get_mut(id) {
+                if chain
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| !editor.is_current())
+                    || !chain.child.running()?
+                {
+                    replace = true;
+                } else if chain.spec != spec {
+                    if chain.spec.raw == spec.raw
+                        && chain.editor.as_ref().is_some_and(|editor| {
+                            editor.adopt_capture(&chain.spec.entries, &spec.entries)
+                        })
+                    {
+                        chain.spec = spec.clone();
+                    } else {
+                        replace = true;
+                    }
+                }
+            }
+            if replace {
                 self.drop_plugins(id)?;
             }
             let name = node_name(id);
@@ -134,29 +194,33 @@ impl Reconciler {
                         .tempfile()?;
                     // Mono sources are duplicated by link_nodes into this stereo chain.
                     // The worker rejects an incompatible graph rate instead of pitch-shifting.
-                    serde_json::to_writer(
-                        &mut request,
-                        &json!({
-                            "sample_rate": 48000, "channels": 2, "block_size": 4096,
-                            "publish_capture_source": source.kind == SourceKind::Device,
-                            "effects": spec.entries,
-                        }),
-                    )?;
-                    request.flush()?;
+                    {
+                        let mut output = std::io::BufWriter::new(&mut request);
+                        crate::plugins::write_live_request(
+                            &mut output,
+                            &spec.entries,
+                            source.kind == SourceKind::Device,
+                        )?;
+                        output.flush()?;
+                    }
                     let description = if source.kind == SourceKind::Device {
                         format!("OpenWave MicrophoneFX ({})", source.name)
                     } else {
                         "OpenWave VST3".into()
                     };
-                    let child =
-                        self.backend
-                            .spawn_plugins(request.path(), &name, &owner, &description)?;
+                    let (child, control) = self.backend.spawn_plugins_with_control(
+                        request.path(),
+                        &name,
+                        &owner,
+                        &description,
+                    )?;
                     Ok(RunningChain {
                         child,
                         _request: request,
                         spec: spec.clone(),
                         owner,
                         started: Instant::now(),
+                        editor: control.map(|socket| Arc::new(Endpoint::new(socket))),
                     })
                 })();
                 match started {
@@ -171,6 +235,7 @@ impl Reconciler {
             }
             let chain = self.plugins.get(id).expect("started plugin chain");
             let expired = chain.started.elapsed() > FX_RETRY;
+            let editor = chain.editor.clone();
             let node = graph
                 .owned(&name, &chain.owner)
                 .map(|node| node.identity.clone());
@@ -182,11 +247,29 @@ impl Reconciler {
             };
             match health {
                 Ok(Some(node)) => {
+                    if let Some(editor) = editor {
+                        let mut control = self
+                            .shared
+                            .control
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner());
+                        if !control.stopped {
+                            control
+                                .plugin_endpoints
+                                .insert(id.clone(), ReadyEditor::new(editor, spec.entries.clone()));
+                        }
+                    }
                     if active {
                         effective.insert(id.clone(), Some(node));
                     }
                 }
                 other => {
+                    self.shared
+                        .control
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .plugin_endpoints
+                        .remove(id);
                     errors.push(issue(
                         format!("plugins:{id}"),
                         match other {

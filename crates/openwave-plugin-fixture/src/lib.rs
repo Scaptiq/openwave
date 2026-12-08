@@ -7,11 +7,15 @@
 
 use std::cell::Cell;
 use std::ffi::{c_char, c_void, CString};
+use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{ptr, slice};
 
 use vst3::{uid, Class, ComRef, ComWrapper, Steinberg::Vst::*, Steinberg::*};
+
+#[cfg(target_os = "linux")]
+mod editor;
 
 fn copy_cstring(src: &str, dst: &mut [c_char]) {
     let c_string = CString::new(src).unwrap_or_else(|_| CString::default());
@@ -349,8 +353,14 @@ impl IProcessContextRequirementsTrait for GainProcessor {
 }
 
 struct GainController {
+    controls: Rc<ControllerState>,
+}
+
+struct ControllerState {
     gain: Cell<f64>,
     bias: Cell<f64>,
+    #[cfg(target_os = "linux")]
+    handler: std::cell::RefCell<Option<vst3::ComPtr<IComponentHandler>>>,
 }
 
 impl Class for GainController {
@@ -362,8 +372,12 @@ impl GainController {
 
     fn new() -> GainController {
         GainController {
-            gain: Cell::new(1.0),
-            bias: Cell::new(0.5),
+            controls: Rc::new(ControllerState {
+                gain: Cell::new(1.0),
+                bias: Cell::new(0.5),
+                #[cfg(target_os = "linux")]
+                handler: Default::default(),
+            }),
         }
     }
 }
@@ -374,6 +388,8 @@ impl IPluginBaseTrait for GainController {
     }
 
     unsafe fn terminate(&self) -> tresult {
+        #[cfg(target_os = "linux")]
+        self.controls.handler.take();
         kResultOk
     }
 }
@@ -386,8 +402,8 @@ impl IEditControllerTrait for GainController {
     unsafe fn setState(&self, state: *mut IBStream) -> tresult {
         match read_gain(state) {
             Some((gain, bias)) => {
-                self.gain.set(gain);
-                self.bias.set(bias);
+                self.controls.gain.set(gain);
+                self.controls.bias.set(bias);
                 kResultOk
             }
             None => kResultFalse,
@@ -395,7 +411,7 @@ impl IEditControllerTrait for GainController {
     }
 
     unsafe fn getState(&self, state: *mut IBStream) -> tresult {
-        write_gain(state, self.gain.get(), self.bias.get())
+        write_gain(state, self.controls.gain.get(), self.controls.bias.get())
     }
 
     unsafe fn getParameterCount(&self) -> i32 {
@@ -496,8 +512,8 @@ impl IEditControllerTrait for GainController {
 
     unsafe fn getParamNormalized(&self, id: u32) -> f64 {
         match id {
-            0 => self.gain.get(),
-            1 => self.bias.get(),
+            0 => self.controls.gain.get(),
+            1 => self.controls.bias.get(),
             2 => 0.5,
             _ => 0.0,
         }
@@ -506,11 +522,11 @@ impl IEditControllerTrait for GainController {
     unsafe fn setParamNormalized(&self, id: u32, value: f64) -> tresult {
         match id {
             1 => {
-                self.bias.set(value);
+                self.controls.bias.set(value);
                 kResultOk
             }
             0 => {
-                self.gain.set(value);
+                self.controls.gain.set(value);
                 kResultOk
             }
             _ => kInvalidArgument,
@@ -518,10 +534,18 @@ impl IEditControllerTrait for GainController {
     }
 
     unsafe fn setComponentHandler(&self, _handler: *mut IComponentHandler) -> tresult {
+        #[cfg(target_os = "linux")]
+        self.controls
+            .handler
+            .replace(ComRef::from_raw(_handler).map(|handler| handler.to_com_ptr()));
         kResultOk
     }
 
     unsafe fn createView(&self, _name: *const c_char) -> *mut IPlugView {
+        #[cfg(target_os = "linux")]
+        if !_name.is_null() && std::ffi::CStr::from_ptr(_name) == c"editor" {
+            return editor::create(self.controls.clone());
+        }
         ptr::null_mut()
     }
 }

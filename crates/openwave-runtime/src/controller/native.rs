@@ -419,6 +419,14 @@ impl NativeBackend {
     }
 }
 impl Backend for NativeBackend {
+    fn live_plugin_session(
+        &mut self,
+        source: &SourceId,
+        expected: &[openwave_core::plugins::PluginEntry],
+    ) -> Result<crate::mixer::LivePluginSession> {
+        self.active()?.mixer.live_plugin_session(source, expected)
+    }
+
     fn identity(&self) -> &Path {
         &self.paths.identity
     }

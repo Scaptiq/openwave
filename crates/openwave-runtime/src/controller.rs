@@ -220,6 +220,11 @@ pub enum AppCommand {
         expected: Vec<openwave_core::plugins::PluginEntry>,
         plugins: Vec<openwave_core::plugins::PluginEntry>,
     },
+    OpenPluginEditor {
+        source: SourceId,
+        expected: Vec<openwave_core::plugins::PluginEntry>,
+        entry: String,
+    },
     JoinGroup {
         source: SourceId,
         target: SourceId,
@@ -556,6 +561,15 @@ pub trait Backend: Send {
     fn identity(&self) -> &Path;
     fn dispatch(&mut self, command: BackendCommand) -> Result<()>;
     fn next_event(&mut self) -> Option<BackendEvent>;
+    fn live_plugin_session(
+        &mut self,
+        _source: &SourceId,
+        _expected: &[openwave_core::plugins::PluginEntry],
+    ) -> Result<crate::mixer::LivePluginSession> {
+        Err(OperationError::unavailable(
+            "Live plugin editors are unavailable",
+        ))
+    }
     fn shutdown(&mut self) -> std::result::Result<(), ShutdownError>;
     fn prepare_removal(&mut self, plan: &UninstallPlan, delete_settings: bool) -> Result<()>;
     fn remove(&mut self, plan: &UninstallPlan, delete_settings: bool) -> Result<UninstallResult>;

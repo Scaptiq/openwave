@@ -21,6 +21,47 @@ fn worker(root: &Path, request: &Value, suffix: &str) -> Output {
         .unwrap()
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires OPENWAVE_TEST_VST3 pointing to openwave-plugin-fixture"]
+fn capture_flushes_parameters_before_the_first_audio_block() {
+    use openwave_plugin_host::chain::ChainRequest;
+    use vst3_host::AudioBuffers;
+
+    let module = fs::canonicalize(std::env::var_os("OPENWAVE_TEST_VST3").unwrap()).unwrap();
+    let mut request: ChainRequest = serde_json::from_value(json!({
+        "sample_rate":48000,"channels":2,"block_size":256,
+        "effects":[{
+            "id":"gain","module":module,"class_id":"4F50454E574156454741494E00000001",
+            "parameters":{"0":0.25}
+        }]
+    }))
+    .unwrap();
+    let mut chain = request.load().unwrap();
+    chain.start().unwrap();
+    let state = chain.capture_state("gain").unwrap().unwrap();
+    chain.stop().unwrap();
+
+    request.effects[0].parameters.clear();
+    request.effects[0].state = Some(state);
+    let mut recalled = request.load().unwrap();
+    recalled.start().unwrap();
+    let mut buffers = AudioBuffers::new(2, 2, 256, 48000.);
+    buffers
+        .inputs
+        .iter_mut()
+        .for_each(|channel| channel.fill(0.25));
+    recalled.process(&mut buffers).unwrap();
+    assert!(
+        buffers
+            .outputs
+            .iter()
+            .flatten()
+            .all(|sample| *sample == 0.0625)
+    );
+    recalled.stop().unwrap();
+}
+
 #[test]
 #[ignore = "requires OPENWAVE_TEST_VST3 pointing to openwave-plugin-fixture"]
 fn live_sized_chain_blocks_resume_after_silence_without_stale_output() {

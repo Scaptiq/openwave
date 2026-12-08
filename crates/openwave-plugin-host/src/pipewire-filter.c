@@ -14,6 +14,7 @@
 #include <string.h>
 
 typedef int (*process_fn)(void *, unsigned, const float *const *, float *const *);
+typedef int (*service_fn)(void *);
 
 /* Call before loading plugins or creating PipeWire threads. signalfd handling
  * requires these signals blocked in every thread; threads inherit this mask. */
@@ -38,6 +39,7 @@ struct worker {
     uint64_t first_input_cycle, first_output_cycle;
     float input_peak, output_peak;
     process_fn process;
+    service_fn service;
 };
 
 static void quit(void *opaque, int signal_number) {
@@ -45,6 +47,15 @@ static void quit(void *opaque, int signal_number) {
     struct worker *worker = opaque;
     worker->stopping = 1;
     pw_main_loop_quit(worker->loop);
+}
+
+static void service(void *opaque, uint64_t expirations) {
+    (void)expirations;
+    struct worker *worker = opaque;
+    if (!worker->stopping && !worker->status && worker->service(worker->userdata)) {
+        worker->status = 6;
+        pw_main_loop_quit(worker->loop);
+    }
 }
 
 static void state_changed(void *opaque, enum pw_filter_state old,
@@ -198,16 +209,17 @@ static const struct pw_filter_events events = {
 int openwave_plugin_filter(const char *name, const char *owner, const char *description,
         unsigned channels,
         unsigned rate, unsigned capacity, unsigned latency, unsigned publish_capture_source,
-        process_fn callback, void *userdata) {
+        process_fn callback, service_fn control, void *userdata) {
     if (!name || !owner || !description || !callback || channels < 1 || channels > 2 || !capacity ||
             capacity > INT32_MAX / sizeof(float)) return 1;
     struct worker worker = {.channels = channels, .rate = rate, .capacity = capacity,
-        .process = callback, .userdata = userdata, .status = 1};
+        .process = callback, .service = control, .userdata = userdata, .status = 1};
     const char *diagnostics = getenv("OPENWAVE_PLUGIN_DIAGNOSTICS");
     worker.diagnostics = diagnostics && strcmp(diagnostics, "1") == 0;
     pw_init(NULL, NULL);
     worker.loop = pw_main_loop_new(NULL);
     if (!worker.loop) { pw_deinit(); return 1; }
+    struct spa_source *service_timer = NULL;
     char node_rate[32];
     snprintf(node_rate, sizeof(node_rate), "1/%u", rate);
     const char *media_class = publish_capture_source ? "Audio/Source" : "Filter";
@@ -258,6 +270,13 @@ int openwave_plugin_filter(const char *name, const char *owner, const char *desc
     }
     if (!pw_loop_add_signal(pw_main_loop_get_loop(worker.loop), SIGINT, quit, &worker) ||
         !pw_loop_add_signal(pw_main_loop_get_loop(worker.loop), SIGTERM, quit, &worker)) goto done;
+    if (control) {
+        struct pw_loop *loop = pw_main_loop_get_loop(worker.loop);
+        service_timer = pw_loop_add_timer(loop, service, &worker);
+        struct timespec tick = {.tv_nsec = 16000000};
+        if (!service_timer || pw_loop_update_timer(loop, service_timer, &tick, &tick, false) < 0)
+            goto done;
+    }
     uint8_t bytes[1024];
     struct spa_pod_builder builder = SPA_POD_BUILDER_INIT(bytes, sizeof(bytes));
     const struct spa_pod *params[1] = {spa_process_latency_build(&builder,
@@ -276,6 +295,7 @@ done:
             worker.frames_seen, worker.missing_inputs, worker.missing_outputs,
             worker.first_input_cycle, worker.first_output_cycle,
             worker.input_peak, worker.output_peak);
+    if (service_timer) pw_loop_destroy_source(pw_main_loop_get_loop(worker.loop), service_timer);
     if (worker.filter) pw_filter_destroy(worker.filter);
     pw_main_loop_destroy(worker.loop);
     pw_deinit();

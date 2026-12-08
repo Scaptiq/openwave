@@ -13,6 +13,7 @@ mod backup;
 mod calibration;
 mod mutations;
 mod mutes;
+mod plugin_editor;
 mod scene;
 mod sound_artwork;
 mod sound_artwork_preview;
@@ -113,9 +114,10 @@ struct Controller {
     sound_load: Option<sound_playback::LoadJob>,
     sound_shuffle: sound_playback::SoundShuffle,
     backup_job: Option<backup::BackupJob>,
+    plugin_editor: Option<plugin_editor::Job>,
     #[cfg(test)]
     backup_hook: Option<backup::Hook>,
-    pending_backup_shutdown: Option<backup::PendingShutdown>,
+    pending_shutdown: Option<PendingShutdown>,
     backend: Box<dyn Backend>,
     shared: Arc<HandleState>,
     events: EventPublisher,
@@ -150,6 +152,12 @@ struct Controller {
     stopped: bool,
     dirty: bool,
     meters_dirty: bool,
+}
+
+struct PendingShutdown {
+    id: CommandId,
+    removal: Option<(Arc<UninstallPlan>, bool)>,
+    restore: Option<Arc<crate::backup::RestoreInspection>>,
 }
 
 pub(super) fn start(
@@ -295,7 +303,8 @@ impl Controller {
             backup_job: None,
             #[cfg(test)]
             backup_hook: None,
-            pending_backup_shutdown: None,
+            pending_shutdown: None,
+            plugin_editor: None,
             backend,
             shared,
             events,
@@ -346,7 +355,8 @@ impl Controller {
             self.poll_sound_waveform();
             self.poll_sound_playback();
             self.poll_backup();
-            self.advance_backup_shutdown();
+            self.poll_plugin_editor();
+            self.advance_shutdown();
             if self.stopped {
                 break;
             }
@@ -374,7 +384,7 @@ impl Controller {
             }
             self.publish();
             if disconnected {
-                if self.backup_job.is_none() {
+                if self.backup_job.is_none() && self.plugin_editor.is_none() {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(10));
@@ -423,6 +433,14 @@ impl Controller {
         drop(admission);
         for request in receiver.try_iter() {
             self.events.complete(request.id, CommandOutcome::Cancelled);
+        }
+    }
+    fn advance_shutdown(&mut self) {
+        if self.backup_job.is_none()
+            && self.plugin_editor.is_none()
+            && let Some(pending) = self.pending_shutdown.take()
+        {
+            self.shutdown(pending.id, pending.removal, pending.restore);
         }
     }
     fn accept(&mut self, request: CommandEnvelope) {
@@ -544,6 +562,16 @@ impl Controller {
         });
     }
     fn commit_sources(&mut self, sources: Sources) -> Result<()> {
+        if self
+            .plugin_editor
+            .as_ref()
+            .is_some_and(|job| !job.accepts_sources(&sources))
+        {
+            return Err(OperationError::new(
+                ErrorCode::Busy,
+                "Close the live plugin editor before changing its input or plugin chain",
+            ));
+        }
         let before = Arc::clone(&self.view.desired);
         self.store.sources.replace(sources)?;
         self.invalidate_meters(&before.sources);

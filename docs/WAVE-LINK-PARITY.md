@@ -7,8 +7,8 @@ hardware behavior or acoustic equivalence.
 
 ## Current status
 
-The latest normal-scheduling installed release passes all 45 isolated GTK cases and
-the complete PCM/routing/recovery smoke. Earlier VM dropouts were traced to
+The Soundboard release passed all 45 isolated GTK cases and the complete
+PCM/routing/recovery smoke under normal scheduling. Earlier VM dropouts were traced to
 SCHED_IDLE/nice +16 inherited from SSH; the test launcher now uses normal
 scheduling without changing the quantum or PCM criteria. See the final
 2026-12-08 validation sections for retained evidence and scope.
@@ -39,9 +39,16 @@ The current release adds opt-in OBS keyring login, idle connection monitoring
 and a private automatic audio history. Workspace, private-keyring, real OBS/GTK
 and complete installed release acceptance pass; evidence is recorded below.
 
+Native VST3 editors can open an enabled plugin on its live Linux audio worker
+under X11 or Xwayland. The installed X11 fixture changes measured mix audio,
+preserves its PipeWire route through state save, and recalls the saved gain
+after an application restart. The Soundboard media export and recovery case
+also passes with native dialogs and continuous PCM during export.
+
 Major remaining work includes localization, complete OBS pre-update backup and
 source/scene restoration,
-network mix transport, Stream Deck/MyInstants integration, native plugin editors,
+network mix transport, Stream Deck/MyInstants integration, broader native VST3
+compatibility,
 hardware VST reinsertion/monitor-point selection and physical MK.2 validation.
 Software tests and an extra MicrophoneFX source do not complete those items.
 
@@ -919,7 +926,7 @@ Soundboard import also needs undo/redo. Earlier macOS releases and Windows
 | Independent mixes and routing matrix | Dynamic mixes, source trims, send gain/mute and capture publication exist. | Five concurrent mixes with distinct PCM signals/levels, persisted routing, device removal/reconnect and capture consumers verified. |
 | Multiple playback devices for one mix | Output lists, scenes, independent routes and checkbox selection implemented. Explicit assignments transfer outputs between mixes; routing claims each physical identity once and retires old assignments first. | Pass current Linux/GTK tests and new PCM checks on both outputs, unplug and replug; validate with physical outputs. |
 | Effects on every input | Built-in PipeWire DSP now accepts capture and app sources. Apps are processed from their owned stereo intake bus before mix sends; scenes include both source kinds. | Run current routing/controller/GTK checks and installed PCM test proving a 6 dB app EQ cut and bypass restoration; validate grouped app streams, stereo separation and failure recovery. |
-| Third-party effects | Native VST3 scanner, ordered live worker, mixer/scene integration and draft chain/parameter dialogs implemented. Isolated single/dual-plugin PCM passed Linux; current installed integration and GTK acceptance remain pending. | Full installed signal path and recovery, native editor support, live state capture and seamless edits; verify actual third-party plugins and document format limits. |
+| Third-party effects | Native VST3 scanner, ordered live worker, mixer/scene integration and draft chain/parameter dialogs implemented. Enabled effects can open X11/Xwayland editors on their running instance. Closing the window captures plugin state for recall. | Verify other third-party plugins, Wayland-only native windows, and plugins that change their audio format or latency. |
 | MK.2 base controls | VID/PID and vendor interface supported. Settings-block transport and four DSP switch bits were read back/restored on firmware 1.0.15 under Windows. The sidebar identifies the physical dial as device-controlled; its selected mode is not reported. The headphone-mode switch now uses Wave Link's High Power Mode label and inverse UI mapping over the shared low-impedance wire boolean. | Linux reads/writes, gain/mute/phantom/headphones/crossfade, physical controls and reconnect verified on the actual device. Confirm headphone-mode readback/acoustics and determine whether dial-mode state can be read from a documented interface. |
 | MK.2 onboard DSP and Clipguard | Low cut, expander, Voice Tune strength, compressor parameters, four-band EQ and Clipguard controls implemented with firmware/layout guards. | Current Linux/GTK tests pass; controlled hardware readback and acoustic comparisons for each effect, bypass, band type and parameter range. |
 | Auto Gain | Host PCM calibration can propose gain and source DSP with explicit acceptance. | Verify MK.2 raw measurement tap, gain mapping and the resulting hardware DSP proposal against the intended Auto Gain workflow. Current software proposal is not full Wave FX initialization. |
@@ -1791,7 +1798,51 @@ PipeWire server restart. Its evidence is under
 panel/routing mode, not physical MK.2, native first-run/Polkit, host services,
 managed-package installation or real installed Flatpak acceptance. Background
 shortcuts still need a real desktop/backend check. Stream Deck/MyInstants,
-network transport, native live plugin editors, broader OBS restoration and
+network transport, broader native VST3 compatibility, broader OBS restoration and
 pre-update hooks, additional languages and physical MK.2/VST reinsertion remain
 part of the full goal. The CI job now invokes and retains the dedicated backup
 case; a workflow edit is not evidence that hosted Actions ran.
+
+## Installed native VST3 editor and live state recall — 2026-12-08
+
+The applied chain in the GTK Plugins dialog can open the selected entry's
+native X11 editor. The private control socket belongs to the current
+supervised audio worker. Audio, plugin editor events and state access stay on
+the worker's owner thread. The controller checks the source, instance and
+worker generation before saving state, after the editor closes. A VST3
+zero-sample flush applies queued edits before capture when no audio block has
+arrived. The mixer preserves its worker and links when the resulting change
+matches the state captured from that specific instance.
+
+The separate installed case first edits and resizes the native gain fixture
+in a standalone worker. Its stereo peak changes from 0.250000 to 0.062500 on
+the same PipeWire route, and a fresh worker recalls 0.062500. It also checks
+close, reopen, supervisor disconnect and clean worker exit. The GTK case
+opens the fixture from Music's FX menu. Personal mix PCM changes from
+0.000500 to 0.002000, remains at 0.002000 after the native window closes,
+and measures 0.002000 in a fresh OpenWave process. Node identity, owner and
+inlet/outlet link serials match through the save. The fresh process loads
+the saved opaque state without the old parameter overrides.
+
+Pinned Rust 1.98.1 workspace/all-target checks, the worker-generation regression
+and three real fixture worker tests pass. The combined installed editor run is
+retained at `target/evidence/plugin-editor.u1GYS2`. Its console is at
+`target/openwave-live-editor-smoke.log`. CI now includes this separate case.
+
+Two wider runs encountered short PCM gaps in different measurements.
+`target/evidence/plugin-editor-full.Kr5Mxf` lost samples in the direct
+standalone worker recording with the editor control disabled. The direct
+test and all 45 isolated GTK cases passed in
+`target/evidence/plugin-editor-full.b85gRD`. That run stopped on a gap in
+the parallel intake probe after bypassing app EQ. Its mix and published
+capture recordings passed their strict continuity checks. These results
+do not establish the cause of the gaps.
+
+The subsequent installed run at `target/evidence/plugin-audio-candidate.NjvoMa`
+passed all PCM, routing, native app lifecycle and private PipeWire restart
+checks at the same thresholds and quantum. It reused the separately
+verified GTK coverage. Console: `target/openwave-audio-candidate.log`.
+
+This tests the supplied native fixture with a device-free PipeWire server
+and an X11 display. Wayland-only native windows, other third-party plugin
+editors and physical MK.2 reinsertion remain separate acceptance work.

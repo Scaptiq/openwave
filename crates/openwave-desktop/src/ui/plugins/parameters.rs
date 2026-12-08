@@ -151,6 +151,8 @@ mod tests {
             rows: gtk::Box::new(gtk::Orientation::Vertical, 0),
             status: gtk::Label::new(None),
             apply: gtk::Button::new(),
+            native_editors: RefCell::new(Vec::new()),
+            submit: Rc::new(|_| {}),
             browse: gtk::Button::new(),
             paste: gtk::Button::new(),
             picker: gtk::Box::new(gtk::Orientation::Vertical, 0),

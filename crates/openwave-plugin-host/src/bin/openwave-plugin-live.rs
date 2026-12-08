@@ -1,4 +1,8 @@
 #[cfg(target_os = "linux")]
+#[path = "live/control.rs"]
+mod control;
+
+#[cfg(target_os = "linux")]
 mod linux {
     use clap::Parser;
     use openwave_plugin_host::chain::{Chain, ChainRequest};
@@ -23,11 +27,15 @@ mod linux {
         owner: String,
         #[arg(long, default_value = "OpenWave VST3")]
         description: String,
+        /// Receive private editor requests over the supervisor's Unix socket on stdin.
+        #[arg(long)]
+        control_stdin: bool,
     }
 
     struct Processor {
         chain: Chain,
         buffers: AudioBuffers,
+        control: Option<crate::control::Control>,
     }
 
     unsafe extern "C" {
@@ -42,6 +50,7 @@ mod linux {
             latency: u32,
             publish_capture_source: u32,
             callback: extern "C" fn(*mut c_void, u32, *const *const f32, *const *mut f32) -> i32,
+            service: Option<extern "C" fn(*mut c_void) -> i32>,
             userdata: *mut c_void,
         ) -> i32;
     }
@@ -95,6 +104,34 @@ mod linux {
         if matches!(result, Ok(true)) { 0 } else { 1 }
     }
 
+    extern "C" fn service(opaque: *mut c_void) -> i32 {
+        // PipeWire dispatches this timer and process() on the same loop. No
+        // plugin instance or native window crosses onto the control I/O thread.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || -> Result<(), Box<dyn std::error::Error>> {
+                let processor = unsafe { &mut *opaque.cast::<Processor>() };
+                processor.chain.service_editor()?;
+                if let Some(control) = &processor.control
+                    && !control.service(&mut processor.chain)
+                {
+                    if let Some(entry) = processor.chain.editor_entry().map(str::to_owned) {
+                        processor.chain.close_editor(&entry)?;
+                    }
+                    processor.control = None;
+                }
+                Ok(())
+            },
+        ));
+        match result {
+            Ok(Ok(())) => 0,
+            Ok(Err(error)) => {
+                eprintln!("VST3 live editor service: {error}");
+                1
+            }
+            Err(_) => 1,
+        }
+    }
+
     pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let args = Args::parse();
         if !args.node.starts_with("openwave_") || args.owner.is_empty() {
@@ -112,6 +149,13 @@ mod linux {
         let request = ChainRequest::read(&args.request)?;
         let chain = request.load()?;
         let latency = chain.latency_samples()?;
+        let control = args
+            .control_stdin
+            .then(crate::control::Control::from_stdin)
+            .transpose()?;
+        let service_callback = control
+            .is_some()
+            .then_some(service as extern "C" fn(_) -> _);
         let mut processor = Processor {
             chain,
             buffers: AudioBuffers::new(
@@ -120,6 +164,7 @@ mod linux {
                 request.block_size,
                 request.sample_rate as f64,
             ),
+            control,
         };
         processor.chain.start()?;
         // All referenced data outlives the blocking C loop and filter teardown.
@@ -134,6 +179,7 @@ mod linux {
                 latency,
                 u32::from(request.publish_capture_source),
                 process,
+                service_callback,
                 (&mut processor as *mut Processor).cast(),
             )
         };

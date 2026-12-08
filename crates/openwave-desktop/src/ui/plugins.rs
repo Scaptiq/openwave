@@ -30,6 +30,8 @@ struct Editor {
     rows: gtk::Box,
     status: gtk::Label,
     apply: gtk::Button,
+    native_editors: RefCell<Vec<gtk::Button>>,
+    submit: Submit,
     browse: gtk::Button,
     paste: gtk::Button,
     picker: gtk::Box,
@@ -74,6 +76,8 @@ pub(super) fn present(parent: &gtk::Window, source: Source, submit: Submit) {
         rows,
         status,
         apply: apply.clone(),
+        native_editors: RefCell::new(Vec::new()),
+        submit: submit.clone(),
         browse: browse.clone(),
         paste: paste.clone(),
         picker,
@@ -187,6 +191,7 @@ pub(super) fn present(parent: &gtk::Window, source: Source, submit: Submit) {
 
 impl Editor {
     fn render(self: &Rc<Self>) {
+        self.native_editors.borrow_mut().clear();
         while let Some(child) = self.rows.first_child() {
             self.rows.remove(&child);
         }
@@ -284,6 +289,29 @@ impl Editor {
                 }
             });
             row.append(&parameters);
+            if !entry.bypassed {
+                let native = gtk::Button::from_icon_name("window-new-symbolic");
+                native.add_css_class("flat");
+                native.update_property(&[gtk::accessible::Property::Label(&format!(
+                    "Open live editor: {name}"
+                ))]);
+                let (weak, id) = (Rc::downgrade(self), entry.id.clone());
+                native.connect_clicked(move |button| {
+                    let Some(state) = weak.upgrade() else { return };
+                    if button.is_sensitive() && *state.draft.borrow() == state.expected {
+                        (state.submit)(AppCommand::OpenPluginEditor {
+                            source: state.source.clone(),
+                            expected: state.expected.clone(),
+                            entry: id.clone(),
+                        });
+                        if let Some(dialog) = state.dialog.upgrade() {
+                            dialog.close();
+                        }
+                    }
+                });
+                row.append(&native);
+                self.native_editors.borrow_mut().push(native);
+            }
             let copy = gtk::Button::from_icon_name("edit-copy-symbolic");
             copy.add_css_class("flat");
             copy.set_tooltip_text(Some("Copy plugin"));
@@ -353,15 +381,24 @@ impl Editor {
     }
     fn update_actions(&self) {
         let busy = self.cancel.borrow().is_some();
+        let changed = *self.draft.borrow() != self.expected;
         self.apply.set_sensitive(
             !busy
-                && *self.draft.borrow() != self.expected
+                && changed
                 && openwave_core::plugins::validate_chain(&self.draft.borrow()).is_ok(),
         );
         self.browse
             .set_sensitive(!busy && self.draft.borrow().len() < 32);
         self.paste
             .set_sensitive(!busy && self.draft.borrow().len() < 32);
+        for button in self.native_editors.borrow().iter() {
+            button.set_sensitive(!busy && !changed);
+            button.set_tooltip_text(Some(if changed {
+                "Apply the chain before opening a live editor"
+            } else {
+                "Open native editor. Changes are saved when the editor closes."
+            }));
+        }
     }
     fn inspect(self: &Rc<Self>, path: std::path::PathBuf) {
         if self.cancel.borrow().is_some() {

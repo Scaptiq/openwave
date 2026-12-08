@@ -414,6 +414,22 @@ impl OwnedChild {
     ) -> Result<Self> {
         Self::spawn_with_helper(&paths.maintenance, program, args, Stdio::null(), stdout)
     }
+    /// Only the plugin worker receives the other end of this private duplex socket.
+    pub(crate) fn spawn_with_socket_in(
+        paths: &crate::paths::RuntimePaths,
+        program: &str,
+        args: &[String],
+        socket: std::os::unix::net::UnixStream,
+    ) -> Result<Self> {
+        let socket = std::os::fd::OwnedFd::from(socket);
+        Self::spawn_with_helper(
+            &paths.maintenance,
+            program,
+            args,
+            Stdio::from(socket),
+            Stdio::null(),
+        )
+    }
     fn spawn_with_helper(
         helper: &std::path::Path,
         program: &str,

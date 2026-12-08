@@ -108,6 +108,14 @@ jobs:
             --output-dir "$RUNNER_TEMP/soundboard-backup-evidence" \
             --driver "$GITHUB_WORKSPACE/target/release/examples/smoke-control" \
             --case soundboard-backup
+      - name: Verify installed native VST3 editing, state save and recall
+        run: |
+          bash packaging/smoke-install.sh --stage "$RUNNER_TEMP/openwave-stage" \
+            --output-dir "$RUNNER_TEMP/plugin-editor-evidence" \
+            --driver "$GITHUB_WORKSPACE/target/release/examples/smoke-control" \
+            --plugin-worker "$GITHUB_WORKSPACE/target/release/openwave-plugin-live" \
+            --plugin-fixture "$GITHUB_WORKSPACE/target/debug/libopenwave_plugin_fixture.so" \
+            --case plugin-editor
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -117,4 +125,6 @@ jobs:
             !${{ runner.temp }}/smoke-evidence/bin/**
             ${{ runner.temp }}/soundboard-backup-evidence/
             !${{ runner.temp }}/soundboard-backup-evidence/bin/**
+            ${{ runner.temp }}/plugin-editor-evidence/
+            !${{ runner.temp }}/plugin-editor-evidence/bin/**
           if-no-files-found: warn

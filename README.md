@@ -188,6 +188,16 @@ the desktop's preferred languages, with English as the fallback. Some dialogs
 and technical views are currently available only in English. Saved source,
 mix, scene and device names retain their original text.
 
+### VST3 plugin editors
+
+Open an input's **FX → VST3 plugins** dialog to add a Linux VST3 bundle and
+apply the chain. For an enabled plugin, use **Open live editor** to adjust the
+running effect and hear its changes in the mix. Closing the plugin window
+saves its state for the next launch.
+
+Native plugin windows require X11 or Xwayland. The generic **Plugin parameters**
+editor is also available for plugins without a supported native window.
+
 ### Configuration and Soundboard backups
 
 Choose **Application menu → Export configuration backup...** to save mixer

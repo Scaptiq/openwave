@@ -1,10 +1,18 @@
 //! Ordered VST3 instances shared by the offline and PipeWire workers.
 use crate::{Result, effect::EffectRequest};
 pub use openwave_core::plugins::PluginEntry as Entry;
-use openwave_core::plugins::{PluginState, validate_chain};
+use openwave_core::plugins::{CHAIN_REQUEST_LIMIT, PluginState, validate_chain};
 use serde::{Deserialize, Serialize};
-use std::{fs::File, io::Read, path::Path};
+use std::{
+    fs::File,
+    io::Read,
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard},
+};
 use vst3_host::{AudioBuffers, Plugin, Vst3Host, plugin::PluginInfo};
+
+#[cfg(target_os = "linux")]
+mod editor;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -22,10 +30,11 @@ pub struct ChainRequest {
 
 impl ChainRequest {
     pub fn read(path: &Path) -> Result<Self> {
-        const LIMIT: u64 = 32 * 1024 * 1024;
         let mut bytes = Vec::new();
-        File::open(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > LIMIT {
+        File::open(path)?
+            .take(CHAIN_REQUEST_LIMIT as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > CHAIN_REQUEST_LIMIT {
             return Err("plugin request too large".into());
         }
         let value: serde_json::Value = serde_json::from_slice(&bytes)?;
@@ -80,6 +89,8 @@ impl ChainRequest {
     pub fn load(&self) -> Result<Chain> {
         self.validate()?;
         let mut chain = Chain {
+            #[cfg(target_os = "linux")]
+            editor: None,
             entries: Vec::new(),
             sample_rate: self.sample_rate,
             channels: self.channels,
@@ -93,7 +104,14 @@ impl ChainRequest {
             } else {
                 let (host, plugin) = self.effect(entry).load()?;
                 Some(Instance {
-                    plugin,
+                    info: plugin.info().clone(),
+                    #[cfg(target_os = "linux")]
+                    initial_latency: plugin.latency_samples(),
+                    #[cfg(target_os = "linux")]
+                    awaiting_audio: !entry.parameters.is_empty(),
+                    #[cfg(target_os = "linux")]
+                    used_editor: false,
+                    plugin: Arc::new(Mutex::new(plugin)),
                     _host: host,
                 })
             };
@@ -106,16 +124,42 @@ impl ChainRequest {
 
 // Field order deliberately drops the plugin before the host it uses.
 struct Instance {
-    plugin: Plugin,
+    plugin: Arc<Mutex<Plugin>>,
     _host: Vst3Host,
+    info: PluginInfo,
+    #[cfg(target_os = "linux")]
+    initial_latency: u32,
+    #[cfg(target_os = "linux")]
+    awaiting_audio: bool,
+    #[cfg(target_os = "linux")]
+    used_editor: bool,
+}
+
+impl Instance {
+    fn plugin(&self) -> MutexGuard<'_, Plugin> {
+        self.plugin
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn snapshot_state(&self) -> Result<PluginState> {
+        Ok(PluginState {
+            uid: self.info.uid.clone(),
+            plugin_name: self.info.name.clone(),
+            state: self.plugin().save_state()?,
+        })
+    }
 }
 impl Drop for Instance {
     fn drop(&mut self) {
-        let _ = self.plugin.stop_processing();
+        let _ = self.plugin().stop_processing();
     }
 }
 
 pub struct Chain {
+    // Drop the editor and its reference to the plugin before the chain entries.
+    #[cfg(target_os = "linux")]
+    editor: Option<editor::LiveEditor>,
     entries: Vec<(Entry, Option<Instance>)>,
     sample_rate: u32,
     channels: usize,
@@ -127,7 +171,7 @@ impl Chain {
         let mut failure = None;
         for (_, instance) in &mut self.entries {
             if let Some(instance) = instance
-                && let Err(error) = instance.plugin.start_processing()
+                && let Err(error) = instance.plugin().start_processing()
             {
                 failure = Some(error);
                 break;
@@ -141,10 +185,12 @@ impl Chain {
     }
 
     pub fn stop(&mut self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        drop(self.editor.take());
         let mut failure = None;
         for (_, instance) in &mut self.entries {
             if let Some(instance) = instance
-                && let Err(error) = instance.plugin.stop_processing()
+                && let Err(error) = instance.plugin().stop_processing()
             {
                 failure.get_or_insert(error);
             }
@@ -156,11 +202,7 @@ impl Chain {
     }
 
     pub fn first_info(&self) -> Option<&PluginInfo> {
-        self.entries
-            .first()?
-            .1
-            .as_ref()
-            .map(|instance| instance.plugin.info())
+        Some(&self.entries.first()?.1.as_ref()?.info)
     }
 
     pub fn latency_samples(&self) -> Result<u32> {
@@ -168,7 +210,7 @@ impl Chain {
         for (_, instance) in &self.entries {
             if let Some(instance) = instance {
                 total = total
-                    .checked_add(instance.plugin.latency_samples())
+                    .checked_add(instance.plugin().latency_samples())
                     .ok_or("plugin chain latency overflows")?;
             }
         }
@@ -180,7 +222,7 @@ impl Chain {
             .iter()
             .filter_map(|(_, instance)| instance.as_ref())
             .fold(0u32, |sum, instance| {
-                sum.saturating_add(instance.plugin.tail_samples())
+                sum.saturating_add(instance.plugin().tail_samples())
             })
     }
 
@@ -191,11 +233,7 @@ impl Chain {
         for (entry, instance) in &self.entries {
             let mut entry = entry.clone();
             if let Some(instance) = instance {
-                entry.state = Some(PluginState {
-                    uid: instance.plugin.info().uid.clone(),
-                    plugin_name: instance.plugin.info().name.clone(),
-                    state: instance.plugin.save_state()?,
-                });
+                entry.state = Some(instance.snapshot_state()?);
                 // Saved state is authoritative on recall, not old parameter overrides.
                 entry.parameters.clear();
             }
@@ -248,13 +286,23 @@ impl Chain {
             for output in &mut buffers.outputs {
                 output[..frames].fill(0.0);
             }
-            instance.plugin.process_audio(buffers)?;
+            // The live worker services editor events on this same owner thread.
+            // Treat unexpected contention as an error instead of waiting in DSP.
+            instance
+                .plugin
+                .try_lock()
+                .map_err(|_| "plugin instance is unavailable for processing")?
+                .process_audio(buffers)?;
             if buffers
                 .outputs
                 .iter()
                 .any(|channel| channel[..frames].iter().any(|sample| !sample.is_finite()))
             {
                 return Err("plugin produced non-finite chain audio".into());
+            }
+            #[cfg(target_os = "linux")]
+            {
+                instance.awaiting_audio = false;
             }
             processed = true;
         }

@@ -238,14 +238,14 @@ impl Drop for BackupJob {
     }
 }
 
-pub(super) struct PendingShutdown {
-    pub id: CommandId,
-    pub removal: Option<(Arc<UninstallPlan>, bool)>,
-    pub restore: Option<Arc<crate::backup::RestoreInspection>>,
-}
-
 impl Controller {
     pub(super) fn start_backup(&mut self, id: CommandId, operation: Operation) -> Result<()> {
+        if self.plugin_editor.is_some() {
+            return Err(OperationError::new(
+                ErrorCode::Busy,
+                "Close the live plugin editor before working with a backup",
+            ));
+        }
         if self.backup_job.is_some() {
             return Err(OperationError::new(
                 ErrorCode::Busy,
@@ -392,13 +392,6 @@ impl Controller {
         } else {
             self.issue("backup", &error);
             self.finish(id, CommandOutcome::Rejected(error));
-        }
-    }
-    pub(super) fn advance_backup_shutdown(&mut self) {
-        if self.backup_job.is_none() {
-            if let Some(pending) = self.pending_backup_shutdown.take() {
-                self.shutdown(pending.id, pending.removal, pending.restore);
-            }
         }
     }
 }

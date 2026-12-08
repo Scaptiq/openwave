@@ -8,12 +8,14 @@ use indexmap::IndexMap;
 use openwave_core::{
     effects,
     model::*,
+    plugins::PluginEntry,
     routing::{self, NormalizedMatcher, NormalizedStream, OutputDecision},
 };
 use serde_json::{Map, Value, json};
 use std::{
     collections::{HashMap, HashSet},
     io::Write,
+    os::unix::net::UnixStream,
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     process::Stdio,
@@ -28,6 +30,7 @@ const FX_RETRY: Duration = Duration::from_secs(5);
 const CLEANUP_ATTEMPTS: usize = 3;
 const CLEANUP_SETTLE: Duration = Duration::from_millis(100);
 mod plugins;
+pub use plugins::LivePluginSession;
 // A full pass costs two pw-dumps and five pactl calls (~190 ms live), so a held
 // dial retunes routes in place and the verifying pass waits for it to settle.
 const RETUNE_SETTLE: Duration = Duration::from_millis(250);
@@ -542,6 +545,16 @@ pub trait GraphBackend: Send {
             "Plugin worker is unavailable in this graph backend",
         ))
     }
+    fn spawn_plugins_with_control(
+        &mut self,
+        config: &Path,
+        name: &str,
+        owner: &str,
+        description: &str,
+    ) -> Result<(Box<dyn RoutingChild>, Option<UnixStream>)> {
+        self.spawn_plugins(config, name, owner, description)
+            .map(|child| (child, None))
+    }
 }
 
 pub struct SubprocessPipeWire {
@@ -730,13 +743,13 @@ impl GraphBackend for SubprocessPipeWire {
             Stdio::null(),
         )?))
     }
-    fn spawn_plugins(
+    fn spawn_plugins_with_control(
         &mut self,
         config: &Path,
         name: &str,
         owner: &str,
         description: &str,
-    ) -> Result<Box<dyn RoutingChild>> {
+    ) -> Result<(Box<dyn RoutingChild>, Option<UnixStream>)> {
         let worker = self.paths.bin_file("openwave-plugin-live")?;
         let worker = worker
             .to_str()
@@ -744,7 +757,8 @@ impl GraphBackend for SubprocessPipeWire {
         let config = config
             .to_str()
             .ok_or_else(|| OperationError::invalid("Non-UTF8 plugin request path"))?;
-        Ok(Box::new(OwnedChild::spawn_in(
+        let (supervisor, child_socket) = UnixStream::pair()?;
+        let child = OwnedChild::spawn_with_socket_in(
             &self.paths,
             worker,
             &[
@@ -756,9 +770,11 @@ impl GraphBackend for SubprocessPipeWire {
                 owner.into(),
                 "--description".into(),
                 description.into(),
+                "--control-stdin".into(),
             ],
-            Stdio::null(),
-        )?))
+            child_socket,
+        )?;
+        Ok((Box::new(child), Some(supervisor)))
     }
 }
 
@@ -774,6 +790,7 @@ struct Control {
     desired: Option<Arc<DesiredState>>,
     bindings: IndexMap<String, CaptureBinding>,
     capture_requests: IndexMap<String, CaptureMuteRequest>,
+    plugin_endpoints: HashMap<SourceId, plugins::ReadyEditor>,
     wake: bool,
     stopped: bool,
 }
@@ -912,6 +929,36 @@ impl Mixer {
         self.shared.wake.notify_one();
         Ok(())
     }
+    /// Obtain the ready, exact live generation without making a worker call.
+    pub fn live_plugin_session(
+        &self,
+        source: &SourceId,
+        expected: &[PluginEntry],
+    ) -> Result<LivePluginSession> {
+        let control = self
+            .shared
+            .control
+            .lock()
+            .map_err(|_| unavailable("Mixer control lock poisoned"))?;
+        if control.stopped {
+            return Err(OperationError::new(ErrorCode::Frozen, "Mixer stopped"));
+        }
+        let desired = control
+            .desired
+            .as_ref()
+            .and_then(|desired| desired.sources.get(source))
+            .ok_or_else(|| unavailable("Unknown live plugin input"))?;
+        if !plugins::same_chain(&desired.plugins, expected) {
+            return Err(identity_error(
+                "Plugin chain changed before the editor opened",
+            ));
+        }
+        control
+            .plugin_endpoints
+            .get(source)
+            .ok_or_else(|| unavailable("Live plugin chain is not ready"))?
+            .session(expected)
+    }
     /// Drain the worker once, retaining its exact graph ownership until cleanup succeeds.
     /// Retries run on this caller; callers must keep shutdown off the UI thread.
     /// A worker panic remains an error even if a later attempt cleans its remnants.
@@ -924,6 +971,9 @@ impl Mixer {
             });
             control.stopped = true;
             control.capture_requests.clear();
+            for (_, endpoint) in control.plugin_endpoints.drain() {
+                endpoint.retire();
+            }
             self.shared.wake.notify_one();
         }
         let outcome = if let Some(thread) = self.thread.take() {
