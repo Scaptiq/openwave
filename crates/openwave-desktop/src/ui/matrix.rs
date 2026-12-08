@@ -106,6 +106,7 @@ struct MixHeader {
     output_names: Rc<RefCell<Vec<String>>>,
     output_entries: RefCell<Vec<(String, String)>>,
     output_selected: Rc<RefCell<Vec<String>>>,
+    add_source: gtk::MenuButton,
     menu: gtk::MenuButton,
     remove: gtk::Button,
     delete_hint: gtk::Label,
@@ -1635,6 +1636,8 @@ impl MatrixState {
         });
         let meter = meter(-1, 6);
         column.append(&meter);
+        let add_source = self.build_mix_source_picker(&mix.id);
+        column.append(&add_source);
         let menu = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
             .valign(gtk::Align::Center)
@@ -1756,6 +1759,7 @@ impl MatrixState {
                 output_names,
                 output_entries: RefCell::new(Vec::new()),
                 output_selected: Rc::new(RefCell::new(Vec::new())),
+                add_source,
                 menu,
                 remove,
                 delete_hint,
@@ -1763,6 +1767,98 @@ impl MatrixState {
             },
         )
     }
+
+    fn build_mix_source_picker(self: &Rc<Self>, mix: &MixId) -> gtk::MenuButton {
+        let choices = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .build();
+        choices.add_css_class("boxed-list");
+        let empty = gtk::Label::builder().wrap(true).build();
+        padding(&empty, 12, 12);
+        empty.add_css_class("dim-label");
+        choices.set_placeholder(Some(&empty));
+
+        let level = gtk::Label::builder()
+            .label(tr("matrix-add-to-mix-level"))
+            .xalign(0.0)
+            .wrap(true)
+            .build();
+        level.add_css_class("caption");
+        level.add_css_class("dim-label");
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        padding(&body, 6, 6);
+        body.append(&level);
+        body.append(&choices);
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .min_content_width(240)
+            .max_content_height(320)
+            .propagate_natural_height(true)
+            .child(&body)
+            .build();
+        let popover = gtk::Popover::new();
+        popover.set_child(Some(&scroll));
+        let (mix_id, weak_state) = (mix.clone(), Rc::downgrade(self));
+        popover.connect_show(move |popover| {
+            while let Some(row) = choices.row_at_index(0) {
+                choices.remove(&row);
+            }
+            let Some(state) = weak_state.upgrade() else {
+                return;
+            };
+            let snapshot = state.latest.borrow();
+            level.set_visible(false);
+            empty.set_label(&tr(if snapshot.desired.sources.is_empty() {
+                "matrix-add-to-mix-no-sources"
+            } else {
+                "matrix-add-to-mix-all-sources"
+            }));
+            for source in snapshot.desired.sources.values() {
+                if !source_can_be_added(&snapshot, &source.id, &mix_id) {
+                    continue;
+                }
+                level.set_visible(true);
+                let row = adw::ActionRow::builder()
+                    .use_markup(false)
+                    .title(&source.name)
+                    .title_lines(1)
+                    .activatable(true)
+                    .build();
+                row.set_tooltip_text(Some(&source.name));
+                row.add_prefix(&state.icons.image(&source.icon_name, 16));
+                let (source, mix) = (source.id.clone(), mix_id.clone());
+                let (state, popover) = (weak_state.clone(), popover.downgrade());
+                row.connect_activated(move |_| {
+                    if let Some(popover) = popover.upgrade() {
+                        popover.popdown();
+                    }
+                    let Some(state) = state.upgrade() else {
+                        return;
+                    };
+                    let can_add = source_can_be_added(&state.latest.borrow(), &source, &mix);
+                    if can_add {
+                        (state.submit)(AppCommand::SetCell {
+                            source: source.clone(),
+                            mix: mix.clone(),
+                            level: 1.0,
+                            muted: false,
+                            timing: EditTiming::Immediate,
+                        });
+                    }
+                });
+                choices.append(&row);
+            }
+        });
+        let button = gtk::MenuButton::builder()
+            .label(tr("matrix-add-to-mix"))
+            .halign(gtk::Align::Start)
+            .popover(&popover)
+            .build();
+        button.add_css_class("flat");
+        button.set_widget_name(&format!("mix-{mix}-add-source"));
+        button
+    }
+
     fn render_data(&self, snapshot: &AppSnapshot, previous: &AppSnapshot) {
         let claims = claim_streams(&snapshot.desired.sources, &snapshot.streams);
         let output_assignments = resolve_mix_outputs(
@@ -1839,6 +1935,11 @@ impl MatrixState {
                 // An empty subtitle still holds its line, so every header's
                 // fader and meter sit at the same height across the row.
                 header.subtitle.set_label(&mix.subtitle);
+                let add_source = tr_args("matrix-add-to-mix-tooltip", &[("mix", &mix.name)]);
+                header.add_source.set_tooltip_text(Some(&add_source));
+                header
+                    .add_source
+                    .update_property(&[gtk::accessible::Property::Label(&add_source)]);
                 let master_label = format!("{} master volume", mix.name);
                 header.fader.scale.set_tooltip_text(Some(&master_label));
                 header
@@ -2126,6 +2227,17 @@ fn clear_drop(widget: &gtk::Box) {
     widget.remove_css_class("openwave-drop-group");
     widget.remove_css_class("openwave-drop-target");
 }
+fn source_can_be_added(snapshot: &AppSnapshot, source: &SourceId, mix: &MixId) -> bool {
+    let key = format!("{source}.{mix}");
+    matches!(snapshot.lifecycle, Lifecycle::Starting | Lifecycle::Running)
+        && snapshot.desired.sources.contains_key(source)
+        && snapshot.desired.mixes.contains_key(mix)
+        && snapshot
+            .pending_cells
+            .get(&key)
+            .or_else(|| snapshot.desired.matrix.cells.get(&key))
+            .is_none_or(|send| send.volume == 0.0)
+}
 fn source_status(
     source: &Source,
     snapshot: &AppSnapshot,
@@ -2190,7 +2302,108 @@ fn mix_output_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::test_support::{Rig, icons};
+    use crate::ui::test_support::{Rig, descendants, icons};
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn mix_source_picker_adds_only_to_the_chosen_mix_and_rechecks_pending_sends() {
+        adw::init().expect("private GTK display");
+        gtk::Settings::default()
+            .unwrap()
+            .set_gtk_enable_animations(false);
+        let rig = Rig::new(serde_json::json!({}), vec![]);
+        let submitted = Rc::new(RefCell::new(Vec::new()));
+        let commands = submitted.clone();
+        let view = MatrixView::new(
+            icons(),
+            Rc::new(move |command| commands.borrow_mut().push(command)),
+        );
+        let mut snapshot = (*rig.snapshot()).clone();
+        let record = MixId::new("record").unwrap();
+        let fresh = SourceId::new("fresh").unwrap();
+        let desired = Arc::make_mut(&mut snapshot.desired);
+        for id in ["fresh", "stale", "muted", "pending", "zero"] {
+            let mut source = Source::new(id.into(), SourceKind::App);
+            source.id = SourceId::new(id).unwrap();
+            desired.sources.insert(source.id.clone(), source);
+        }
+        let send = |volume, muted| LevelState {
+            volume,
+            muted,
+            ..Default::default()
+        };
+        desired
+            .matrix
+            .cells
+            .insert("fresh.personal".into(), send(0.45, false));
+        desired
+            .matrix
+            .cells
+            .insert("muted.record".into(), send(0.35, true));
+        desired
+            .matrix
+            .cells
+            .insert("zero.record".into(), send(0.0, true));
+        Arc::make_mut(&mut snapshot.pending_cells)
+            .insert("pending.record".into(), send(0.25, false));
+        view.render(Arc::new(snapshot.clone()));
+
+        let add = view.state.headers.borrow()[&record].add_source.clone();
+        let popover = add.popover().unwrap();
+        let rows = || {
+            let mut rows = descendants::<adw::ActionRow>(&popover);
+            rows.reverse();
+            rows
+        };
+        let names = || {
+            rows()
+                .iter()
+                .map(|row| row.title().to_string())
+                .collect::<Vec<_>>()
+        };
+        let row = |name| rows().into_iter().find(|row| row.title() == name).unwrap();
+        let until = |condition: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            let context = glib::MainContext::default();
+            while !condition() {
+                while context.pending() {
+                    context.iteration(false);
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "source-picker deadline"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        let window = adw::Window::builder()
+            .default_width(1280)
+            .default_height(640)
+            .build();
+        window.set_content(Some(&view.widget));
+        window.present();
+        until(&|| add.is_mapped());
+        add.popup();
+        until(&|| popover.is_mapped());
+        assert_eq!(names(), ["fresh", "stale", "zero"]);
+
+        Arc::make_mut(&mut snapshot.pending_cells).insert("stale.record".into(), send(0.3, false));
+        view.render(Arc::new(snapshot));
+        row("stale").emit_by_name::<()>("activated", &[]);
+        assert!(submitted.borrow().is_empty());
+        until(&|| !popover.is_mapped());
+
+        add.popup();
+        until(&|| popover.is_mapped());
+        assert_eq!(names(), ["fresh", "zero"]);
+        row("fresh").emit_by_name::<()>("activated", &[]);
+        assert!(
+            matches!(submitted.borrow().as_slice(), [AppCommand::SetCell {
+            source, mix, level: 1.0, muted: false, timing: EditTiming::Immediate,
+        }] if source == &fresh && mix == &record)
+        );
+        window.destroy();
+    }
 
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]

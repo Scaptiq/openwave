@@ -2510,3 +2510,15 @@ The CachyOS GTK test changed all three modes with a detached compact mixer
 open. It verified the stored preference, the live palette on both windows
 and that the audio routing revision stayed the same. The screenshots are
 in `target/evidence/appearance-gtk.jjiXzB`.
+
+## Add a source from its destination mix
+
+Each matrix mix has an Add Source action for sources that have no active-level
+send to that mix. Selecting a source starts a 100% send and preserves its other
+mixes, including muted sends with a saved level. The chooser rechecks pending
+edits when activated. This follows the mix-scoped assignment workflow in
+[Elgato's Wave Link 3 overview](https://www.elgato.com/us/en/explorer/products/wave/wave-link-3-0-software-overview/#mixes).
+
+The isolated CachyOS GTK test at `target/evidence/boundaries-integrated.wpDeDl`
+checked the selected mix, preservation of existing sends, and a pending edit
+that arrives while the chooser is open.
