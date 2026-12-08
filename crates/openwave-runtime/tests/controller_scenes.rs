@@ -2337,10 +2337,12 @@ fn backup_inspection_returns_matching_preview_without_routing_or_writes() {
     let (id, inspection) = f.inspections.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(id, command);
     assert_eq!(inspection.target, target);
-    assert_eq!(inspection.current, current);
+    assert_eq!(inspection.current_configuration(), Some(&current));
     assert_eq!(
         inspection.preview,
-        target.preview_against(&current).unwrap()
+        openwave_runtime::backup::InspectionPreview::Compare(
+            target.preview_against(&current).unwrap()
+        )
     );
     assert_eq!(
         openwave_runtime::backup::capture_configuration(f.root.path(), 0).unwrap(),
@@ -2453,11 +2455,7 @@ fn restore_candidate(f: &Fixture) -> Arc<openwave_runtime::backup::RestoreInspec
         Some(json!({"restored":{"kind":"app","name":"Restored"}})),
     );
     target.files.insert("scenes.json".into(), None);
-    Arc::new(openwave_runtime::backup::RestoreInspection {
-        preview: target.preview_against(&current).unwrap(),
-        current,
-        target,
-    })
+    Arc::new(openwave_runtime::backup::RestoreInspection::compare(current, target).unwrap())
 }
 
 #[test]
@@ -2490,7 +2488,7 @@ fn confirmed_backup_restore_stops_controller_and_retains_previous_configuration(
         openwave_runtime::backup::read_archive(&backup)
             .unwrap()
             .files,
-        inspection.current.files
+        inspection.current_configuration().unwrap().files
     );
     assert!(f.handle.submit(AppCommand::Reconnect).is_err());
 }

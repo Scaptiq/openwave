@@ -10,7 +10,7 @@ Usage: smoke-install.sh --stage DIR [--output-dir DIR] [--driver FILE]
                         [--gtk-tests FILE] [--source-archive FILE --sha256 HEX]
                         [--plugin-worker FILE --plugin-fixture FILE]
                         [--wavecast-peer FILE]
-                        [--case full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|pre-update-backup|plugin-editor|wavecast-ui|streamcontroller-mixes]
+                        [--case full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|pre-update-backup|damaged-config-restore|plugin-editor|wavecast-ui|streamcontroller-mixes]
 
 DIR is either an installed prefix or a DESTDIR containing usr/bin/openwave.
 Build the external driver beforehand (not during a concurrent source edit):
@@ -36,6 +36,8 @@ The soundboard-backup case checks automatic and pre-update history, media
 export and restore, and cold playback in the installed app.
 The pre-update-backup case runs the pre-update archive and GTK restore checks
 on their own with the same Soundboard media fixture.
+The damaged-config-restore case recovers a read-only configuration from that
+archive, checks its private byte-exact safety copy, and relaunches the app.
 The plugin-editor case requires the worker and native gain fixture. It tests
 the installed worker over private IPC and the desktop's native editor workflow
 with X11 and measured PCM.
@@ -66,7 +68,7 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
             *) echo "Unknown smoke argument: $1" >&2; usage >&2; exit 2;;
         esac
     done
-    case $smoke_case in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|pre-update-backup|plugin-editor|wavecast-ui|streamcontroller-mixes) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
+    case $smoke_case in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|pre-update-backup|damaged-config-restore|plugin-editor|wavecast-ui|streamcontroller-mixes) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
     # SSH/job launchers can propagate SCHED_IDLE into every audio child. A
     # continuity failure under that policy is not a valid native-session test.
     while read -r field separator value rest; do
@@ -211,7 +213,7 @@ fi
 
 # The internal entry points are not a user-selectable host execution mode.
 [[ ${OPENWAVE_SMOKE_SANDBOX-} == 1 && $HOME == /work/home && $XDG_RUNTIME_DIR == /work/run && ! -e /dev/snd && ! -e /dev/bus/usb ]] || { echo 'Private sandbox guard failed.' >&2; exit 1; }
-case ${OPENWAVE_SMOKE_CASE-} in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|pre-update-backup|plugin-editor|wavecast-ui|streamcontroller-mixes) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
+case ${OPENWAVE_SMOKE_CASE-} in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|pre-update-backup|damaged-config-restore|plugin-editor|wavecast-ui|streamcontroller-mixes) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
 if [[ $1 == --inside ]]; then
     # Activate only the accessibility bus required by the GTK checks. Importing
     # host service directories advertises unrelated services, including a
@@ -622,13 +624,16 @@ start_watcher() {
     start watcher_pid watcher.log /smoke-control watcher /work/tray-item.json /work/watcher-ready
     wait_command test -s /work/watcher-ready
 }
-start_watcher_session_app() {
+start_watcher_window() {
     # Watcher stays live across app restarts. Wait for a fresh tray item file.
     rm -f /work/tray-item.json
     start app_pid "$1" env FLATPAK_ID=com.github.openwave /installed/bin/openwave --hide
     wait_command test -s /work/tray-item.json
     /smoke-control tray /work/tray-item.json open
     wait_command visible_window
+}
+start_watcher_session_app() {
+    start_watcher_window "$1"
     /smoke-control wait-node openwave_capture_personal
 }
 wavecast_b_ready() {
@@ -1047,7 +1052,7 @@ sessions and physical routing require separate acceptance.
 RESULT
     exit 0
 fi
-if [[ $OPENWAVE_SMOKE_CASE == soundboard-backup || $OPENWAVE_SMOKE_CASE == pre-update-backup ]]; then
+if [[ $OPENWAVE_SMOKE_CASE == soundboard-backup || $OPENWAVE_SMOKE_CASE == pre-update-backup || $OPENWAVE_SMOKE_CASE == damaged-config-restore ]]; then
     check_pre_update_restore() {
         /smoke-control soundboard-backup before-update
         /smoke-control soundboard-backup before-update-forget
@@ -1059,6 +1064,33 @@ if [[ $OPENWAVE_SMOKE_CASE == soundboard-backup || $OPENWAVE_SMOKE_CASE == pre-u
     }
     /smoke-control soundboard-backup prepare
     screenshot soundboard-backup-ready
+    if [[ $OPENWAVE_SMOKE_CASE == damaged-config-restore ]]; then
+        /smoke-control tray /work/tray-item.json quit
+        wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
+        finish app_pid
+        /smoke-control soundboard-backup before-update
+        /smoke-control soundboard-backup before-update-forget
+        /smoke-control soundboard-backup damage-config
+        start_watcher_window openwave-damaged-config.log
+        /smoke-control soundboard-backup recover-config
+        wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
+        finish app_pid
+        /smoke-control soundboard-backup verify-recovery
+        start_watcher_session_app openwave-recovered-config.log
+        /smoke-control soundboard-backup verify-relaunch
+        /smoke-control tray /work/tray-item.json quit
+        wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
+        finish app_pid
+        cat > /work/evidence/result.txt <<'RESULT'
+PASS: installed GTK recovers a read-only configuration with broken sources and
+version JSON. Preview leaves the existing files intact. Confirmation retains a
+private byte-exact safety copy and manifest, restores the exact backup including
+both media blobs, and relaunches with a valid marker and a live Personal route.
+Scope: private device-free installed panel/routing mode and original media recovery.
+RESULT
+        echo OPENWAVE_SMOKE_DAMAGED_CONFIG_RESTORE_PASSED
+        exit 0
+    fi
     if [[ $OPENWAVE_SMOKE_CASE == pre-update-backup ]]; then
         /smoke-control tray /work/tray-item.json quit
         wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'

@@ -1,6 +1,8 @@
 //! Pre-update and pre-version-change snapshots. Startup holds the configuration
 //! lease and backs up before loading, seeding or migrating any store.
-use super::{capture_from_directory, prepare_archive_bytes, restore};
+use super::{
+    capture_from_directory, prepare_archive_bytes, raw_restore::VERSION_MARKER as MARKER, restore,
+};
 use openwave_core::model::{ErrorCode, OperationError, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -11,13 +13,64 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const MARKER: &str = ".openwave-config-version.json";
+const MARKER_LIMIT: usize = 1024;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Marker {
     schema: u32,
     version: String,
+}
+
+fn read_marker(directory: &File) -> Result<Option<Vec<u8>>> {
+    use rustix::fs::{Mode, OFlags, openat};
+    let file = match openat(
+        directory,
+        MARKER,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(file) => File::from(file),
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(error) => return Err(super::io_error(error)),
+    };
+    if !file.metadata()?.is_file() {
+        return Err(OperationError::invalid(
+            "Configuration version marker is not a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MARKER_LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+fn marker_version(bytes: &[u8]) -> Result<String> {
+    if bytes.len() > MARKER_LIMIT {
+        return Err(OperationError::invalid(
+            "Configuration version marker is too large",
+        ));
+    }
+    let marker: Marker = serde_json::from_slice(bytes)?;
+    if marker.schema != 1 || !valid_version(&marker.version) {
+        return Err(OperationError::invalid(
+            "Unsupported configuration version marker",
+        ));
+    }
+    Ok(marker.version)
+}
+
+fn valid_version(version: &str) -> bool {
+    !version.is_empty() && version.len() <= 128 && !version.contains('\0')
+}
+
+pub(super) fn marker_bytes_are_invalid(bytes: &[u8]) -> bool {
+    marker_version(bytes).is_err()
+}
+
+pub(super) fn marker_is_damaged(directory: &File) -> Result<bool> {
+    Ok(read_marker(directory)?
+        .as_deref()
+        .is_some_and(marker_bytes_are_invalid))
 }
 
 /// Save the login user's existing configuration before an installation.
@@ -83,49 +136,18 @@ fn snapshot(root: &Path, directory: &File, prefix: &str, now: u64) -> Result<Opt
 /// stores. Never overwrite/delete earlier archives. Publish the new marker only
 /// after the archive is durable; failures leave the transition retryable.
 pub fn snapshot_before_version(root: &Path, version: &str, now: u64) -> Result<Option<PathBuf>> {
-    use rustix::fs::{Mode, OFlags, open};
-    if version.is_empty() || version.len() > 128 || version.contains('\0') {
+    if !valid_version(version) {
         return Err(OperationError::invalid("Invalid configuration version"));
     }
     let path = root.join(MARKER);
-    let previous = match open(
-        &path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(fd) => {
-            let file = File::from(fd);
-            if !file.metadata()?.is_file() {
-                return Err(OperationError::invalid(
-                    "Configuration version marker is not a regular file",
-                ));
-            }
-            let mut bytes = Vec::new();
-            file.take(1025).read_to_end(&mut bytes)?;
-            if bytes.len() > 1024 {
-                return Err(OperationError::invalid(
-                    "Configuration version marker is too large",
-                ));
-            }
-            let marker: Marker = serde_json::from_slice(&bytes)?;
-            if marker.schema != 1
-                || marker.version.is_empty()
-                || marker.version.len() > 128
-                || marker.version.contains('\0')
-            {
-                return Err(OperationError::invalid(
-                    "Unsupported configuration version marker",
-                ));
-            }
-            Some(marker.version)
-        }
-        Err(rustix::io::Errno::NOENT) => None,
-        Err(error) => return Err(super::io_error(error)),
-    };
+    let directory = restore::directory(root)?;
+    let previous = read_marker(&directory)?
+        .as_deref()
+        .map(marker_version)
+        .transpose()?;
     if previous.as_deref() == Some(version) {
         return Ok(None);
     }
-    let directory = restore::directory(root)?;
     let backup = snapshot(root, &directory, "openwave-before-version-", now)?;
     let marker = Marker {
         schema: 1,

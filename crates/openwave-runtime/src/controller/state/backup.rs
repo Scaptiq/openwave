@@ -258,14 +258,7 @@ impl BackupJob {
                     Operation::Restore { inspection } => {
                         inspection.target.encode()?;
                         check()?;
-                        inspection.current.validate()?;
-                        check()?;
-                        let current = crate::backup::capture_configuration_with(&root, 0, &check)?;
-                        if current.files != inspection.current.files
-                            || current.soundboard != inspection.current.soundboard
-                        {
-                            return Err(stale());
-                        }
+                        inspection.recheck(&root, &check)?;
                         hook(Phase::Prepared, &stopping)?;
                         check()?;
                         Ok(Completed::RestoreValidated(inspection))
@@ -741,16 +734,12 @@ mod tests {
                     fs::write(&archive, current.encode().unwrap()).unwrap();
                     AppCommand::InspectBackup { archive }
                 }
-                _ => {
-                    let preview = current.preview_against(&current).unwrap();
-                    AppCommand::RestoreBackup {
-                        inspection: Arc::new(crate::backup::RestoreInspection {
-                            current: current.clone(),
-                            target: current,
-                            preview,
-                        }),
-                    }
-                }
+                _ => AppCommand::RestoreBackup {
+                    inspection: Arc::new(
+                        crate::backup::RestoreInspection::compare(current.clone(), current)
+                            .unwrap(),
+                    ),
+                },
             }
         }
         fn release(&self) {

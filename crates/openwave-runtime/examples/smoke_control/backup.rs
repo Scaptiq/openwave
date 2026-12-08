@@ -2,7 +2,7 @@
 //! backup and restore through the staged runtime and actual GTK dialogs.
 use super::*;
 use openwave_core::{
-    backup::{CONFIG_FILES, ConfigurationBackup, decode_blob, encode_blob},
+    backup::{CONFIG_FILES, ConfigurationBackup, SOUNDBOARD_FILE, decode_blob, encode_blob},
     soundboard::library::Library,
 };
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,7 @@ const AUTOMATIC_CHOOSER_TITLE: &str = "Choose an automatic configuration backup"
 const AUTOMATIC_RESULT: &str = "/work/evidence/soundboard-backup-automatic-result.json";
 const BEFORE_UPDATE_RESULT: &str = "/work/evidence/soundboard-backup-before-update.json";
 const BEFORE_UPDATE_EXPECTED: &str = "/work/evidence/soundboard-backup-before-update-expected.json";
+const DAMAGED_FIXTURE: &str = "/work/evidence/damaged-config-originals.json";
 const VERSION_MARKER: &str = ".openwave-config-version.json";
 const PRE_RESTORE_MUSIC_LEVEL: f64 = 0.375;
 const UPDATE_ARCHIVE_MUSIC_LEVEL: f64 = 0.625;
@@ -64,6 +65,10 @@ pub(super) fn run(phase: &str) -> Result {
         "before-update-forget" => before_update_forget(),
         "before-update-restore" => before_update_restore(),
         "before-update-verify-offline" => before_update_verify_offline(),
+        "damage-config" => damage_config(),
+        "recover-config" => recover_config(),
+        "verify-recovery" => verify_recovery(),
+        "verify-relaunch" => verify_relaunch(),
         _ => Err("Unknown Soundboard backup acceptance phase".into()),
     }
 }
@@ -1504,6 +1509,278 @@ fn before_update_verify_offline() -> Result {
     Ok(())
 }
 
+type FixtureFiles = BTreeMap<String, Option<String>>;
+
+fn fixture_bytes(directory: &Path) -> Result<FixtureFiles> {
+    CONFIG_FILES
+        .into_iter()
+        .chain([SOUNDBOARD_FILE, VERSION_MARKER])
+        .map(|name| {
+            let path = directory.join(name);
+            let bytes = match fs::symlink_metadata(&path) {
+                Ok(_) => Some(encode_blob(&read_regular(
+                    &path,
+                    openwave_core::backup::MAX_CONFIGURATION_BYTES,
+                )?)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            Ok((name.into(), bytes))
+        })
+        .collect()
+}
+
+fn damaged_fixture() -> Result<FixtureFiles> {
+    Ok(serde_json::from_slice(&read_regular(
+        Path::new(DAMAGED_FIXTURE),
+        openwave_core::backup::MAX_ARCHIVE_BYTES,
+    )?)?)
+}
+
+fn raw_recovery_directories(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut directories = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if let Some(id) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("openwave-before-recovery-"))
+        {
+            require(
+                id.len() == 32
+                    && id
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+                "Unexpected raw recovery directory name",
+            )?;
+            directories.push(entry.path());
+        }
+    }
+    Ok(directories)
+}
+
+fn damage_config() -> Result {
+    let _lease = offline()?;
+    let root = guarded_root()?;
+    let expected = expected_before_update()?;
+    archive_at(&before_update_archive_path()?, &expected)?;
+    originals_absent(&expected)?;
+    require(
+        raw_recovery_directories(&root)?.is_empty()
+            && config_files()? == expected.files
+            && library()? == Library::default(),
+        "Recovery fixture requires the original configuration and an empty current Soundboard",
+    )?;
+    for (name, contents) in [
+        ("sources.json", &b"{\"music\":\xff\0\n"[..]),
+        (VERSION_MARKER, &b"{\"schema\": 1,\n"[..]),
+    ] {
+        let current = root.join(name);
+        read_regular(&current, openwave_core::backup::MAX_CONFIGURATION_BYTES)?;
+        let damaged = root.join(format!(".smoke-broken-{name}"));
+        new_file(&damaged, contents)?;
+        fs::rename(damaged, current)?;
+    }
+    File::open(&root)?.sync_all()?;
+    json_file(DAMAGED_FIXTURE, &fixture_bytes(&root)?)?;
+    println!("OPENWAVE_SMOKE_CONFIG_DAMAGED");
+    Ok(())
+}
+
+fn recovery_button(shown: &[Accessible], label: &str) -> Result<Accessible> {
+    dialog_button(shown, "Recover configuration", label, |body| {
+        [
+            "Damaged settings",
+            "sources.json",
+            VERSION_MARKER,
+            "Saved in this backup",
+            "The Soundboard library and its media will match this backup.",
+            "private folder",
+            "Restoring stops audio and closes OpenWave",
+        ]
+        .iter()
+        .all(|expected| body.contains(expected))
+    })
+}
+
+fn recover_config() -> Result {
+    let root = guarded_root()?;
+    let expected = expected_before_update()?;
+    let before = damaged_fixture()?;
+    wait_for(
+        "installed read-only configuration with no Personal route",
+        || {
+            require(
+                state("snapshot")?["mixes"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+                    && graph()?.iter().all(|entry| {
+                        entry["info"]["props"]["node.name"] != "openwave_capture_personal"
+                    }),
+                "Damaged startup unexpectedly published mixer routes",
+            )
+        },
+    )?;
+    let archive = before_update_archive_path()?;
+    activate("/com/github/openwave/window/1", "preview-backup", None)?;
+    choose_file(
+        "Preview configuration backup",
+        archive
+            .to_str()
+            .ok_or("Recovery fixture path is not UTF-8")?,
+        "Open",
+    )?;
+    let (shown, button) = wait_for("actual installed Recover configuration dialog", || {
+        let shown = tree()?;
+        let button = recovery_button(&shown, "Restore and close OpenWave")?;
+        Ok((shown, button))
+    })?;
+    require(
+        fixture_bytes(&root)? == before && raw_recovery_directories(&root)?.is_empty(),
+        "Opening the preview changed a store or wrote a recovery copy before confirmation",
+    )?;
+    originals_absent(&expected)?;
+    json_file(
+        "/work/evidence/damaged-config-dialog-accessibility.json",
+        &shown,
+    )?;
+    command(
+        "import",
+        &[
+            "-window",
+            "root",
+            "/work/evidence/damaged-config-dialog.png",
+        ],
+    )?;
+    click_node(&button)?;
+    println!("OPENWAVE_SMOKE_CONFIG_RECOVERY_CONFIRMED");
+    Ok(())
+}
+
+fn verify_recovery() -> Result {
+    let _lease = offline()?;
+    let root = guarded_root()?;
+    let archive = before_update_archive_path()?;
+    verify_restored_archive(&archive, &expected_before_update()?)?;
+    let directories = raw_recovery_directories(&root)?;
+    let [directory] = directories.as_slice() else {
+        return Err("Expected exactly one private raw recovery directory".into());
+    };
+    let directory_metadata = fs::symlink_metadata(directory)?;
+    require(
+        directory_metadata.is_dir()
+            && directory_metadata.uid() == rustix::process::geteuid().as_raw()
+            && directory_metadata.mode() & 0o7777 == 0o700,
+        "Raw recovery directory is not private and owned",
+    )?;
+    let before = damaged_fixture()?;
+    require(
+        fixture_bytes(directory)? == before,
+        "Raw recovery directory does not retain every original file byte-for-byte",
+    )?;
+    require(
+        fs::read_dir(directory)?.count() == before.values().flatten().count() + 1,
+        "Raw recovery directory contains unexpected entries",
+    )?;
+    let manifest: Value =
+        serde_json::from_slice(&read_regular(&directory.join("manifest.json"), 8192)?)?;
+    let records = manifest["files"]
+        .as_array()
+        .ok_or("Recovery manifest has no file list")?;
+    require(
+        manifest["schema"] == 1 && records.len() == before.len(),
+        "Recovery manifest has an unexpected schema or number of files",
+    )?;
+    for record in records {
+        let name = record["name"]
+            .as_str()
+            .ok_or("Recovery manifest has an invalid filename")?;
+        let original = before
+            .get(name)
+            .ok_or("Recovery manifest contains an unknown filename")?;
+        require(
+            records.iter().filter(|other| other["name"] == name).count() == 1,
+            "Recovery manifest names a file more than once",
+        )?;
+        let contents = original
+            .as_ref()
+            .map(|bytes| decode_blob(bytes, openwave_core::backup::MAX_CONFIGURATION_BYTES))
+            .transpose()?;
+        require(
+            record["present"] == contents.is_some()
+                && record["size"] == json!(contents.as_ref().map(Vec::len))
+                && record["sha256"] == json!(contents.as_ref().map(|bytes| hash(bytes))),
+            format!("Recovery manifest does not describe the original file {name}"),
+        )?;
+    }
+    for entry in fs::read_dir(directory)? {
+        let metadata = fs::symlink_metadata(entry?.path())?;
+        require(
+            metadata.is_file() && metadata.mode() & 0o7777 == 0o600 && metadata.nlink() == 1,
+            "Raw recovery entry is not a private regular file with one link",
+        )?;
+    }
+    require(
+        matches!(fs::symlink_metadata(root.join(VERSION_MARKER)), Err(error) if error.kind() == io::ErrorKind::NotFound),
+        "Damaged marker was not cleared before the relaunch",
+    )?;
+    json_file(
+        "/work/evidence/damaged-config-recovered.json",
+        &json!({
+            "read_only_before_restore":true,"preview_left_original_bytes":true,
+            "archive": archive.strip_prefix(ROOT)?, "raw_recovery": directory.strip_prefix(ROOT)?,
+            "private_byte_exact_before_image": true, "manifest_verified": true,
+            "configuration_and_media_restored": true, "damaged_marker_cleared": true,
+        }),
+    )?;
+    println!("OPENWAVE_SMOKE_CONFIG_RECOVERY_VERIFIED");
+    Ok(())
+}
+
+fn verify_relaunch() -> Result {
+    let expected = expected_before_update()?;
+    let (snapshot, soundboard, personal) = wait_for(
+        "normally routed relaunch after recovery",
+        || {
+            let snapshot = state("snapshot")?;
+            let soundboard = state("soundboard")?;
+            public_metadata(&expected, &soundboard)?;
+            let sources = snapshot["sources"]
+                .as_array()
+                .ok_or("Missing public sources")?;
+            let mixes = snapshot["mixes"].as_array().ok_or("Missing public mixes")?;
+            require(
+                sources.iter().any(|source| {
+                    source["id"] == "music"
+                        && source["level"].as_f64() == music_source_level(&expected.files)
+                }) && mixes.iter().any(|mix| mix["id"] == "personal")
+                    && soundboard["output_available"] == true,
+                "Relaunch did not restore the expected Music source, Personal mix and Soundboard route",
+            )?;
+            Ok((
+                snapshot,
+                soundboard,
+                identity(&graph()?, "openwave_capture_personal")?,
+            ))
+        },
+    )?;
+    let marker: Value =
+        serde_json::from_slice(&read_regular(&guarded_root()?.join(VERSION_MARKER), 1024)?)?;
+    let installed_version = fs::read_to_string("/installed/share/openwave/VERSION")?;
+    require(
+        marker["schema"] == 1 && marker["version"] == installed_version.trim(),
+        "Healthy relaunch did not install the correct version marker",
+    )?;
+    json_file(
+        "/work/evidence/damaged-config-relaunch.json",
+        &json!({
+            "marker": marker, "snapshot": snapshot, "soundboard": soundboard, "personal_route": personal,
+        }),
+    )?;
+    println!("OPENWAVE_SMOKE_CONFIG_RECOVERY_RELAUNCHED");
+    Ok(())
+}
+
 fn verify_playback() -> Result {
     let expected = expected()?;
     no_caches()?;
@@ -1914,27 +2191,33 @@ fn common_ancestor(tree: &[Accessible], mut left: usize, right: usize) -> Option
 }
 
 fn preview_button(tree: &[Accessible], label: &str) -> Result<Accessible> {
+    dialog_button(tree, "Backup preview", label, |body| {
+        body.contains("Soundboard and media")
+            && body.contains("Restoring stops audio and closes OpenWave")
+    })
+}
+
+fn dialog_button(
+    tree: &[Accessible],
+    heading_label: &str,
+    label: &str,
+    matches_body: impl Fn(&str) -> bool,
+) -> Result<Accessible> {
     let headings: Vec<_> = tree
         .iter()
         .enumerate()
-        .filter(|(_, node)| node.visible && node.name == "Backup preview")
+        .filter(|(_, node)| node.visible && node.name == heading_label)
         .map(|(index, _)| index)
         .collect();
     let bodies: Vec<_> = tree
         .iter()
         .enumerate()
-        .filter(|(_, node)| {
-            node.visible
-                && node.name.contains("Soundboard and media")
-                && node
-                    .name
-                    .contains("Restoring stops audio and closes OpenWave")
-        })
+        .filter(|(_, node)| node.visible && matches_body(&node.name))
         .map(|(index, _)| index)
         .collect();
     require(
         !headings.is_empty() && !bodies.is_empty(),
-        "Installed preview omitted its heading, Soundboard change or shutdown disclosure",
+        format!("Installed dialog omitted its {heading_label:?} heading or required disclosure"),
     )?;
     let mut candidates = Vec::new();
     for (index, button) in tree.iter().enumerate().filter(|(_, node)| {

@@ -242,11 +242,15 @@ Each new backup captures mixer settings, scenes, preferences and the Soundboard
 library with its referenced original audio and artwork. Audio playback
 continues during a manual export.
 
-**Restore and close OpenWave** saves a private before-image, stops audio,
-restores the selected configuration and closes the application. Start OpenWave
-again to use it. Automatic history waits for 30 seconds without a saved change
-and keeps up to five backups within 512 MiB. While OpenWave is running, it saves
-at most one new automatic backup every 15 minutes.
+**Restore and close OpenWave** stops audio, saves a private before-image and
+restores the selected configuration. Start OpenWave again to use it. If the
+current settings are damaged, the recovery preview names the affected files
+and confirmation retains exact copies in an `openwave-before-recovery-*`
+folder inside the configuration directory.
+
+Automatic history waits for 30 seconds without a saved change and keeps up to
+five backups within 512 MiB. While OpenWave is running, it saves at most one
+new automatic backup every 15 minutes.
 
 Close OpenWave before a native source update. `install.sh` and direct
 `make install` save the login user's existing configuration before replacing

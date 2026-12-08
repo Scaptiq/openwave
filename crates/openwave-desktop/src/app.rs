@@ -12,7 +12,7 @@ use crate::{
 use adw::prelude::*;
 use openwave_core::model::*;
 use openwave_runtime::{
-    backup::history,
+    backup::{InspectionPreview, RecoveryPreview, history},
     controller::{AppCommand, RuntimeEvent, RuntimeHandle},
     paths::{RuntimePaths, config_dir},
 };
@@ -1125,12 +1125,26 @@ impl AppUi {
                 if self.inspect_command.get() == Some(id) && !self.shutdown_requested.get() {
                     self.inspect_command.set(None);
                     self.set_status("Backup preview ready. Configuration unchanged.");
+                    let (heading, body, close, restore) = match &inspection.preview {
+                        InspectionPreview::Compare(preview) => (
+                            "Backup preview".into(),
+                            backup_preview_text(preview),
+                            "Close".into(),
+                            "Restore and close OpenWave".into(),
+                        ),
+                        InspectionPreview::Recover(preview) => (
+                            tr("backup-recovery-title"),
+                            backup_recovery_preview_text(preview),
+                            tr("backup-recovery-close"),
+                            tr("backup-recovery-restore"),
+                        ),
+                    };
                     let dialog = adw::AlertDialog::builder()
-                        .heading("Backup preview")
-                        .body(backup_preview_text(&inspection.preview))
+                        .heading(heading)
+                        .body(body)
                         .build();
-                    dialog.add_response("close", "Close");
-                    dialog.add_response("restore", "Restore and close OpenWave");
+                    dialog.add_response("close", &close);
+                    dialog.add_response("restore", &restore);
                     dialog.set_response_appearance("restore", adw::ResponseAppearance::Destructive);
                     dialog.set_default_response(Some("close"));
                     dialog.set_close_response("close");
@@ -2057,6 +2071,52 @@ fn backup_preview_text(preview: &openwave_core::backup::RestorePreview) -> Strin
     text
 }
 
+fn backup_recovery_preview_text(preview: &RecoveryPreview) -> String {
+    let damaged = preview
+        .damaged
+        .iter()
+        .map(|&name| {
+            let label = match name {
+                "sources.json" => "backup-recovery-file-sources",
+                "mixdefs.json" => "backup-recovery-file-definitions",
+                "mixes.json" => "backup-recovery-file-routing",
+                "ui-state.json" => "backup-recovery-file-preferences",
+                "scenes.json" => "backup-recovery-file-scenes",
+                "soundboard.json" => "backup-recovery-file-soundboard",
+                ".openwave-config-version.json" => "backup-recovery-file-version",
+                _ => return name.to_owned(),
+            };
+            format!("{} ({name})", tr(label))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let sources_and_mixes = tr_args(
+        "backup-recovery-counts-mixer",
+        &[
+            ("sources", &preview.after.sources.to_string()),
+            ("mixes", &preview.after.mixes.to_string()),
+        ],
+    );
+    let scenes_and_plugins = tr_args(
+        "backup-recovery-counts-scenes",
+        &[
+            ("scenes", &preview.after.scenes.to_string()),
+            ("plugins", &preview.after.plugins.to_string()),
+        ],
+    );
+    let soundboard = if preview.restores_soundboard {
+        tr("backup-recovery-soundboard-restore")
+    } else {
+        tr("backup-recovery-soundboard-keep")
+    };
+    format!(
+        "{}\n{damaged}\n\n{}\n{sources_and_mixes}\n{scenes_and_plugins}\n{soundboard}\n\n{}",
+        tr("backup-recovery-damaged"),
+        tr("backup-recovery-saved"),
+        tr("backup-recovery-confirmation"),
+    )
+}
+
 fn update_mixer_view_button(button: &gtk::Button, layout: MixerLayout) {
     let (icon, label) = match layout {
         MixerLayout::Matrix => ("view-restore-symbolic", "app-open-compact-mixer"),
@@ -2431,11 +2491,9 @@ mod tests {
             "sources.json".into(),
             Some(serde_json::json!({"music":{"kind":"app","name":"Music"}})),
         );
-        let inspection = Arc::new(openwave_runtime::backup::RestoreInspection {
-            preview: target.preview_against(&current).unwrap(),
-            current,
-            target,
-        });
+        let inspection = Arc::new(
+            openwave_runtime::backup::RestoreInspection::compare(current, target).unwrap(),
+        );
         ui.inspect_command.set(Some(CommandId(910)));
         ui.event(RuntimeEvent::BackupInspected {
             id: CommandId(909),
@@ -2530,11 +2588,10 @@ mod tests {
             "sources.json".into(),
             Some(serde_json::json!({"restored":{"kind":"app","name":"Restored"}})),
         );
-        let inspection = Arc::new(openwave_runtime::backup::RestoreInspection {
-            preview: target.preview_against(&current).unwrap(),
-            current: current.clone(),
-            target: target.clone(),
-        });
+        let inspection = Arc::new(
+            openwave_runtime::backup::RestoreInspection::compare(current.clone(), target.clone())
+                .unwrap(),
+        );
         ui.inspect_command.set(Some(CommandId(920)));
         ui.event(RuntimeEvent::BackupInspected {
             id: CommandId(920),
@@ -2603,6 +2660,110 @@ mod tests {
             current.files
         );
         assert_eq!(rig.shutdown_attempts(), 1);
+        ui.window.destroy();
+    }
+
+    #[test]
+    fn backup_recovery_preview_localizes_damage_and_reports_saved_counts() {
+        let preview = RecoveryPreview {
+            damaged: vec!["sources.json", ".openwave-config-version.json"],
+            after: openwave_core::backup::ConfigurationSummary {
+                sources: 2,
+                mixes: 3,
+                scenes: 4,
+                plugins: 5,
+            },
+            restores_soundboard: false,
+        };
+        let previous = i18n::current();
+        i18n::set_language(UiLanguage::English);
+        let english = backup_recovery_preview_text(&preview);
+        i18n::set_language(UiLanguage::German);
+        let german = backup_recovery_preview_text(&preview);
+        i18n::set_language(previous);
+
+        assert!(english.contains("Sources and effects (sources.json)"));
+        assert!(english.contains("Configuration version (.openwave-config-version.json)"));
+        assert!(english.contains("Sources 2 · Mixes 3\nScenes 4 · Plug-ins 5"));
+        assert!(english.contains("Soundboard library and media stay in place"));
+        assert!(german.contains("Quellen und Effekte (sources.json)"));
+        assert!(german.contains("Konfigurationsversion (.openwave-config-version.json)"));
+        assert!(german.contains("Quellen 2 · Mischungen 3\nSzenen 4 · Plug-ins 5"));
+        assert!(german.contains("unveränderte Kopien"));
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn damaged_backup_restore_dialog_preserves_original_until_confirmed() {
+        use openwave_runtime::backup::capture_configuration;
+        use std::fs;
+
+        let (rig, ui) = fixture();
+        let root = rig.paths().identity;
+        let archive = root.join("recovery-target.json");
+        let sources = root.join("sources.json");
+        let mut target = capture_configuration(&root, 0).unwrap();
+        target.files.insert(
+            "sources.json".into(),
+            Some(serde_json::json!({"player":{"kind":"app","name":"Player"}})),
+        );
+        fs::write(&archive, target.encode().unwrap()).unwrap();
+        let damaged = b"{ invalid JSON \xff";
+        fs::write(&sources, damaged).unwrap();
+        let recoveries = || {
+            fs::read_dir(&root)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| {
+                    path.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("openwave-before-recovery-")
+                })
+                .collect::<Vec<_>>()
+        };
+        let open_preview = || {
+            ui.request_backup_preview(archive.clone());
+            until(&rig, &ui, || ui.window.dialogs().n_items() == 1);
+            let dialog = ui
+                .window
+                .dialogs()
+                .item(0)
+                .unwrap()
+                .downcast::<adw::AlertDialog>()
+                .unwrap();
+            wait_for_dialog_open(&rig, &ui, &dialog);
+            dialog
+        };
+
+        let dialog = open_preview();
+        assert_eq!(dialog.heading().as_deref(), Some("Recover configuration"));
+        assert_eq!(dialog.default_response().as_deref(), Some("close"));
+        assert!(dialog.body().contains("Sources and effects (sources.json)"));
+        assert!(dialog.body().contains("Sources 1"));
+        assert!(dialog.body().contains("exact copies"));
+        descendants::<gtk::Button>(&dialog)
+            .into_iter()
+            .find(|button| button.label().as_deref() == Some("Close"))
+            .unwrap()
+            .emit_clicked();
+        until(&rig, &ui, || ui.window.dialogs().n_items() == 0);
+        assert_eq!(fs::read(&sources).unwrap(), damaged);
+        assert!(recoveries().is_empty());
+        assert_eq!(rig.shutdown_attempts(), 0);
+
+        let dialog = open_preview();
+        descendants::<gtk::Button>(&dialog)
+            .into_iter()
+            .find(|button| button.label().as_deref() == Some("Restore and close OpenWave"))
+            .unwrap()
+            .emit_clicked();
+        until(&rig, &ui, || ui.stopped.get());
+        assert_eq!(rig.shutdown_attempts(), 1);
+        assert_eq!(capture_configuration(&root, 0).unwrap().files, target.files);
+        let paths = recoveries();
+        assert_eq!(paths.len(), 1);
+        assert_eq!(fs::read(paths[0].join("sources.json")).unwrap(), damaged);
         ui.window.destroy();
     }
 

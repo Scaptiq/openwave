@@ -884,7 +884,7 @@ adds capabilities beyond the initial baseline:
 | Smart Switch | User-ordered output preference with automatic disconnect/reconnect selection. Explicit output lists alone do not satisfy this. |
 | Audio Flow | Four stages trace capture devices, app streams, Soundboard and Wave Cast inputs through channels and mixes to monitor outputs and verified recording publications. The Potential issues list jumps to affected cards. Recording cards identify directly connected apps. Broader physical-device topology validation remains open. |
 | Wave Cast | Two OpenWave peers exchange share codes, assign send and receive mixes, and control the session from the GTK dialog. QUIC carries up to five stereo mixes in both directions. The private two-server PCM test checks all 20 receive channels at once. The remote mixer supports session-scoped permission, level and mute edits, and adding app channels and mixes. Live connection details show network round-trip time, recent transport loss and audio buffer activity. Cross-host validation and official protocol interoperability remain open. |
-| Backup/restore | Full manual export, automatic history, preview and restore cover the OpenWave configuration and Soundboard media. Native source installs save a backup before replacing application files. External package managers can use a separate login-user command, and first launch saves the existing state before version migrations. |
+| Backup/restore | Full manual export, automatic history, preview and restore cover the OpenWave configuration and Soundboard media. Recovery preserves malformed settings byte-for-byte before restoring a valid archive. Native source installs save a backup before replacing application files. External package managers can use a separate login-user command, and first launch saves the existing state before version migrations. |
 | OBS integration | Audio backup, preview and verified restoration through OBS WebSocket cover existing audio sources and PulseAudio device relinking. Opt-in keyring startup and private automatic history are implemented. Source recreation, pre-update hooks and wider scene/filter audio restoration remain open. See the latest acceptance section for validation scope. |
 | Monitor selection and layout | Explicit listening-mix/output controls, three main-window layouts and simultaneous detached vertical and horizontal compact mixers are implemented. Detached windows restore their saved open state and size on normal launch. Desktop window placement and broader device acceptance remain open. |
 | Routing isolation and output defaults | The controller refuses an implicit default-output fallback when a mix has no eligible output (`no_output_still_publishes_and_missing_explicit_output_never_falls_back`). Current installed acceptance must prove a mix with no outputs stays silent, a fresh setup routes the default output only through Personal Mix, and MK.2 stereo mixes do not become one-sided or leak across mixes after driver update/reconnect. Wave Link 3.5 documents these as fixed Windows/macOS regressions. |
@@ -2363,7 +2363,7 @@ older version snapshot in the dark GTK dialog. It selected the new archive by
 its saved local date in a non-UTC time zone. Restore recovered all five stores
 and recreated the original audio and artwork byte-for-byte. The displaced
 Music level was present in the recovery archive. Recovery from a malformed
-current configuration remains open.
+current configuration is covered in the later acceptance below.
 
 ### Soundboard repeat-playback continuity observation
 
@@ -2378,3 +2378,51 @@ only and cannot identify which PipeWire node introduced the delay.
 The final combined run at `target/evidence/pre-update-combined.R7umd4` passed
 manual, automatic and pre-update recovery, including repeat playback under the
 same PCM checks. The earlier capture still demonstrates an intermittent gap.
+
+## Private Wave Cast realtime comparison — 2026-12-08
+
+The paired CachyOS experiment at `target/evidence/wavecast-rt-ab.y76jf9mf`
+used the same installed build, five lanes per direction, 48 kHz audio, a
+256-frame quantum and the same vCPU for four runs. The private PipeWire and
+Pulse data loops ran under normal scheduling in the controls and confirmed
+`SCHED_FIFO` priority 20 in the realtime runs. The two direct lane-0 stereo
+taps passed every strict PCM check in all four runs. At the receiver, 20 and
+14 of 20 channels failed in the controls, and 20 of 20 failed in each realtime
+run. The first CPU0 attempt stopped at the route-freshness guard and was
+excluded from this comparison.
+
+The bounded sender logs showed 48 and 46 nonterminal zero runs in the controls
+and zero in the realtime runs. In the realtime runs, over 99.99% of the logged
+playout-zero frames were receiver-generated. The end counters show that 5,094
+and 4,655 captured blocks were withheld before the transport send while the
+private peer fixture lacked a current route observation. Its observer treats
+all mixer observation errors as an invalid witness. The installed controller
+can retain a known route witness in the presence of unrelated graph errors, so
+the fixture result does not establish a cause for desktop or physical dropouts.
+
+## Recovery from damaged configuration — 2026-12-08
+
+OpenWave can now preview and restore a valid archive when it can read the
+current settings but their JSON or schema is damaged. The recovery dialog names
+the affected files, shows what is saved in the selected archive and waits for
+explicit confirmation. After OpenWave stops audio and verifies the preview
+still matches the disk, it saves the exact original bytes in a private
+`openwave-before-recovery-*` folder with a manifest. Existing Soundboard media
+files stay in place. A damaged Soundboard library requires an archive that
+includes Soundboard.
+
+The durable restore journal replaces the requested stores and removes a
+damaged version marker only after those writes are synced. If interrupted,
+the next launch resumes the journal before loading settings or starting audio.
+A malformed restore journal, unsafe file type or oversized input still fails
+closed. Older restore journals remain readable.
+
+All 775 regular Linux workspace tests passed for this recovery change. The
+isolated GTK test verified cancellation and confirmation with malformed bytes.
+The installed CachyOS `--case damaged-config-restore` run at
+`target/evidence/damaged-config-restore-final.TsNnt7` started with corrupt
+sources and version JSON. It verified the raw files and their SHA-256 manifest,
+restored the five settings files and both original Soundboard media blobs, and
+relaunched with a valid version marker and a live Personal route. The runtime
+tests also interrupted recovery around journal publication and marker removal,
+and checked that older backups leave Soundboard alone only while it is usable.

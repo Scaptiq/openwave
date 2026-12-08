@@ -215,19 +215,22 @@ impl ConfigurationBackup {
         })
     }
 
-    fn summary(&self) -> Result<ConfigurationSummary> {
-        let sources = self.files["sources.json"]
-            .as_ref()
+    pub fn summary(&self) -> Result<ConfigurationSummary> {
+        let lookup = |name| {
+            self.files
+                .get(name)
+                .map(Option::as_ref)
+                .ok_or_else(|| OperationError::invalid("Configuration backup is incomplete"))
+        };
+        let sources = lookup("sources.json")?
             .map(|value| normalize_sources(value.clone()))
             .transpose()?
             .unwrap_or_default();
-        let mixes = self.files["mixdefs.json"]
-            .as_ref()
+        let mixes = lookup("mixdefs.json")?
             .map(|value| normalize_mixes(value.clone()))
             .transpose()?
             .unwrap_or_else(crate::model::default_mixes);
-        let scenes = self.files["scenes.json"]
-            .as_ref()
+        let scenes = lookup("scenes.json")?
             .map(|value| crate::scenes::decode_store(value.clone()))
             .transpose()?
             .unwrap_or_default();
@@ -258,24 +261,7 @@ impl ConfigurationBackup {
         }
         for (name, value) in &self.files {
             let Some(value) = value else { continue };
-            match name.as_str() {
-                "sources.json" => {
-                    normalize_sources(value.clone())?;
-                }
-                "mixdefs.json" => {
-                    normalize_mixes(value.clone())?;
-                }
-                "mixes.json" => {
-                    MatrixState::from_value(value.clone())?;
-                }
-                "ui-state.json" => {
-                    Preferences::from_value(value.clone())?;
-                }
-                "scenes.json" => {
-                    crate::scenes::decode_store(value.clone())?;
-                }
-                _ => return Err(OperationError::invalid("Unknown configuration backup file")),
-            }
+            validate_configuration_file(name, value.clone())?;
         }
         Ok(())
     }
@@ -309,5 +295,17 @@ impl ConfigurationBackup {
         let mut output = Bounded(Vec::new());
         serde_json::to_writer_pretty(&mut output, self)?;
         Ok(output.0)
+    }
+}
+
+/// Apply the same file validation to an archive or to a safely read local store.
+pub fn validate_configuration_file(name: &str, value: Value) -> Result<()> {
+    match name {
+        "sources.json" => normalize_sources(value).map(drop),
+        "mixdefs.json" => normalize_mixes(value).map(drop),
+        "mixes.json" => MatrixState::from_value(value).map(drop),
+        "ui-state.json" => Preferences::from_value(value).map(drop),
+        "scenes.json" => crate::scenes::decode_store(value).map(drop),
+        _ => Err(OperationError::invalid("Unknown configuration backup file")),
     }
 }

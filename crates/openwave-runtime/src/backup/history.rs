@@ -489,7 +489,8 @@ mod tests {
         assert_eq!(inspection.target.soundboard.as_ref(), Some(&expected));
         assert!(
             inspection
-                .current
+                .current_configuration()
+                .unwrap()
                 .soundboard
                 .as_ref()
                 .unwrap()

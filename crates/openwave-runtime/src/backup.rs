@@ -1,15 +1,18 @@
 //! Read a persisted configuration snapshot without following file symlinks.
 pub mod history;
+mod raw_restore;
 pub mod restore;
 mod soundboard;
 pub mod versions;
 use openwave_core::{
     backup::{
-        CONFIG_FILES, ConfigurationBackup, MAX_ARCHIVE_BYTES, MAX_CONFIGURATION_BYTES,
-        RestorePreview, SOUNDBOARD_FILE,
+        CONFIG_FILES, ConfigurationBackup, ConfigurationSummary, MAX_ARCHIVE_BYTES,
+        MAX_CONFIGURATION_BYTES, RestorePreview, SOUNDBOARD_FILE, validate_configuration_file,
     },
-    model::{OperationError, Result},
+    model::{ErrorCode, OperationError, Result},
+    soundboard::library::Library,
 };
+use raw_restore::{RawConfiguration, VERSION_MARKER};
 use rustix::fs::{
     AtFlags, Mode, OFlags, RenameFlags, open, openat, renameat_with, statat, unlinkat,
 };
@@ -25,9 +28,82 @@ use std::{
 /// observed for its preview. This is not authorization to overwrite either one.
 #[derive(Debug)]
 pub struct RestoreInspection {
-    pub current: ConfigurationBackup,
+    current: RestoreCurrent,
     pub target: ConfigurationBackup,
-    pub preview: RestorePreview,
+    pub preview: InspectionPreview,
+}
+
+#[derive(Debug)]
+enum RestoreCurrent {
+    Valid(ConfigurationBackup),
+    Damaged {
+        raw: RawConfiguration,
+        reset_marker: bool,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum InspectionPreview {
+    Compare(RestorePreview),
+    Recover(RecoveryPreview),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RecoveryPreview {
+    pub damaged: Vec<&'static str>,
+    pub after: ConfigurationSummary,
+    pub restores_soundboard: bool,
+}
+
+impl RestoreInspection {
+    pub fn compare(current: ConfigurationBackup, target: ConfigurationBackup) -> Result<Self> {
+        let preview = InspectionPreview::Compare(target.preview_against(&current)?);
+        Ok(Self {
+            current: RestoreCurrent::Valid(current),
+            target,
+            preview,
+        })
+    }
+
+    pub fn current_configuration(&self) -> Option<&ConfigurationBackup> {
+        match &self.current {
+            RestoreCurrent::Valid(current) => Some(current),
+            RestoreCurrent::Damaged { .. } => None,
+        }
+    }
+
+    pub(crate) fn recheck(&self, root: &Path, check: &dyn Fn() -> Result<()>) -> Result<()> {
+        let directory = restore::directory(root)?;
+        restore::require_no_pending_restore(&directory)?;
+        self.recheck_in(&directory, check)
+    }
+
+    fn recheck_in(&self, directory: &File, check: &dyn Fn() -> Result<()>) -> Result<()> {
+        let matches = match &self.current {
+            RestoreCurrent::Valid(expected) => {
+                expected.validate()?;
+                let current =
+                    capture_from_directory(directory, expected.created_unix_seconds, check)?;
+                current.files == expected.files
+                    && current.soundboard == expected.soundboard
+                    && !versions::marker_is_damaged(directory)?
+            }
+            RestoreCurrent::Damaged { raw, .. } => {
+                let unchanged = &RawConfiguration::read(directory, check)? == raw;
+                if unchanged && self.target.soundboard.is_none() {
+                    require_healthy_soundboard(directory, check)?;
+                }
+                unchanged
+            }
+        };
+        if !matches {
+            return Err(OperationError::new(
+                ErrorCode::Busy,
+                "Configuration changed after preview; preview the backup again",
+            ));
+        }
+        check()
+    }
 }
 
 /// Read a selected regular archive with a bounded allocation. Never open a
@@ -83,12 +159,87 @@ pub(crate) fn inspect_restore_with(
     check: &dyn Fn() -> Result<()>,
 ) -> Result<RestoreInspection> {
     let target = read_archive_with(archive, check)?;
-    let current = capture_configuration_with(root, 0, check)?;
+    let directory = restore::directory(root)?;
+    restore::require_no_pending_restore(&directory)?;
+    let marker_damaged = versions::marker_is_damaged(&directory)?;
+    let validation = capture_from_directory(&directory, 0, check).and_then(|current| {
+        current.encode()?;
+        check()?;
+        Ok(current)
+    });
+    match (marker_damaged, validation) {
+        (false, Ok(current)) => return RestoreInspection::compare(current, target),
+        (_, Err(error)) if matches!(error.code, ErrorCode::Cancelled | ErrorCode::Busy) => {
+            return Err(error);
+        }
+        (marker_damaged, validation) => {
+            inspect_recovery(&directory, target, validation.err(), marker_damaged, check)
+        }
+    }
+}
+
+fn require_healthy_soundboard(directory: &File, check: &dyn Fn() -> Result<()>) -> Result<()> {
+    self::soundboard::capture_with(directory, check)
+        .map(drop)
+        .map_err(|error| match error.code {
+            ErrorCode::Cancelled | ErrorCode::Busy => error,
+            _ => OperationError::invalid(format!(
+                "Choose a backup that includes Soundboard to recover its library or media: {error}"
+            )),
+        })
+}
+
+fn inspect_recovery(
+    directory: &File,
+    target: ConfigurationBackup,
+    capture_error: Option<OperationError>,
+    marker_damaged: bool,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<RestoreInspection> {
+    let raw = RawConfiguration::read(directory, check)?;
+    let invalid = |name| {
+        raw.bytes(name).is_some_and(|bytes| {
+            serde_json::from_slice(bytes).map_or(true, |value| {
+                validate_configuration_file(name, value).is_err()
+            })
+        })
+    };
+    let mut damaged: Vec<_> = CONFIG_FILES
+        .into_iter()
+        .filter(|name| invalid(*name))
+        .collect();
+    if raw
+        .bytes(SOUNDBOARD_FILE)
+        .is_some_and(|bytes| Library::decode(bytes).is_err())
+    {
+        damaged.push(SOUNDBOARD_FILE);
+    }
+    let reset_marker = raw
+        .bytes(VERSION_MARKER)
+        .is_some_and(versions::marker_bytes_are_invalid);
+    if reset_marker {
+        damaged.push(VERSION_MARKER);
+    }
+    if (marker_damaged && !reset_marker) || damaged.is_empty() {
+        return Err(capture_error.unwrap_or_else(|| {
+            OperationError::unavailable("Configuration changed during preview; try again")
+        }));
+    }
+    // Verify media destinations without creating anything. Recovery preserves
+    // incumbent content-addressed media and refuses conflicting files.
+    if let Some(soundboard) = &target.soundboard {
+        self::soundboard::preflight(directory, soundboard)?;
+    } else {
+        require_healthy_soundboard(directory, check)?;
+    }
     check()?;
-    let preview = target.preview_against(&current)?;
-    check()?;
+    let preview = InspectionPreview::Recover(RecoveryPreview {
+        damaged,
+        after: target.summary()?,
+        restores_soundboard: target.soundboard.is_some(),
+    });
     Ok(RestoreInspection {
-        current,
+        current: RestoreCurrent::Damaged { raw, reset_marker },
         target,
         preview,
     })
@@ -400,9 +551,11 @@ mod tests {
         fs::write(archive.path(), target.encode().unwrap()).unwrap();
         let inspection = inspect_restore(root.path(), archive.path()).unwrap();
         assert_eq!(inspection.target, target);
+        let InspectionPreview::Compare(preview) = &inspection.preview else {
+            panic!("expected a comparison")
+        };
         assert_eq!(
-            inspection
-                .preview
+            preview
                 .files
                 .iter()
                 .find(|file| file.name == "mixes.json")
@@ -419,7 +572,10 @@ mod tests {
         assert_eq!(fs::read(&config_path).unwrap(), before);
         fs::write(archive.path(), target.encode().unwrap()).unwrap();
         fs::write(&config_path, b"{corrupt current configuration").unwrap();
-        assert!(inspect_restore(root.path(), archive.path()).is_err());
+        let recovery = inspect_restore(root.path(), archive.path()).unwrap();
+        assert!(
+            matches!(recovery.preview, InspectionPreview::Recover(preview) if preview.damaged == ["mixes.json"])
+        );
         assert_eq!(
             fs::read(&config_path).unwrap(),
             b"{corrupt current configuration"
