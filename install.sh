@@ -158,7 +158,8 @@ done
 BUILD_BIN=${BINARY_DIR:-${CARGO_TARGET_DIR:-target}/release}
 case "$BUILD_BIN" in /*) ;; *) BUILD_BIN="$SRC/$BUILD_BIN";; esac
 install -dm755 "$PAYLOAD/bin"
-for binary in openwave openwave-daemon openwave-diag openwave-probe openwave-maintenance; do
+install_binaries=$(make -s --no-print-directory -C "$SRC" install-binaries)
+for binary in $install_binaries; do
     install -m755 "$BUILD_BIN/$binary" "$PAYLOAD/bin/$binary"
 done
 HELPER="$PAYLOAD/bin/openwave-maintenance"
@@ -235,6 +236,7 @@ legacy_module_candidates() {
 LEGACY_UNPROVEN='Resolve the reported package/ownership/conflict first. For an unprovable historical layout, use that existing installation’s confirmed uninstaller while preserving settings before retrying.'
 LEGACY_MODULE=
 LEGACY_RETIRED=0
+BACKUP_PREPARED=0
 if ! "$HELPER" record-install --check --prefix "$PREFIX" --method manual; then
     warn 'The destination cannot be overwritten. Checking whether bounded legacy retirement is possible.'
     if ! "$HELPER" retire-legacy --prefix "$PREFIX" --dry-run; then
@@ -253,6 +255,8 @@ if ! "$HELPER" record-install --check --prefix "$PREFIX" --method manual; then
     answer=
     if [ -r /dev/tty ]; then IFS= read -r answer </dev/tty || :; fi
     [ "$answer" = yes ] || die 'Legacy retirement was not confirmed; nothing has been retired.'
+    "$HELPER" backup-before-update
+    BACKUP_PREPARED=1
     set -- --prefix "$PREFIX"
     [ -z "$LEGACY_MODULE" ] || set -- "$@" --module-dir "$LEGACY_MODULE"
     LEGACY_PENDING=1
@@ -267,13 +271,17 @@ if ! "$HELPER" record-install --check --prefix "$PREFIX" --method manual; then
     LEGACY_RETIRED=1
 fi
 
+if [ "$PRIVILEGED" = 1 ] && [ "$BACKUP_PREPARED" != 1 ]; then
+    "$HELPER" backup-before-update
+fi
 msg "Installing the prepared native payload to $PREFIX (not an atomic upgrade)"
 if [ "$PRIVILEGED" = 1 ]; then
     prepare_bootstrap
     verify_bootstrap
     as_root "$BOOTSTRAP/openwave-maintenance" install-payload --stage "$WORK/stage" --prefix "$PREFIX" --expected-sha256 "$RECEIPT_SHA256"
 else
-    make -C "$PAYLOAD" install PREFIX="$PREFIX" BINARY_DIR="$PAYLOAD/bin" INSTALL_METHOD=manual
+    make -C "$PAYLOAD" install PREFIX="$PREFIX" BINARY_DIR="$PAYLOAD/bin" \
+        INSTALL_METHOD=manual _OPENWAVE_BACKUP_PREPARED="$BACKUP_PREPARED"
 fi
 INSTALL_COMPLETE=1
 if [ -n "$BOOTSTRAP" ]; then

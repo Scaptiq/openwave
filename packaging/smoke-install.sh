@@ -10,7 +10,7 @@ Usage: smoke-install.sh --stage DIR [--output-dir DIR] [--driver FILE]
                         [--gtk-tests FILE] [--source-archive FILE --sha256 HEX]
                         [--plugin-worker FILE --plugin-fixture FILE]
                         [--wavecast-peer FILE]
-                        [--case full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|plugin-editor|wavecast-ui|streamcontroller-mixes]
+                        [--case full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|pre-update-backup|plugin-editor|wavecast-ui|streamcontroller-mixes]
 
 DIR is either an installed prefix or a DESTDIR containing usr/bin/openwave.
 Build the external driver beforehand (not during a concurrent source edit):
@@ -32,8 +32,10 @@ The microphone-fx case requires the worker and native gain fixture. It measures
 wet, bypassed and wet PCM on the same installed capture and recording links.
 The smart-switch case uses the Listening controls and measures automatic
 output fallback, priority recovery, and switching back to manual selection.
-The soundboard-backup case checks automatic full history, media export and
-restore, and cold playback in the installed app.
+The soundboard-backup case checks automatic and pre-update history, media
+export and restore, and cold playback in the installed app.
+The pre-update-backup case runs the pre-update archive and GTK restore checks
+on their own with the same Soundboard media fixture.
 The plugin-editor case requires the worker and native gain fixture. It tests
 the installed worker over private IPC and the desktop's native editor workflow
 with X11 and measured PCM.
@@ -64,7 +66,7 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
             *) echo "Unknown smoke argument: $1" >&2; usage >&2; exit 2;;
         esac
     done
-    case $smoke_case in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|plugin-editor|wavecast-ui|streamcontroller-mixes) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
+    case $smoke_case in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|pre-update-backup|plugin-editor|wavecast-ui|streamcontroller-mixes) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
     # SSH/job launchers can propagate SCHED_IDLE into every audio child. A
     # continuity failure under that policy is not a valid native-session test.
     while read -r field separator value rest; do
@@ -209,7 +211,7 @@ fi
 
 # The internal entry points are not a user-selectable host execution mode.
 [[ ${OPENWAVE_SMOKE_SANDBOX-} == 1 && $HOME == /work/home && $XDG_RUNTIME_DIR == /work/run && ! -e /dev/snd && ! -e /dev/bus/usb ]] || { echo 'Private sandbox guard failed.' >&2; exit 1; }
-case ${OPENWAVE_SMOKE_CASE-} in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|plugin-editor|wavecast-ui|streamcontroller-mixes) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
+case ${OPENWAVE_SMOKE_CASE-} in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|pre-update-backup|plugin-editor|wavecast-ui|streamcontroller-mixes) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
 if [[ $1 == --inside ]]; then
     # Activate only the accessibility bus required by the GTK checks. Importing
     # host service directories advertises unrelated services, including a
@@ -1045,9 +1047,32 @@ sessions and physical routing require separate acceptance.
 RESULT
     exit 0
 fi
-if [[ $OPENWAVE_SMOKE_CASE == soundboard-backup ]]; then
+if [[ $OPENWAVE_SMOKE_CASE == soundboard-backup || $OPENWAVE_SMOKE_CASE == pre-update-backup ]]; then
+    check_pre_update_restore() {
+        /smoke-control soundboard-backup before-update
+        /smoke-control soundboard-backup before-update-forget
+        TZ=Etc/GMT-5 start_watcher_session_app openwave-backup-before-update-empty.log
+        TZ=Etc/GMT-5 /smoke-control soundboard-backup before-update-restore
+        wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
+        finish app_pid
+        /smoke-control soundboard-backup before-update-verify-offline
+    }
     /smoke-control soundboard-backup prepare
     screenshot soundboard-backup-ready
+    if [[ $OPENWAVE_SMOKE_CASE == pre-update-backup ]]; then
+        /smoke-control tray /work/tray-item.json quit
+        wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
+        finish app_pid
+        check_pre_update_restore
+        cat > /work/evidence/result.txt <<'RESULT'
+PASS: installed same-user maintenance saves a pre-update archive without modifying
+the incumbent stores or version marker. Its local date is selectable in the GTK
+backup dialog. Confirming restores that exact configuration, audio and artwork.
+Scope: private device-free installed panel/routing mode and original media recovery.
+RESULT
+        echo OPENWAVE_SMOKE_PRE_UPDATE_BACKUP_PASSED
+        exit 0
+    fi
     /smoke-control soundboard-backup automatic
     /smoke-control soundboard-backup export
     /smoke-control tray /work/tray-item.json quit
@@ -1075,6 +1100,8 @@ if [[ $OPENWAVE_SMOKE_CASE == soundboard-backup ]]; then
     wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
     finish app_pid
     /smoke-control soundboard-backup automatic-verify-offline
+
+    check_pre_update_restore
     cat > /work/evidence/result.txt <<'RESULT'
 PASS: installed automatic history captures all five configuration stores and the
 exact Soundboard audio and artwork while the app responds to public actions. Its
@@ -1085,6 +1112,9 @@ playback after removing original sources, managed fixtures and decoded caches.
 PASS: explicitly restoring the same automatic archive shuts down the installed app,
 recreates the missing Soundboard audio and artwork byte-for-byte, and recovers all
 five configuration stores after a live Music level change.
+PASS: installed same-user maintenance saves a pre-update archive without modifying
+the incumbent stores or version marker. Its local date is selectable in the GTK
+backup dialog. Confirming restores that exact configuration, audio and artwork.
 Scope: private device-free installed panel/routing mode; physical USB, native first-run,
 host services, managed-package installation and the separate full smoke are outside this run.
 RESULT

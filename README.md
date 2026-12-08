@@ -236,21 +236,23 @@ editor is also available for plugins without a supported native window.
 
 ### Configuration and Soundboard backups
 
-Choose **Application menu → Export configuration backup...** to save mixer
-settings, scenes, preferences and the Soundboard library with its referenced
-original audio and artwork. Audio playback continues while the archive is
-prepared. Selected import files and decoded caches are not needed to restore
-the saved media.
+Open **Application menu → Configuration backups** to export or open an archive
+or preview a dated backup from **Automatic history** or **Before updates**.
+Each new backup captures mixer settings, scenes, preferences and the Soundboard
+library with its referenced original audio and artwork. Audio playback
+continues during a manual export.
 
-Use **Preview configuration backup...** to compare an archive with the current
-setup. Preview changes nothing. **Restore and close OpenWave** saves a private
-before-image in the configuration folder, stops audio, restores the selected
-configuration and closes the application. Start OpenWave again to use it.
+**Restore and close OpenWave** saves a private before-image, stops audio,
+restores the selected configuration and closes the application. Start OpenWave
+again to use it. Automatic history waits for 30 seconds without a saved change
+and keeps up to five backups within 512 MiB. While OpenWave is running, it saves
+at most one new automatic backup every 15 minutes.
 
-**Restore from automatic history…** opens the same preview for a recent
-automatic backup. OpenWave checks for a backup after 30 seconds without a saved
-configuration change. While the app is running, it saves at most one new
-automatic backup every 15 minutes. It keeps up to five archives within 512 MiB.
+Close OpenWave before a native source update. `install.sh` and direct
+`make install` save the login user's existing configuration before replacing
+application files. Before updating through a package manager, close the app and
+run `openwave --backup-before-update` as your desktop user. The first launch
+after a version change also saves the existing configuration before loading it.
 See [Soundboard backup behavior and acceptance](docs/SOUNDBOARD.md).
 
 ### OBS Studio audio backups

@@ -884,7 +884,7 @@ adds capabilities beyond the initial baseline:
 | Smart Switch | User-ordered output preference with automatic disconnect/reconnect selection. Explicit output lists alone do not satisfy this. |
 | Audio Flow | Four stages trace capture devices, app streams, Soundboard and Wave Cast inputs through channels and mixes to monitor outputs and verified recording publications. The Potential issues list jumps to affected cards. Recording cards identify directly connected apps. Broader physical-device topology validation remains open. |
 | Wave Cast | Two OpenWave peers exchange share codes, assign send and receive mixes, and control the session from the GTK dialog. QUIC carries up to five stereo mixes in both directions. The private two-server PCM test checks all 20 receive channels at once. The remote mixer supports session-scoped permission, level and mute edits, and adding app channels and mixes. Live connection details show network round-trip time, recent transport loss and audio buffer activity. Cross-host validation and official protocol interoperability remain open. |
-| Backup/restore | Full manual export, automatic history after saved edits, preview and restore are implemented for the OpenWave configuration and Soundboard media. Package-managed pre-update snapshots remain open. |
+| Backup/restore | Full manual export, automatic history, preview and restore cover the OpenWave configuration and Soundboard media. Native source installs save a backup before replacing application files. External package managers can use a separate login-user command, and first launch saves the existing state before version migrations. |
 | OBS integration | Audio backup, preview and verified restoration through OBS WebSocket cover existing audio sources and PulseAudio device relinking. Opt-in keyring startup and private automatic history are implemented. Source recreation, pre-update hooks and wider scene/filter audio restoration remain open. See the latest acceptance section for validation scope. |
 | Monitor selection and layout | Explicit listening-mix/output controls, three main-window layouts and simultaneous detached vertical and horizontal compact mixers are implemented. Detached windows restore their saved open state and size on normal launch. Desktop window placement and broader device acceptance remain open. |
 | Routing isolation and output defaults | The controller refuses an implicit default-output fallback when a mix has no eligible output (`no_output_still_publishes_and_missing_explicit_output_never_falls_back`). Current installed acceptance must prove a mix with no outputs stays silent, a fresh setup routes the default output only through Personal Mix, and MK.2 stereo mixes do not become one-sided or leak across mixes after driver update/reconnect. Wave Link 3.5 documents these as fixed Windows/macOS regressions. |
@@ -2331,3 +2331,50 @@ stereo PCM in Personal and Record across four states. Record followed the
 adjusted gain, muted to silence and resumed at the gain set while muted.
 Personal held the same level, and the two capture publications kept their
 identities. The run used synthetic audio and a private Gio session bus.
+
+## Native update recovery and dated backup selection — 2026-12-08
+
+`install.sh` and direct `make install` take a full backup under the desktop
+user's configuration lease before a live native replacement. A running
+OpenWave or a pending restore blocks that replacement. The snapshot preserves
+the version marker so first launch can still check for a version change before
+loading or migrating settings. Package staging leaves the desktop profile
+alone. External package managers can use `openwave --backup-before-update`
+as the desktop user before their transaction.
+
+**Configuration backups** brings manual export, archive preview, automatic
+history and earlier update backups into one dark GTK dialog. Backup rows show
+their saved date in local time and their size. The update section also shows
+archives created at first launch after older version changes. Every preview
+uses the same validation and explicit restore confirmation.
+
+The writable-prefix CachyOS test at
+`target/evidence/pre-update-install-order.y2vaZ3` verified that a held lease
+blocks all destination writes, staging bypasses the login-user preflight,
+and both direct `make install` and `install.sh` preserve the version marker
+and write one exact schema-2 archive each. It used the real offline build and
+payload copy, with dependency and toolchain provisioning stubbed. Both plugin
+workers were present in the installed payload. The public command completed
+against a separate profile with no desktop session.
+
+The installed CachyOS `--case pre-update-backup` run at
+`target/evidence/pre-update-backup.MxDy2n` listed both the new archive and the
+older version snapshot in the dark GTK dialog. It selected the new archive by
+its saved local date in a non-UTC time zone. Restore recovered all five stores
+and recreated the original audio and artwork byte-for-byte. The displaced
+Music level was present in the recovery archive. Recovery from a malformed
+current configuration remains open.
+
+### Soundboard repeat-playback continuity observation
+
+The combined CachyOS run at `target/evidence/pre-update-installed.4sRRYI`
+failed the existing 10 ms RMS check during native repeat playback, after the
+first restored playback and its mute check passed. The retained stereo PCM
+contains 12 interior gaps at 256-frame boundaries. Eleven span one quantum and
+one spans two. The 1 kHz signal after each gap has a phase offset consistent
+with one quantum of delay. The capture records the installed playback path
+only and cannot identify which PipeWire node introduced the delay.
+
+The final combined run at `target/evidence/pre-update-combined.R7umd4` passed
+manual, automatic and pre-update recovery, including repeat playback under the
+same PCM checks. The earlier capture still demonstrates an intermittent gap.

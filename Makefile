@@ -25,8 +25,11 @@ ASSETS = wavexlr.desktop openwave-autostart.desktop VERSION data/style.css \
 	icons/openwave-black.svg icons/openwave-red.svg README.md \
 	packaging/asset-attribution.txt LICENSE $(addprefix docs/,$(DOCS))
 
-.PHONY: all build check-toolchain check-install-context check-binaries check-version check-payload install uninstall
+.PHONY: all build check-toolchain check-install-context check-binaries check-version check-payload install-binaries install uninstall
 all: build
+
+install-binaries:
+	@printf '%s\n' $(BINARIES)
 
 check-toolchain:
 	@test "$$(id -u)" != 0 || { echo 'Build as an ordinary user; use install.sh as the login user for a privileged manual installation.' >&2; exit 1; }
@@ -66,6 +69,10 @@ check-payload: check-version
 install: check-payload
 	# This check MUST precede every destination creation or overwrite.
 	"$(BINARY_DIR)/openwave-maintenance" record-install --check --prefix "$(PREFIX)" $(DESTDIR_ARGS) --method "$(INSTALL_METHOD)"
+	# install.sh supplies the internal flag after taking a backup before legacy retirement.
+	@if test "$(INSTALL_METHOD)" = manual && test -z "$(DESTDIR)" && test "$(_OPENWAVE_BACKUP_PREPARED)" != 1; then \
+		"$(BINARY_DIR)/openwave-maintenance" backup-before-update; \
+	fi
 	install -dm755 "$(BINDIR)" "$(LIBEXECDIR)"
 	@set -e; for binary in $(PUBLIC_BINARIES); do install -m755 "$(BINARY_DIR)/$$binary" "$(BINDIR)/$$binary"; done
 	@set -e; for binary in $(PRIVATE_BINARIES); do install -m755 "$(BINARY_DIR)/$$binary" "$(LIBEXECDIR)/$$binary"; done

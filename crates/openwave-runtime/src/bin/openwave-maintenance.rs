@@ -4,6 +4,7 @@ use openwave_core::{
     model::{OperationError, Result},
 };
 use openwave_runtime::{
+    backup::versions,
     installation::{self, InstallMethod},
     process, release, setup, store, uninstall,
 };
@@ -56,6 +57,8 @@ enum Operation {
     },
     /// Print permissions for only the enabled USB profiles.
     UdevRules,
+    /// Archive the login user's existing configuration before updating.
+    BackupBeforeUpdate,
     RecordInstall {
         #[arg(long)]
         prefix: PathBuf,
@@ -285,6 +288,11 @@ fn run(operation: Operation) -> Result<u8> {
             store::atomic_write(&output, merged.as_bytes())?;
         }
         Operation::UdevRules => print!("{}", setup::udev_rules()),
+        Operation::BackupBeforeUpdate => {
+            if let Some(archive) = versions::backup_before_update()? {
+                println!("{}", archive.display());
+            }
+        }
         Operation::RecordInstall {
             prefix,
             destdir,
@@ -384,6 +392,27 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("openwave-maintenance: {error}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn before_update_accepts_no_path_or_privileged_worker_mode() {
+        let command = "backup-before-update";
+        let cli = Cli::try_parse_from(["openwave-maintenance", command]).unwrap();
+        assert!(matches!(cli.command, Operation::BackupBeforeUpdate));
+        assert!(!cli.command.privileged_job());
+        assert!(Cli::try_parse_from(["openwave-maintenance", command, "/other/config"]).is_err());
+        let worker =
+            Cli::try_parse_from(["openwave-maintenance", "--worker-parent", "1", command]).unwrap();
+        assert!(dispatch(worker).is_err());
+        if rustix::process::geteuid().is_root() || rustix::process::getuid().is_root() {
+            let error = dispatch(cli).unwrap_err();
+            assert!(error.to_string().contains("Run OpenWave as the login user"));
         }
     }
 }

@@ -1,12 +1,14 @@
-//! Pre-version-change snapshots. The caller must own the configuration lease
-//! and call this before loading, seeding or migrating any configuration store.
-use super::{capture_configuration, export_configuration};
-use openwave_core::model::{OperationError, Result};
+//! Pre-update and pre-version-change snapshots. Startup holds the configuration
+//! lease and backs up before loading, seeding or migrating any store.
+use super::{capture_from_directory, prepare_archive_bytes, restore};
+use openwave_core::model::{ErrorCode, OperationError, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
     io::Read,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const MARKER: &str = ".openwave-config-version.json";
@@ -16,6 +18,65 @@ const MARKER: &str = ".openwave-config-version.json";
 struct Marker {
     schema: u32,
     version: String,
+}
+
+/// Save the login user's existing configuration before an installation.
+/// Startup still owns version detection and recovery of pending restores.
+pub fn backup_before_update() -> Result<Option<PathBuf>> {
+    crate::process::require_user()?;
+    let root = crate::paths::config_dir()?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| OperationError::invalid("System clock is before the Unix epoch"))?
+        .as_secs();
+    snapshot_before_update(&root, now)
+}
+
+fn snapshot_before_update(root: &Path, now: u64) -> Result<Option<PathBuf>> {
+    let owner = restore::ConfigurationLease::acquire_existing(root).map_err(|error| {
+        if error.code == ErrorCode::Busy {
+            OperationError::new(ErrorCode::Busy, "Close OpenWave before updating")
+        } else {
+            error
+        }
+    })?;
+    let Some((_lease, directory)) = owner else {
+        return Ok(None);
+    };
+    restore::require_no_pending_restore(&directory)?;
+    snapshot(root, &directory, "openwave-before-update-", now)
+}
+
+fn verify_directory(root: &Path, directory: &File) -> Result<()> {
+    let current = restore::directory(root)?.metadata()?;
+    let held = directory.metadata()?;
+    if current.dev() != held.dev() || current.ino() != held.ino() {
+        return Err(OperationError::unavailable(
+            "Configuration directory changed during backup",
+        ));
+    }
+    Ok(())
+}
+
+fn snapshot(root: &Path, directory: &File, prefix: &str, now: u64) -> Result<Option<PathBuf>> {
+    let check = || Ok(());
+    let current = capture_from_directory(directory, now, &check)?;
+    let has_soundboard = current
+        .soundboard
+        .as_ref()
+        .is_some_and(|soundboard| soundboard.library.is_some());
+    if current.files.values().all(Option::is_none) && !has_soundboard {
+        return Ok(None);
+    }
+    let bytes = current.encode()?;
+    verify_directory(root, directory)?;
+    let name = format!("{prefix}{}.json", uuid::Uuid::new_v4().simple());
+    let prepared =
+        prepare_archive_bytes(directory.try_clone()?, name.clone().into(), &bytes, &check)?;
+    verify_directory(root, directory)?;
+    prepared.publish()?;
+    verify_directory(root, directory)?;
+    Ok(Some(root.join(name)))
 }
 
 /// A version change includes downgrade, and the first encounter with existing
@@ -64,27 +125,15 @@ pub fn snapshot_before_version(root: &Path, version: &str, now: u64) -> Result<O
     if previous.as_deref() == Some(version) {
         return Ok(None);
     }
-    let current = capture_configuration(root, now)?;
-    let has_soundboard = current
-        .soundboard
-        .as_ref()
-        .is_some_and(|soundboard| soundboard.library.is_some());
-    let backup = if current.files.values().any(Option::is_some) || has_soundboard {
-        let destination = root.join(format!(
-            "openwave-before-version-{}.json",
-            uuid::Uuid::new_v4().simple()
-        ));
-        export_configuration(root, &destination, now)?;
-        Some(destination)
-    } else {
-        None
-    };
+    let directory = restore::directory(root)?;
+    let backup = snapshot(root, &directory, "openwave-before-version-", now)?;
     let marker = Marker {
         schema: 1,
         version: version.into(),
     };
+    verify_directory(root, &directory)?;
     crate::store::atomic_write(&path, &serde_json::to_vec(&marker)?)?;
-    File::open(root)?.sync_all()?;
+    directory.sync_all()?;
     Ok(backup)
 }
 
@@ -92,6 +141,84 @@ pub fn snapshot_before_version(root: &Path, version: &str, now: u64) -> Result<O
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn before_update_does_not_create_or_seed_an_unused_configuration() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("openwave");
+        assert!(snapshot_before_update(&root, 10).unwrap().is_none());
+        assert!(!root.exists());
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("unrelated"), b"Keep me").unwrap();
+        assert!(snapshot_before_update(&root, 11).unwrap().is_none());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn before_update_requires_the_application_to_release_its_lease() {
+        let root = tempfile::tempdir().unwrap();
+        let lease = restore::ConfigurationLease::acquire(root.path()).unwrap();
+        let error = snapshot_before_update(root.path(), 10).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Busy);
+        assert!(error.to_string().contains("Close OpenWave"));
+        drop(lease);
+        assert!(snapshot_before_update(root.path(), 11).unwrap().is_none());
+    }
+
+    #[test]
+    fn before_update_writes_private_full_archive_and_leaves_startup_marker_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = br#"{"schema":1,"version":"1.0.0"}"#;
+        let settings = br#"{"future":"preserve","outputs":{"personal":"headphones"}}"#;
+        fs::write(root.path().join(MARKER), marker).unwrap();
+        fs::write(root.path().join("mixes.json"), settings).unwrap();
+        let media = super::super::soundboard::test_fixture(root.path(), "before-update");
+        let saved = snapshot_before_update(root.path(), 10).unwrap().unwrap();
+        let archive = super::super::read_archive(&saved).unwrap();
+        assert!(
+            saved
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("openwave-before-update-")
+        );
+        assert_eq!(fs::metadata(saved).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(archive.schema, 2);
+        assert_eq!(archive.created_unix_seconds, 10);
+        assert_eq!(
+            archive.files["mixes.json"],
+            Some(serde_json::from_slice(settings).unwrap())
+        );
+        assert_eq!(archive.soundboard, Some(media));
+        assert_eq!(fs::read(root.path().join(MARKER)).unwrap(), marker);
+        assert_eq!(fs::read(root.path().join("mixes.json")).unwrap(), settings);
+    }
+
+    #[test]
+    fn before_update_does_not_replay_a_valid_pending_restore() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("ui-state.json");
+        fs::write(&path, br#"{"width":1200}"#).unwrap();
+        let pending = super::super::capture_configuration(root.path(), 8)
+            .unwrap()
+            .encode()
+            .unwrap();
+        let journal = root.path().join(".openwave-restore-pending.json");
+        fs::write(&journal, &pending).unwrap();
+        fs::write(&path, br#"{"width":1600}"#).unwrap();
+        let error = snapshot_before_update(root.path(), 10).unwrap_err();
+        assert!(error.to_string().contains("pending configuration restore"));
+        assert_eq!(fs::read(&journal).unwrap(), pending);
+        assert_eq!(fs::read(&path).unwrap(), br#"{"width":1600}"#);
+        assert!(!root.path().join(MARKER).exists());
+        assert!(!fs::read_dir(root.path()).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("openwave-before-update-")
+        }));
+    }
 
     #[test]
     fn existing_configuration_is_saved_once_per_version_transition() {

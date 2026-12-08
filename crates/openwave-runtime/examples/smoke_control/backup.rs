@@ -1,5 +1,5 @@
-//! External installed-app acceptance for the production automatic backup timer
-//! and the actual GTK manual backup and restore dialogs.
+//! External installed-app acceptance for automatic, pre-update and manual
+//! backup and restore through the staged runtime and actual GTK dialogs.
 use super::*;
 use openwave_core::{
     backup::{CONFIG_FILES, ConfigurationBackup, decode_blob, encode_blob},
@@ -23,7 +23,12 @@ const ARCHIVE: &str = "/work/evidence/soundboard-backup.json";
 const AUTOMATIC_HISTORY: &str = "/work/config/openwave/backup-history/automatic";
 const AUTOMATIC_CHOOSER_TITLE: &str = "Choose an automatic configuration backup";
 const AUTOMATIC_RESULT: &str = "/work/evidence/soundboard-backup-automatic-result.json";
+const BEFORE_UPDATE_RESULT: &str = "/work/evidence/soundboard-backup-before-update.json";
+const BEFORE_UPDATE_EXPECTED: &str = "/work/evidence/soundboard-backup-before-update-expected.json";
+const VERSION_MARKER: &str = ".openwave-config-version.json";
 const PRE_RESTORE_MUSIC_LEVEL: f64 = 0.375;
+const UPDATE_ARCHIVE_MUSIC_LEVEL: f64 = 0.625;
+const UPDATE_DISPLACED_MUSIC_LEVEL: f64 = 0.25;
 const WAV: &str = "/work/backup-original.wav";
 const PNG: &str = "/work/backup-original.png";
 const NAME: &str = "Backup <b>tone</b> & echo";
@@ -55,6 +60,10 @@ pub(super) fn run(phase: &str) -> Result {
         "verify-offline" => verify_offline(false),
         "automatic-verify-offline" => verify_offline(true),
         "verify-playback" => verify_playback(),
+        "before-update" => before_update(),
+        "before-update-forget" => before_update_forget(),
+        "before-update-restore" => before_update_restore(),
+        "before-update-verify-offline" => before_update_verify_offline(),
         _ => Err("Unknown Soundboard backup acceptance phase".into()),
     }
 }
@@ -732,12 +741,24 @@ fn export() -> Result {
 fn forget(automatic: bool) -> Result {
     let _lease = offline()?;
     let expected = expected()?;
-    archive_at(&restore_archive_path(automatic)?, &expected)?;
+    forget_archive(
+        &restore_archive_path(automatic)?,
+        &expected,
+        if automatic {
+            "/work/evidence/soundboard-backup-automatic-forgotten.json"
+        } else {
+            "/work/evidence/soundboard-backup-forgotten.json"
+        },
+    )
+}
+
+fn forget_archive(path: &Path, expected: &Expected, evidence: &str) -> Result {
+    archive_at(path, expected)?;
     require(
         library()? == expected.library,
         "Current library changed before offline fixture reset",
     )?;
-    sentinels(&expected)?;
+    sentinels(expected)?;
     for (directory, blobs) in [
         ("soundboard-assets", &expected.media),
         ("soundboard-images", &expected.artwork),
@@ -782,13 +803,9 @@ fn forget(automatic: bool) -> Result {
         library()? == Library::default(),
         "Offline fixture reset is not a valid empty library",
     )?;
-    sentinels(&expected)?;
+    sentinels(expected)?;
     json_file(
-        if automatic {
-            "/work/evidence/soundboard-backup-automatic-forgotten.json"
-        } else {
-            "/work/evidence/soundboard-backup-forgotten.json"
-        },
+        evidence,
         &json!({"external_originals_absent":true,"managed_originals_absent":true,"decoded_caches_absent":true,"app_bus_owner_absent":true,"configuration_lease_available":true,"sentinels_unchanged":true}),
     )?;
     println!("OPENWAVE_SMOKE_SOUNDBOARD_BACKUP_FORGOTTEN");
@@ -932,6 +949,20 @@ fn music_source_level(files: &BTreeMap<String, Option<Value>>) -> Option<f64> {
     files.get("sources.json")?.as_ref()?["music"]["level"].as_f64()
 }
 
+fn change_live_music_level(level: f64) -> Result {
+    activate(
+        APP_PATH,
+        "set-source-level",
+        Some(&("music", level).to_variant().print(true)),
+    )?;
+    wait_for("live Music level change persisted before restore", || {
+        require(
+            music_source_level(&config_files()?) == Some(level),
+            "Installed app has not persisted the changed Music level",
+        )
+    })
+}
+
 fn restore(automatic: bool) -> Result {
     let expected = expected()?;
     originals_absent(&expected)?;
@@ -947,20 +978,7 @@ fn restore(automatic: bool) -> Result {
                 .is_some_and(|level| level != PRE_RESTORE_MUSIC_LEVEL),
             "Automatic restore fixture must change a different saved Music level",
         )?;
-        activate(
-            APP_PATH,
-            "set-source-level",
-            Some(&("music", PRE_RESTORE_MUSIC_LEVEL).to_variant().print(true)),
-        )?;
-        wait_for(
-            "live Music level change persisted before automatic restore",
-            || {
-                require(
-                    music_source_level(&config_files()?) == Some(PRE_RESTORE_MUSIC_LEVEL),
-                    "Installed app has not persisted the changed Music level",
-                )
-            },
-        )?;
+        change_live_music_level(PRE_RESTORE_MUSIC_LEVEL)?;
         open_automatic_preview(
             &path,
             "/work/evidence/soundboard-backup-automatic-restore-chooser-accessibility.json",
@@ -1007,29 +1025,7 @@ fn verify_offline(automatic: bool) -> Result {
     let _lease = offline()?;
     let expected = expected()?;
     let archive_path = restore_archive_path(automatic)?;
-    let archive = archive_at(&archive_path, &expected)?;
-    require(
-        config_files()? == archive.files,
-        "Restored five configuration files differ from the selected archive",
-    )?;
-    require(
-        library()? == expected.library,
-        "Restored complete Soundboard metadata differs",
-    )?;
-    require(
-        blobs(&expected.library, false)? == expected.media
-            && blobs(&expected.library, true)? == expected.artwork,
-        "Restored managed originals/artwork differ byte-for-byte",
-    )?;
-    for encoded in expected.artwork.values() {
-        validate_color(&decode_blob(encoded, 8 * 1024 * 1024)?)?;
-    }
-    require(
-        !Path::new(ROOT)
-            .join(".openwave-restore-pending.json")
-            .exists(),
-        "Restore journal remains after successful installed-app exit",
-    )?;
+    let archive = verify_restored_archive(&archive_path, &expected)?;
     let mut recovery = Vec::new();
     let mut changed_recovery = None;
     for entry in fs::read_dir(ROOT)? {
@@ -1065,11 +1061,6 @@ fn verify_offline(automatic: bool) -> Result {
         !automatic || changed_recovery.is_some(),
         "Automatic restore's before-image omitted the live Music level change",
     )?;
-    sentinels(&expected)?;
-    require(
-        !Path::new(WAV).exists() && !Path::new(PNG).exists(),
-        "Offline verification found an external import original",
-    )?;
     if automatic {
         json_file(
             "/work/evidence/soundboard-backup-automatic-restore-result.json",
@@ -1096,6 +1087,420 @@ fn verify_offline(automatic: bool) -> Result {
         &json!({"app_exited":true,"exact_config_files":true,"exact_library":true,"exact_media":true,"exact_artwork":true,"png_dimensions":[32,32],"png_rgba":COLOR,"journal_absent":true,"recovery_archives":recovery,"caches_absent":true,"sentinels_unchanged":true}),
     )?;
     println!("OPENWAVE_SMOKE_SOUNDBOARD_BACKUP_OFFLINE_VERIFIED");
+    Ok(())
+}
+
+fn verify_restored_archive(path: &Path, expected: &Expected) -> Result<ConfigurationBackup> {
+    let archive = archive_at(path, expected)?;
+    require(
+        config_files()? == archive.files,
+        "Restored five configuration files differ from the selected archive",
+    )?;
+    require(
+        library()? == expected.library,
+        "Restored complete Soundboard metadata differs",
+    )?;
+    require(
+        blobs(&expected.library, false)? == expected.media
+            && blobs(&expected.library, true)? == expected.artwork,
+        "Restored managed originals/artwork differ byte-for-byte",
+    )?;
+    for encoded in expected.artwork.values() {
+        validate_color(&decode_blob(encoded, 8 * 1024 * 1024)?)?;
+    }
+    require(
+        !Path::new(ROOT)
+            .join(".openwave-restore-pending.json")
+            .exists(),
+        "Restore journal remains after successful installed-app exit",
+    )?;
+    sentinels(expected)?;
+    require(
+        !Path::new(WAV).exists() && !Path::new(PNG).exists(),
+        "Offline verification found an external import original",
+    )?;
+    Ok(archive)
+}
+
+fn capture_before_update_fixture() -> Result<Expected> {
+    let mut expected = expected()?;
+    let current = config_files()?;
+    require(
+        current.iter().all(|(name, contents)| {
+            name == "ui-state.json" || expected.files.get(name) == Some(contents)
+        }),
+        "A persisted mixer store changed before the update fixture was saved",
+    )?;
+    // GTK may persist new window geometry on the prepare app's first exit.
+    expected.files = current;
+    let level = expected
+        .files
+        .get_mut("sources.json")
+        .and_then(Option::as_mut)
+        .and_then(|sources| sources.get_mut("music"))
+        .and_then(|music| music.get_mut("level"))
+        .ok_or("Before-update fixture has no Music level")?;
+    require(
+        level
+            .as_f64()
+            .is_some_and(|old| old != UPDATE_ARCHIVE_MUSIC_LEVEL),
+        "Before-update archive must differ from the manual and automatic fixtures",
+    )?;
+    *level = json!(UPDATE_ARCHIVE_MUSIC_LEVEL);
+    Ok(expected)
+}
+
+fn expected_before_update() -> Result<Expected> {
+    Ok(serde_json::from_slice(&read_regular(
+        Path::new(BEFORE_UPDATE_EXPECTED),
+        openwave_core::backup::MAX_ARCHIVE_BYTES,
+    )?)?)
+}
+
+fn before_update_archive_name(name: &str) -> bool {
+    name.strip_prefix("openwave-before-update-")
+        .and_then(|name| name.strip_suffix(".json"))
+        .is_some_and(|id| {
+            id.len() == 32
+                && id
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+fn before_update_archives() -> Result<HashSet<PathBuf>> {
+    let mut archives = HashSet::new();
+    for entry in fs::read_dir(guarded_root()?)? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(before_update_archive_name)
+        {
+            archives.insert(entry.path());
+        }
+    }
+    Ok(archives)
+}
+
+fn durable_file_witness() -> Result<BTreeMap<&'static str, Value>> {
+    CONFIG_FILES
+        .into_iter()
+        .chain(["soundboard.json", VERSION_MARKER])
+        .map(|name| {
+            let path = Path::new(ROOT).join(name);
+            let bytes = read_regular(&path, openwave_core::backup::MAX_CONFIGURATION_BYTES)?;
+            let metadata = fs::symlink_metadata(path)?;
+            let witness = json!({
+                "digest": hash(&bytes),
+                "device": metadata.dev(),
+                "inode": metadata.ino(),
+                "mode": metadata.mode(),
+                "size": metadata.len(),
+                "mtime": [metadata.mtime(), metadata.mtime_nsec()],
+                "ctime": [metadata.ctime(), metadata.ctime_nsec()],
+            });
+            if name == VERSION_MARKER {
+                let marker: Value = serde_json::from_slice(&bytes)?;
+                require(
+                    marker["schema"] == 1
+                        && marker["version"].as_str().is_some_and(|v| !v.is_empty()),
+                    "Existing configuration version marker is missing or malformed",
+                )?;
+            }
+            Ok((name, witness))
+        })
+        .collect()
+}
+
+fn before_update() -> Result {
+    let lease = offline()?;
+    let expected = capture_before_update_fixture()?;
+    // Give this archive a different source level from both previous archives.
+    // This private fixture edit precedes the CLI and the unchanged-file checks.
+    let source = Path::new(ROOT).join("sources.json");
+    let fixture = Path::new(ROOT).join(".smoke-update-sources.json");
+    new_file(
+        &fixture,
+        &serde_json::to_vec(&expected.files["sources.json"])?,
+    )?;
+    fs::rename(&fixture, &source)?;
+    File::open(guarded_root()?)?.sync_all()?;
+    require(
+        config_files()? == expected.files && library()? == expected.library,
+        "Before-update snapshot input differs from the incumbent fixture",
+    )?;
+    json_file(BEFORE_UPDATE_EXPECTED, &expected)?;
+    let before = durable_file_witness()?;
+    let previous = before_update_archives()?;
+    drop(lease);
+
+    let output = Command::new("timeout")
+        .args([
+            "--kill-after=3",
+            "45",
+            "/installed/libexec/openwave-maintenance",
+            "backup-before-update",
+        ])
+        .output()?;
+    require(
+        output.status.success(),
+        format!(
+            "Installed backup-before-update failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ),
+    )?;
+
+    let _lease = offline()?;
+    let after = before_update_archives()?;
+    let created: Vec<_> = after.difference(&previous).collect();
+    require(
+        created.len() == 1 && previous.is_subset(&after),
+        "Installed maintenance must add exactly one pre-update restore point",
+    )?;
+    let path = created[0];
+    require(
+        Path::new(String::from_utf8(output.stdout)?.trim()) == path,
+        "Installed maintenance reported a different archive path",
+    )?;
+    let filename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Before-update archive has no UTF-8 name")?;
+    let archive = verify_restored_archive(path, &expected)?;
+    require(
+        before == durable_file_witness()?,
+        "Before-update command changed a live store or the version marker",
+    )?;
+    json_file(
+        BEFORE_UPDATE_RESULT,
+        &json!({
+            "history_archive": filename,
+            "saved_music_level": music_source_level(&archive.files),
+            "configuration_stores_unchanged": true,
+            "soundboard_store_and_media_unchanged": true,
+            "version_marker_unchanged": true,
+            "exact_audio_and_artwork": true,
+        }),
+    )?;
+    println!("OPENWAVE_SMOKE_SOUNDBOARD_BACKUP_BEFORE_UPDATE_SAVED");
+    Ok(())
+}
+
+fn before_update_archive_path() -> Result<PathBuf> {
+    let result: Value =
+        serde_json::from_slice(&read_regular(Path::new(BEFORE_UPDATE_RESULT), 8192)?)?;
+    let name = result["history_archive"]
+        .as_str()
+        .filter(|name| before_update_archive_name(name))
+        .ok_or("Before-update evidence does not name an archive in configuration history")?;
+    Ok(Path::new(ROOT).join(name))
+}
+
+fn before_update_forget() -> Result {
+    let _lease = offline()?;
+    forget_archive(
+        &before_update_archive_path()?,
+        &expected_before_update()?,
+        "/work/evidence/soundboard-backup-before-update-forgotten.json",
+    )
+}
+
+fn open_before_update_preview(path: &Path) -> Result<String> {
+    let seconds = fs::symlink_metadata(path)?.mtime();
+    let date = glib::DateTime::from_unix_local(seconds)?.format("%x %X")?;
+    require(
+        date != glib::DateTime::from_unix_utc(seconds)?.format("%x %X")?,
+        "Before-update history test requires a time zone whose display differs from UTC",
+    )?;
+    activate("/com/github/openwave/window/1", "backups", None)?;
+    let selection = wait_for(
+        "dated pre-installation archive in the GTK backup dialog",
+        || {
+            let shown = tree()?;
+            let find = |name| {
+                shown
+                    .iter()
+                    .position(|node| node.visible && node.name == name)
+                    .ok_or_else(|| format!("Backup dialog label {name:?} is missing"))
+            };
+            let title = find("Configuration backups")?;
+            let before = find("Before updates")?;
+            let automatic = find("Automatic history")?;
+            let dialog = common_ancestor(&shown, title, before)
+                .ok_or("The Before updates group is outside the backup dialog")?;
+            let in_dialog = |index| common_ancestor(&shown, dialog, index) == Some(dialog);
+            require(
+                in_dialog(automatic),
+                "Automatic history is outside the backup dialog",
+            )?;
+            let contains = |row, phrase: &str| {
+                shown.iter().enumerate().any(|(index, node)| {
+                    node.visible
+                        && common_ancestor(&shown, row, index) == Some(row)
+                        && [node.name.as_str(), node.description.as_str()]
+                            .iter()
+                            .any(|value| value.contains(phrase))
+                })
+            };
+            let row = shown
+                .iter()
+                .enumerate()
+                .find_map(|(index, node)| {
+                    (node.visible
+                        && in_dialog(index)
+                        && node.role == "list item"
+                        && node.name == date.as_str()
+                        && contains(index, "Before installation · "))
+                    .then_some(index)
+                })
+                .ok_or_else(|| format!("No Before installation row for local saved date {date}"))?;
+            require(
+                shown.iter().enumerate().any(|(index, node)| {
+                    node.visible
+                        && in_dialog(index)
+                        && node.role == "list item"
+                        && contains(index, "Before a version change · ")
+                }),
+                "Backup dialog omitted the existing startup version backup",
+            )?;
+            let candidates: Vec<_> = shown
+                .iter()
+                .enumerate()
+                .filter(|(index, node)| {
+                    node.visible
+                        && common_ancestor(&shown, row, *index) == Some(row)
+                        && node.name == "Preview"
+                        && matches!(node.role.as_str(), "push button" | "button")
+                })
+                .map(|(_, node)| node.clone())
+                .collect();
+            require(
+                candidates.len() == 1,
+                format!(
+                    "Expected a unique preview action for local saved date {date}, found {}",
+                    candidates.len()
+                ),
+            )?;
+            Ok((shown, candidates.into_iter().next().unwrap()))
+        },
+    );
+    if selection.is_err() {
+        if let Ok(shown) = tree() {
+            let _ = json_file(
+                "/work/evidence/soundboard-backup-before-update-dialog-failed-accessibility.json",
+                &shown,
+            );
+        }
+        let _ = command(
+            "import",
+            &[
+                "-window",
+                "root",
+                "/work/evidence/soundboard-backup-before-update-dialog-failed.png",
+            ],
+        );
+    }
+    let (shown, button) = selection?;
+    json_file(
+        "/work/evidence/soundboard-backup-before-update-dialog-accessibility.json",
+        &shown,
+    )?;
+    command(
+        "import",
+        &[
+            "-window",
+            "root",
+            "/work/evidence/soundboard-backup-before-update-dialog.png",
+        ],
+    )?;
+    click_node(&button)?;
+    wait_preview()?;
+    Ok(date.to_string())
+}
+
+fn before_update_restore() -> Result {
+    let expected = expected_before_update()?;
+    let path = before_update_archive_path()?;
+    archive_at(&path, &expected)?;
+    originals_absent(&expected)?;
+    require(
+        library()? == Library::default(),
+        "Before-update restore requires the valid empty current fixture",
+    )?;
+    change_live_music_level(UPDATE_DISPLACED_MUSIC_LEVEL)?;
+    let date = open_before_update_preview(&path)?;
+    let shown = tree()?;
+    require(
+        shown.iter().any(|node| {
+            node.visible
+                && node
+                    .name
+                    .contains("Sources and effects: Replace with backup")
+                && node
+                    .name
+                    .contains("Soundboard and media: Replace with backup")
+        }),
+        "Pre-update preview omitted the incumbent Music and Soundboard changes",
+    )?;
+    json_file(
+        "/work/evidence/soundboard-backup-before-update-preview-accessibility.json",
+        &shown,
+    )?;
+    json_file(
+        "/work/evidence/soundboard-backup-before-update-selected.json",
+        &json!({"formatted_local_date": date,"before_updates_section":true,"selected_in_gtk":true}),
+    )?;
+    originals_absent(&expected)?;
+    click_node(&preview_button(&shown, "Restore and close OpenWave")?)?;
+    println!("OPENWAVE_SMOKE_SOUNDBOARD_BACKUP_BEFORE_UPDATE_RESTORE_CONFIRMED");
+    Ok(())
+}
+
+fn before_update_verify_offline() -> Result {
+    let _lease = offline()?;
+    let path = before_update_archive_path()?;
+    let archive = verify_restored_archive(&path, &expected_before_update()?)?;
+    let mut recovery = None;
+    for entry in fs::read_dir(guarded_root()?)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with("openwave-before-restore-") && name.ends_with(".json") {
+            let before = ConfigurationBackup::decode(&read_regular(
+                &entry.path(),
+                openwave_core::backup::MAX_ARCHIVE_BYTES,
+            )?)?;
+            if music_source_level(&before.files) == Some(UPDATE_DISPLACED_MUSIC_LEVEL) {
+                require(
+                    before
+                        .soundboard
+                        .as_ref()
+                        .and_then(|soundboard| soundboard.library.as_ref())
+                        == Some(&serde_json::to_value(Library::default())?),
+                    "Before-update restore did not preserve the displaced empty library",
+                )?;
+                require(
+                    recovery.replace(name).is_none(),
+                    "Ambiguous pre-restore archive",
+                )?;
+            }
+        }
+    }
+    let recovery =
+        recovery.ok_or("Configuration recovery snapshot omitted the displaced Music level")?;
+    json_file(
+        "/work/evidence/soundboard-backup-before-update-restore-result.json",
+        &json!({
+            "app_exited": true,
+            "history_archive": path.strip_prefix(ROOT)?,
+            "exact_config_files": true,
+            "recreated_audio_and_artwork": true,
+            "restored_music_level": music_source_level(&archive.files),
+            "before_restore_music_level": UPDATE_DISPLACED_MUSIC_LEVEL,
+            "before_restore_archive": recovery,
+        }),
+    )?;
+    println!("OPENWAVE_SMOKE_SOUNDBOARD_BACKUP_BEFORE_UPDATE_RESTORE_VERIFIED");
     Ok(())
 }
 

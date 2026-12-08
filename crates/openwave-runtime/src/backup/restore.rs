@@ -13,6 +13,7 @@ use std::{
 };
 
 const JOURNAL: &str = ".openwave-restore-pending.json";
+const LOCK: &str = ".openwave-config.lock";
 
 /// Held for the entire controller lifetime, including startup recovery. Never
 /// unlink the lock file: another owner could otherwise lock a different inode.
@@ -20,16 +21,39 @@ pub(crate) struct ConfigurationLease(File);
 
 impl ConfigurationLease {
     pub(crate) fn acquire(root: &Path) -> Result<Self> {
-        use rustix::fs::{FileType, FlockOperation, Mode, OFlags, flock, fstat, openat};
         use std::os::unix::fs::DirBuilderExt;
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(root)?;
-        let directory = directory(root)?;
+        Self::lock(&directory(root)?)
+    }
+
+    pub(super) fn acquire_existing(root: &Path) -> Result<Option<(Self, File)>> {
+        let directory = match open_directory(root) {
+            Ok(directory) => directory,
+            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(super::io_error(error)),
+        };
+        // Avoid creating a lock in an unused directory. Check for the lock
+        // last so a running controller with no persisted stores is detected.
+        for name in CONFIG_FILES
+            .iter()
+            .copied()
+            .chain([SOUNDBOARD_FILE, JOURNAL, LOCK])
+        {
+            if named_entry_exists(&directory, name)? {
+                return Ok(Some((Self::lock(&directory)?, directory)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn lock(directory: &File) -> Result<Self> {
+        use rustix::fs::{FileType, FlockOperation, Mode, OFlags, flock, fstat, openat};
         let fd = openat(
-            &directory,
-            ".openwave-config.lock",
+            directory,
+            LOCK,
             OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
             Mode::RUSR | Mode::WUSR,
         )
@@ -69,16 +93,36 @@ impl Drop for ConfigurationLease {
     }
 }
 
-fn directory(root: &Path) -> Result<File> {
+fn open_directory(root: &Path) -> rustix::io::Result<File> {
     use rustix::fs::{Mode, OFlags, open};
-    Ok(File::from(
-        open(
-            root,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(super::io_error)?,
-    ))
+    open(
+        root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map(File::from)
+}
+
+pub(super) fn directory(root: &Path) -> Result<File> {
+    open_directory(root).map_err(super::io_error)
+}
+
+fn named_entry_exists(directory: &File, name: &str) -> Result<bool> {
+    use rustix::fs::{AtFlags, statat};
+    match statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => Ok(true),
+        Err(rustix::io::Errno::NOENT) => Ok(false),
+        Err(error) => Err(super::io_error(error)),
+    }
+}
+
+pub(super) fn require_no_pending_restore(directory: &File) -> Result<()> {
+    if named_entry_exists(directory, JOURNAL)? {
+        return Err(OperationError::unavailable(
+            "Resolve the pending configuration restore in OpenWave before updating",
+        ));
+    }
+    Ok(())
 }
 
 fn regular_or_absent(path: &Path) -> Result<bool> {

@@ -1,9 +1,10 @@
 pub(crate) mod audio_flow;
+pub(crate) mod backup_history;
 pub(crate) mod components;
 pub mod dialogs;
 pub mod matrix;
-mod plugins;
 pub(crate) mod obs;
+mod plugins;
 pub mod sidebar;
 mod smart_switch;
 pub(crate) mod soundboard;

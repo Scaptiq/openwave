@@ -5,7 +5,9 @@ use crate::{
     actions::{ActionCallbacks, ActionRegistry},
     icons::Icons,
     tray::{Tray, TrayCallbacks},
-    ui::{dialogs, matrix::MatrixView, sidebar::Sidebar, uninstall::UninstallDialog},
+    ui::{
+        backup_history, dialogs, matrix::MatrixView, sidebar::Sidebar, uninstall::UninstallDialog,
+    },
 };
 use adw::prelude::*;
 use openwave_core::model::*;
@@ -287,6 +289,7 @@ struct AppUi {
     inspect_command: Cell<Option<CommandId>>,
     restore_command: Cell<Option<CommandId>>,
     backup_chooser_open: Cell<bool>,
+    backup_history_dialog: RefCell<Option<adw::Dialog>>,
     uninstall_result: Cell<bool>,
     uninstall: RefCell<Option<Rc<UninstallDialog>>>,
     inspection_workers: Rc<RefCell<Vec<JoinHandle<()>>>>,
@@ -489,6 +492,7 @@ impl AppUi {
                 inspect_command: Cell::new(None),
                 restore_command: Cell::new(None),
                 backup_chooser_open: Cell::new(false),
+                backup_history_dialog: RefCell::new(None),
                 uninstall_result: Cell::new(false),
                 uninstall: RefCell::new(None),
                 inspection_workers: Rc::new(RefCell::new(Vec::new())),
@@ -698,6 +702,14 @@ impl AppUi {
             });
             ui.window.add_action(&inspect);
         }
+        let backups = gio::SimpleAction::new("backups", None);
+        let weak = Rc::downgrade(&ui);
+        backups.connect_activate(move |_, _| {
+            if let Some(ui) = weak.upgrade() {
+                ui.open_backup_history();
+            }
+        });
+        ui.window.add_action(&backups);
         let reload = gio::SimpleAction::new("reload-interface", None);
         let weak = Rc::downgrade(&ui);
         reload.connect_activate(move |_, _| {
@@ -1506,6 +1518,86 @@ impl AppUi {
             self.scene_button.set_menu_model(Some(&menu));
         }
     }
+    fn open_backup_history(self: &Rc<Self>) {
+        if self.shutdown_requested.get()
+            || self.backup_command.get().is_some()
+            || self.inspect_command.get().is_some()
+            || self.backup_chooser_open.get()
+        {
+            return;
+        }
+        if let Some(dialog) = self.backup_history_dialog.borrow().as_ref() {
+            self.window.present();
+            dialog.present(Some(&self.window));
+            return;
+        }
+        let root = match config_dir() {
+            Ok(root) => root,
+            Err(error) => {
+                self.error(&tr("backup-history-list-unavailable"), &error.to_string());
+                return;
+            }
+        };
+        let next = Rc::new(Cell::new(None));
+        let weak = Rc::downgrade(self);
+        let selected = next.clone();
+        let dialog = backup_history::dialog(
+            root,
+            Rc::new(move |selection| {
+                let Some(ui) = weak.upgrade() else { return };
+                let dialog = ui.backup_history_dialog.borrow().clone();
+                if let Some(dialog) = dialog {
+                    selected.set(Some(selection));
+                    dialog.close();
+                }
+            }),
+        );
+        let weak = Rc::downgrade(self);
+        dialog.connect_closed(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.backup_history_dialog.borrow_mut().take();
+            }
+            if let Some(selection) = next.take() {
+                let weak = weak.clone();
+                glib::idle_add_local_once(move || {
+                    let Some(ui) = weak.upgrade().filter(|ui| !ui.shutdown_requested.get()) else {
+                        return;
+                    };
+                    match selection {
+                        backup_history::Selection::Export => {
+                            if let Some(action) = ui.window.lookup_action("export-backup") {
+                                action.activate(None);
+                            }
+                        }
+                        backup_history::Selection::OpenFile => ui.choose_backup_to_preview(false),
+                        backup_history::Selection::Preview(archive) => {
+                            ui.request_backup_preview(archive)
+                        }
+                    }
+                });
+            }
+        });
+        *self.backup_history_dialog.borrow_mut() = Some(dialog.clone());
+        self.window.present();
+        dialog.present(Some(&self.window));
+    }
+
+    fn request_backup_preview(&self, archive: std::path::PathBuf) {
+        if self.shutdown_requested.get()
+            || self.backup_command.get().is_some()
+            || self.inspect_command.get().is_some()
+        {
+            return;
+        }
+        match self.handle.submit(AppCommand::InspectBackup { archive }) {
+            Ok(id) => {
+                self.inspect_command.set(Some(id));
+                self.set_status("Reading configuration backup...");
+            }
+            Err(error) => self.error("Backup preview unavailable", &error.to_string()),
+        }
+    }
+
     fn choose_backup_to_preview(self: &Rc<Self>, automatic: bool) {
         if self.shutdown_requested.get()
             || self.backup_command.get().is_some()
@@ -1573,13 +1665,7 @@ impl AppUi {
                         ui.error("Backup unavailable", "Choose a local backup file.");
                         return;
                     };
-                    match ui.handle.submit(AppCommand::InspectBackup { archive }) {
-                        Ok(id) => {
-                            ui.inspect_command.set(Some(id));
-                            ui.set_status("Reading configuration backup...");
-                        }
-                        Err(error) => ui.error("Backup preview unavailable", &error.to_string()),
-                    }
+                    ui.request_backup_preview(archive);
                 }
                 Err(error)
                     if error.matches(gtk::DialogError::Dismissed)
@@ -1997,12 +2083,7 @@ fn application_menu() -> gio::Menu {
     menu.append(Some(&tr("menu-wavecast")), Some("win.wavecast"));
     menu.append(Some(&tr("menu-settings")), Some("win.settings"));
     menu.append(Some("OBS Studio"), Some("win.obs"));
-    menu.append(Some(&tr("menu-export-backup")), Some("win.export-backup"));
-    menu.append(Some(&tr("menu-preview-backup")), Some("win.preview-backup"));
-    menu.append(
-        Some(&tr("menu-restore-automatic-backup")),
-        Some("win.restore-automatic-backup"),
-    );
+    menu.append(Some(&tr("backup-history-menu")), Some("win.backups"));
     menu.append(Some(&tr("menu-reload")), Some("win.reload-interface"));
     menu.append(Some(&tr("menu-uninstall")), Some("app.uninstall"));
     menu
@@ -2297,9 +2378,7 @@ mod tests {
                 "win.wavecast",
                 "win.settings",
                 "win.obs",
-                "win.export-backup",
-                "win.preview-backup",
-                "win.restore-automatic-backup",
+                "win.backups",
                 "win.reload-interface",
                 "app.uninstall"
             ]

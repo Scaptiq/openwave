@@ -1,14 +1,17 @@
 //! Informational and removal dispatch deliberately precedes GTK initialization.
-use openwave_runtime::{desktop, paths::RuntimePaths, process, uninstall};
+use openwave_runtime::{backup::versions, desktop, paths::RuntimePaths, process, uninstall};
 
 const HELP: &str = "OpenWave — Wave hardware controls and PipeWire audio mixes
 
 Usage: openwave [GUI OPTIONS]
+       openwave --backup-before-update
        openwave --uninstall [--delete-settings] [--yes] [--dry-run]
        openwave --migrate-launchers-from PREVIOUS_EXECUTABLE [--dry-run] [--yes]
 
   --hide             Start hidden only when a system tray host is available
   --version          Print the installed version without opening audio or USB
+  --backup-before-update
+                     Save this user's settings before an external package update
   --uninstall        Remove this installation or show package-manager guidance
   --delete-settings  With --uninstall, also delete settings and saved scenes
   --migrate-launchers-from PATH
@@ -54,6 +57,23 @@ fn main() {
 
 fn dispatch(args: Vec<String>) -> i32 {
     let has = |flag: &str| args.iter().skip(1).any(|argument| argument == flag);
+    if has("--backup-before-update") {
+        if args.len() != 2 {
+            eprintln!("openwave: --backup-before-update must be used on its own");
+            return 2;
+        }
+        return match versions::backup_before_update() {
+            Ok(Some(archive)) => {
+                println!("{}", archive.display());
+                0
+            }
+            Ok(None) => 0,
+            Err(error) => {
+                eprintln!("openwave: {error}");
+                1
+            }
+        };
+    }
     if has("--migrate-launchers-from") {
         let (previous, yes, dry_run) = match migration_options(&args) {
             Ok(options) => options,
