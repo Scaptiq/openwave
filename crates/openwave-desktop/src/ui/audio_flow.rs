@@ -1,6 +1,9 @@
 use adw::prelude::*;
 use openwave_core::{
-    audio_flow::{AudioFlowGraph, FlowIssue, FlowIssueKind, FlowSelection, FlowStatus, FlowTrace},
+    audio_flow::{
+        AudioFlowGraph, FlowIssue, FlowIssueKind, FlowSelection, FlowStatus, FlowTrace, InputFlow,
+        InputId,
+    },
     model::{AppSnapshot, MixId, SourceId, UiLanguage},
 };
 use std::{
@@ -14,27 +17,31 @@ use crate::i18n::{self, tr, tr_args};
 
 pub(crate) struct AudioFlowWindow {
     pub window: adw::Window,
+    heading: adw::WindowTitle,
+    column_headings: [gtk::Label; 4],
     banner: gtk::Label,
     issues: FlowIssues,
+    inputs_box: gtk::Box,
     sources_box: gtk::Box,
     mixes_box: gtk::Box,
     outputs_box: gtk::Box,
     trace_summary: gtk::Label,
     trace_steps: gtk::Box,
+    input_cards: RefCell<HashMap<InputId, gtk::Button>>,
     source_cards: RefCell<HashMap<SourceId, gtk::Button>>,
     mix_cards: RefCell<HashMap<MixId, gtk::Button>>,
     output_cards: RefCell<HashMap<(MixId, String), gtk::Button>>,
     selection: RefCell<Option<FlowSelection>>,
     graph: RefCell<Option<AudioFlowGraph>>,
     rendered: RefCell<Option<Arc<AppSnapshot>>>,
+    language: Cell<Option<UiLanguage>>,
 }
 
 impl AudioFlowWindow {
     pub fn new(parent: &impl IsA<gtk::Window>, snapshot: Arc<AppSnapshot>) -> Rc<Self> {
         let window = adw::Window::builder()
-            .title("Audio Flow — OpenWave")
             .transient_for(parent)
-            .default_width(880)
+            .default_width(960)
             .default_height(560)
             .hide_on_close(true)
             .build();
@@ -44,10 +51,8 @@ impl AudioFlowWindow {
 
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let header = adw::HeaderBar::new();
-        header.set_title_widget(Some(&adw::WindowTitle::new(
-            "Audio Flow",
-            "Click any source, mix, or output to trace signal paths",
-        )));
+        let heading = adw::WindowTitle::new("", "");
+        header.set_title_widget(Some(&heading));
         let issues = FlowIssues::new();
         header.pack_start(&issues.button);
         content.append(&header);
@@ -61,6 +66,7 @@ impl AudioFlowWindow {
 
         let banner = gtk::Label::builder()
             .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .xalign(0.0)
             .visible(false)
             .build();
@@ -69,22 +75,34 @@ impl AudioFlowWindow {
 
         let columns = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         columns.set_homogeneous(true);
-        columns.set_vexpand(true);
-        let (sources_col, sources_box) = column("Sources");
-        let (mixes_col, mixes_box) = column("Mixes");
-        let (outputs_col, outputs_box) = column("Outputs");
+        let (inputs_col, inputs_title, inputs_box) = column();
+        let (sources_col, sources_title, sources_box) = column();
+        let (mixes_col, mixes_title, mixes_box) = column();
+        let (outputs_col, outputs_title, outputs_box) = column();
+        columns.append(&inputs_col);
         columns.append(&sources_col);
         columns.append(&mixes_col);
         columns.append(&outputs_col);
-        body.append(&columns);
+        let viewport = gtk::Viewport::builder()
+            .child(&columns)
+            .scroll_to_focus(true)
+            .build();
+        let graph_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .overlay_scrolling(false)
+            .vexpand(true)
+            .child(&viewport)
+            .build();
+        body.append(&graph_scroll);
 
         body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
         let inspector = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let trace_summary = gtk::Label::builder()
-            .label("Click any source, mix, or output card above to trace its audio path.")
             .xalign(0.0)
             .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
             .build();
         trace_summary.add_css_class("heading");
         trace_summary.set_widget_name("audio-flow-summary");
@@ -106,26 +124,34 @@ impl AudioFlowWindow {
 
         let view = Rc::new(Self {
             window,
+            heading,
+            column_headings: [inputs_title, sources_title, mixes_title, outputs_title],
             banner,
             issues,
+            inputs_box,
             sources_box,
             mixes_box,
             outputs_box,
             trace_summary,
             trace_steps,
+            input_cards: RefCell::new(HashMap::new()),
             source_cards: RefCell::new(HashMap::new()),
             mix_cards: RefCell::new(HashMap::new()),
             output_cards: RefCell::new(HashMap::new()),
             selection: RefCell::new(None),
             graph: RefCell::new(None),
             rendered: RefCell::new(None),
+            language: Cell::new(None),
         });
         view.render(snapshot);
         view
     }
 
     pub fn render(self: &Rc<Self>, snapshot: Arc<AppSnapshot>) {
-        if let Some(previous) = self.rendered.borrow().as_ref()
+        let language = Some(i18n::current());
+        let language_changed = self.language.replace(language) != language;
+        if !language_changed
+            && let Some(previous) = self.rendered.borrow().as_ref()
             && Arc::ptr_eq(&previous.desired, &snapshot.desired)
             && Arc::ptr_eq(&previous.units, &snapshot.units)
             && Arc::ptr_eq(&previous.captures, &snapshot.captures)
@@ -135,15 +161,35 @@ impl AudioFlowWindow {
             && Arc::ptr_eq(&previous.pending_cells, &snapshot.pending_cells)
             && Arc::ptr_eq(&previous.pending_fx, &snapshot.pending_fx)
             && previous.default_output == snapshot.default_output
-            && self.issues.language.get() == Some(i18n::current())
+            && previous.soundboard_output == snapshot.soundboard_output
+            && (previous.soundboard_voices == 0) == (snapshot.soundboard_voices == 0)
+            && previous
+                .soundboard
+                .known()
+                .and_then(|library| library.output_source.as_ref())
+                == snapshot
+                    .soundboard
+                    .known()
+                    .and_then(|library| library.output_source.as_ref())
+            && previous
+                .wavecast_routes
+                .as_ref()
+                .map(|routes| &routes.inputs)
+                == snapshot
+                    .wavecast_routes
+                    .as_ref()
+                    .map(|routes| &routes.inputs)
         {
             return;
         }
         *self.rendered.borrow_mut() = Some(snapshot.clone());
 
+        if language_changed {
+            self.retranslate();
+        }
         let graph = AudioFlowGraph::analyze(&snapshot);
-        self.issues.render(self, &graph.issues);
-        if self.graph.borrow().as_ref() == Some(&graph) {
+        self.issues.render(self, &graph.issues, language_changed);
+        if !language_changed && self.graph.borrow().as_ref() == Some(&graph) {
             return;
         }
 
@@ -155,11 +201,13 @@ impl AudioFlowWindow {
             self.banner.set_visible(true);
         }
 
-        let rebuild_cards = self.graph.borrow().as_ref().is_none_or(|previous| {
-            previous.sources != graph.sources
-                || previous.mixes != graph.mixes
-                || previous.outputs != graph.outputs
-        });
+        let rebuild_cards = language_changed
+            || self.graph.borrow().as_ref().is_none_or(|previous| {
+                previous.inputs != graph.inputs
+                    || previous.sources != graph.sources
+                    || previous.mixes != graph.mixes
+                    || previous.outputs != graph.outputs
+            });
         let focused_card = if rebuild_cards {
             let focused = self.focused_card();
             self.render_cards(&graph);
@@ -198,13 +246,71 @@ impl AudioFlowWindow {
         }
     }
 
+    fn retranslate(&self) {
+        let title = tr("app-audio-flow");
+        self.window.set_title(Some(&format!("{title} — OpenWave")));
+        self.heading.set_title(&title);
+        self.heading.set_subtitle(&tr("audio-flow-trace-help"));
+        for (label, key) in self.column_headings.iter().zip([
+            "audio-flow-inputs",
+            "audio-flow-channels",
+            "audio-flow-mixes",
+            "audio-flow-outputs",
+        ]) {
+            label.set_label(&tr(key));
+        }
+    }
+
     fn render_cards(self: &Rc<Self>, graph: &AudioFlowGraph) {
+        clear_box(&self.inputs_box);
         clear_box(&self.sources_box);
         clear_box(&self.mixes_box);
         clear_box(&self.outputs_box);
+        self.input_cards.borrow_mut().clear();
         self.source_cards.borrow_mut().clear();
         self.mix_cards.borrow_mut().clear();
         self.output_cards.borrow_mut().clear();
+
+        let mut input_names = HashMap::new();
+        for input in &graph.inputs {
+            *input_names.entry(input.name.as_str()).or_insert(0_u32) += 1;
+        }
+        for input in &graph.inputs {
+            let title = if input_names[input.name.as_str()] > 1 {
+                let identity = match &input.id {
+                    InputId::Application(identity)
+                    | InputId::Capture(identity)
+                    | InputId::Soundboard(identity)
+                    | InputId::WaveCast(identity) => identity,
+                };
+                tr_args(
+                    "audio-flow-input-instance",
+                    &[("name", &input.name), ("serial", &identity.object_serial)],
+                )
+            } else {
+                input.name.clone()
+            };
+            let card = flow_card(&title, &input_detail(input), input.status);
+            card.set_widget_name("flow-input");
+            let weak = Rc::downgrade(self);
+            let selection = FlowSelection::Input(input.id.clone());
+            card.connect_clicked(move |_| {
+                if let Some(view) = weak.upgrade() {
+                    view.select(selection.clone());
+                }
+            });
+            self.inputs_box.append(&card);
+            self.input_cards.borrow_mut().insert(input.id.clone(), card);
+        }
+        if graph.inputs.is_empty() {
+            let empty = gtk::Label::builder()
+                .label(tr("audio-flow-no-inputs"))
+                .wrap(true)
+                .xalign(0.0)
+                .build();
+            empty.add_css_class("dim-label");
+            self.inputs_box.append(&empty);
+        }
 
         for source in &graph.sources {
             let mut detail = format!("{:.0}% trim", source.level * 100.0);
@@ -281,6 +387,7 @@ impl AudioFlowWindow {
 
     fn card(&self, selection: &FlowSelection) -> Option<gtk::Button> {
         match selection {
+            FlowSelection::Input(id) => self.input_cards.borrow().get(id).cloned(),
             FlowSelection::Source(id) => self.source_cards.borrow().get(id).cloned(),
             FlowSelection::Mix(id) => self.mix_cards.borrow().get(id).cloned(),
             FlowSelection::Output(mix, choice) => self
@@ -292,11 +399,18 @@ impl AudioFlowWindow {
     }
 
     fn focused_card(&self) -> Option<FlowSelection> {
-        self.source_cards
+        self.input_cards
             .borrow()
             .iter()
             .find(|(_, card)| card.is_focus())
-            .map(|(id, _)| FlowSelection::Source(id.clone()))
+            .map(|(id, _)| FlowSelection::Input(id.clone()))
+            .or_else(|| {
+                self.source_cards
+                    .borrow()
+                    .iter()
+                    .find(|(_, card)| card.is_focus())
+                    .map(|(id, _)| FlowSelection::Source(id.clone()))
+            })
             .or_else(|| {
                 self.mix_cards
                     .borrow()
@@ -327,6 +441,9 @@ impl AudioFlowWindow {
     }
 
     fn select(&self, selection: FlowSelection) {
+        if self.card(&selection).is_none() {
+            return;
+        }
         *self.selection.borrow_mut() = Some(selection);
         self.apply_trace();
     }
@@ -340,6 +457,13 @@ impl AudioFlowWindow {
         let selection = self.selection.borrow().clone();
         let trace: Option<FlowTrace> = selection.as_ref().map(|sel| graph.trace(sel));
 
+        for (id, card) in self.input_cards.borrow().iter() {
+            let exact = matches!(&selection, Some(FlowSelection::Input(sel)) if sel == id);
+            let linked = trace
+                .as_ref()
+                .is_some_and(|trace| trace.highlighted_inputs.contains(id));
+            apply_highlight(card, trace.is_some(), exact, linked);
+        }
         for (id, card) in self.source_cards.borrow().iter() {
             let exact = matches!(&selection, Some(FlowSelection::Source(sel)) if sel == id);
             let linked = trace
@@ -369,13 +493,13 @@ impl AudioFlowWindow {
                     .label(&step)
                     .xalign(0.0)
                     .wrap(true)
+                    .wrap_mode(gtk::pango::WrapMode::WordChar)
                     .build();
                 label.add_css_class("caption");
                 self.trace_steps.append(&label);
             }
         } else {
-            self.trace_summary
-                .set_label("Click any source, mix, or output card above to trace its audio path.");
+            self.trace_summary.set_label(&tr("audio-flow-trace-help"));
         }
     }
 }
@@ -384,7 +508,6 @@ struct FlowIssues {
     button: gtk::MenuButton,
     list: gtk::Box,
     rows: RefCell<Vec<(FlowIssue, gtk::Button)>>,
-    language: Cell<Option<UiLanguage>>,
 }
 
 impl FlowIssues {
@@ -404,16 +527,12 @@ impl FlowIssues {
             button,
             list,
             rows: RefCell::new(Vec::new()),
-            language: Cell::new(None),
         }
     }
 
-    fn render(&self, view: &Rc<AudioFlowWindow>, issues: &[FlowIssue]) {
+    fn render(&self, view: &Rc<AudioFlowWindow>, issues: &[FlowIssue], language_changed: bool) {
         let mut rows = self.rows.borrow_mut();
-        let current_language = Some(i18n::current());
-        if self.language.replace(current_language) == current_language
-            && rows.iter().map(|(issue, _)| issue).eq(issues)
-        {
+        if !language_changed && rows.iter().map(|(issue, _)| issue).eq(issues) {
             return;
         }
 
@@ -481,6 +600,7 @@ impl FlowIssues {
 fn issue_button(issue: &FlowIssue) -> gtk::Button {
     let cause = tr(match issue.kind {
         FlowIssueKind::DisconnectedInput => "audio-flow-issue-disconnected-input",
+        FlowIssueKind::AmbiguousInput => "audio-flow-issue-ambiguous-input",
         FlowIssueKind::InputMuted => "audio-flow-issue-input-muted",
         FlowIssueKind::SourceMuted => "audio-flow-issue-source-muted",
         FlowIssueKind::HardwareMuted => "audio-flow-issue-hardware-muted",
@@ -524,9 +644,34 @@ fn issue_button(issue: &FlowIssue) -> gtk::Button {
     button
 }
 
-fn column(title: &str) -> (gtk::Box, gtk::Box) {
+fn input_detail(input: &InputFlow) -> String {
+    if input.channels.is_empty() {
+        return tr("audio-flow-input-unassigned");
+    }
+    input
+        .channels
+        .iter()
+        .map(|channel| {
+            tr_args(
+                if channel.observed {
+                    "audio-flow-input-assigned"
+                } else {
+                    "audio-flow-input-pending"
+                },
+                &[("channel", &channel.name)],
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn column() -> (gtk::Box, gtk::Label, gtk::Box) {
     let container = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    let heading = gtk::Label::builder().label(title).xalign(0.0).build();
+    container.set_width_request(176);
+    let heading = gtk::Label::builder()
+        .accessible_role(gtk::AccessibleRole::Heading)
+        .xalign(0.0)
+        .build();
     heading.add_css_class("title-4");
     container.append(&heading);
     let scroll = gtk::ScrolledWindow::builder()
@@ -536,7 +681,7 @@ fn column(title: &str) -> (gtk::Box, gtk::Box) {
     let list = gtk::Box::new(gtk::Orientation::Vertical, 8);
     scroll.set_child(Some(&list));
     container.append(&scroll);
-    (container, list)
+    (container, heading, list)
 }
 
 fn flow_card(title: &str, detail: &str, status: FlowStatus) -> gtk::Button {
@@ -547,16 +692,17 @@ fn flow_card(title: &str, detail: &str, status: FlowStatus) -> gtk::Button {
         .xalign(0.0)
         .hexpand(true)
         .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .build();
     title_label.add_css_class("heading");
     top.append(&title_label);
-    let badge = gtk::Label::new(Some(match status {
-        FlowStatus::Active => "Live",
-        FlowStatus::Muted => "Muted",
-        FlowStatus::Idle => "Idle",
-        FlowStatus::Warning => "Warning",
-        FlowStatus::Error => "Error",
-    }));
+    let badge = gtk::Label::new(Some(&tr(match status {
+        FlowStatus::Active => "audio-flow-status-live",
+        FlowStatus::Muted => "audio-flow-status-muted",
+        FlowStatus::Idle => "audio-flow-status-idle",
+        FlowStatus::Warning => "audio-flow-status-warning",
+        FlowStatus::Error => "audio-flow-status-error",
+    })));
     badge.add_css_class("caption");
     badge.add_css_class(match status {
         FlowStatus::Active => "success",
@@ -571,6 +717,7 @@ fn flow_card(title: &str, detail: &str, status: FlowStatus) -> gtk::Button {
         .label(detail)
         .xalign(0.0)
         .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .build();
     detail_label.add_css_class("caption");
     detail_label.add_css_class("dim-label");
@@ -666,7 +813,7 @@ mod tests {
             },
             node_id: 1,
             node_name: "alsa_input.mk2".into(),
-            name: "Wave Mic".into(),
+            name: "Fixture Wave Capture".into(),
             muted: Observation::Known(false),
             channels: Some(2),
             properties: props.clone(),
@@ -728,6 +875,46 @@ mod tests {
         view.window.present();
         assert!(view.banner.is_visible());
         assert!(view.banner.text().contains("Double monitoring"));
+
+        let input = FlowSelection::Input(
+            view.graph
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .inputs
+                .iter()
+                .find(|input| input.name == "Fixture Wave Capture")
+                .unwrap()
+                .id
+                .clone(),
+        );
+        let input_card = view.card(&input).unwrap();
+        assert!(input_card.grab_focus());
+        input_card.emit_clicked();
+        assert_eq!(
+            view.trace_summary.text().as_str(),
+            "Signal trace for input 'Fixture Wave Capture'"
+        );
+        assert!(input_card.has_css_class("openwave-flow-selected"));
+        assert!(view.source_cards.borrow()[&mic].has_css_class("openwave-flow-highlighted"));
+        assert!(view.mix_cards.borrow()[&personal].has_css_class("openwave-flow-highlighted"));
+        assert!(
+            view.card(&FlowSelection::Output(
+                personal.clone(),
+                "alsa_output.mk2".into()
+            ))
+            .unwrap()
+            .has_css_class("openwave-flow-highlighted")
+        );
+
+        Arc::make_mut(&mut snapshot.captures)[0].name = "Renamed Wave Capture".into();
+        view.render(Arc::new(snapshot.clone()));
+        assert_eq!(view.selection.borrow().as_ref(), Some(&input));
+        assert!(view.card(&input).unwrap().is_focus());
+        assert_eq!(
+            view.trace_summary.text().as_str(),
+            "Signal trace for input 'Renamed Wave Capture'"
+        );
 
         let mic_card = view.source_cards.borrow()[&mic].clone();
         mic_card.emit_clicked();
@@ -791,11 +978,23 @@ mod tests {
             .matrix
             .outputs
             .shift_remove(&personal);
-        view.render(Arc::new(snapshot));
+        view.render(Arc::new(snapshot.clone()));
         assert!(view.card(&issue.target).is_none());
         let fallback = view.selection.borrow().clone().unwrap();
         assert!(matches!(fallback, FlowSelection::Mix(_)));
         assert!(view.card(&fallback).unwrap().is_focus());
+
+        let disconnected = view.card(&input).unwrap();
+        assert!(disconnected.grab_focus());
+        disconnected.emit_clicked();
+        Arc::make_mut(&mut snapshot.captures).clear();
+        view.render(Arc::new(snapshot));
+        assert!(view.card(&input).is_none());
+        assert_eq!(view.selection.borrow().as_ref(), Some(&fallback));
+        assert!(view.card(&fallback).unwrap().is_focus());
+        disconnected.emit_clicked();
+        assert_eq!(view.selection.borrow().as_ref(), Some(&fallback));
+
         view.window.destroy();
         parent.destroy();
     }

@@ -8,6 +8,7 @@ use std::io;
 const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
 const BUTTON: &str = "push button";
 const ISSUES_BUTTON: &str = "Potential issues";
+const FIXTURE_INPUT: &str = "Fixture Music";
 const FIXTURE_PRIMARY: &str = "Fixture Output";
 const FIXTURE_SECONDARY: &str = "Fixture Secondary Output";
 const DISCONNECTED_SECONDARY: &str = "fixture_output_secondary (disconnected)";
@@ -23,6 +24,7 @@ pub(super) fn run(phase: &str) -> Result {
             wait_for("the accessible Audio Flow window", || {
                 accessible_find(&bus, "Audio Flow — OpenWave", false, Some("window"))
             })?;
+            trace_fixture_input(&bus)?;
             ui("click", &output_card(FIXTURE_SECONDARY), Some(BUTTON))?;
             wait_trace(&bus, FIXTURE_SECONDARY)?;
             // Start the hotplug phase on a different trace so it can only
@@ -87,6 +89,35 @@ pub(super) fn run(phase: &str) -> Result {
 
 fn output_card(label: &str) -> String {
     format!("personal → {label}")
+}
+
+fn trace_fixture_input(bus: &gio::DBusConnection) -> Result {
+    wait_for("Audio Flow Inputs column", || {
+        accessible_find(bus, "Inputs", false, None)
+    })?;
+    ui("click", FIXTURE_INPUT, Some(BUTTON))?;
+    let summary = format!("Signal trace for input '{FIXTURE_INPUT}'");
+    wait_for(&summary, || accessible_find(bus, &summary, false, None))?;
+    for step in [
+        format!("Input '{FIXTURE_INPUT}' → Channel 'Music'"),
+        "→ Mix 'Personal':".into(),
+        format!("→ Output '{FIXTURE_PRIMARY}':"),
+        format!("→ Output '{FIXTURE_SECONDARY}':"),
+    ] {
+        wait_for(&step, || {
+            accessible_find_matching(bus, &step, false, None, |name| name.contains(step.as_str()))
+        })?;
+    }
+    command(
+        "import",
+        &[
+            "-window",
+            "root",
+            "/work/evidence/audio-flow-input-trace.png",
+        ],
+    )?;
+    println!("OPENWAVE_SMOKE_AUDIO_FLOW_INPUT {FIXTURE_INPUT}");
+    Ok(())
 }
 
 fn wait_trace(bus: &gio::DBusConnection, label: &str) -> Result {

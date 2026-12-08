@@ -22,8 +22,8 @@ owns and reaps every child; no host X/audio/session socket is bound. Evidence,
 private state and logs remain in --output-dir (must be empty). The optional
 archive/digest pair ties installed supplied artwork/CSS/VERSION to the single
 prepared release source archive. No package publication or build occurs here.
-The audio-flow case exercises the installed Audio Flow UI as a configured
-PipeWire output disconnects and reconnects, and measures both fanout branches.
+The audio-flow case traces a real PipeWire playback stream in the installed UI
+and checks output PCM through an unplug and replug cycle.
 The microphone-fx case requires the worker and native gain fixture. It measures
 wet, bypassed and wet PCM on the same installed capture and recording links.
 The soundboard-backup case runs a separate installed media export/restore/cold
@@ -749,10 +749,11 @@ if [[ $OPENWAVE_SMOKE_CASE == audio-flow ]]; then
     finish app_pid
     stop tone_pid
     cat > /work/evidence/result.txt <<'RESULT'
-PASS: installed Audio Flow follows a configured PipeWire output through unplug
-and replug. The issue selects the unavailable output and disappears when it
-returns. Continuous PCM passes on both outputs, on the primary alone during
-the disconnect, and on the recovered secondary.
+PASS: installed Audio Flow traces the playing Fixture Music stream through its
+bound channel and the Personal mix to both output branches. The issue selects
+the unavailable output on disconnect and disappears when it returns.
+Continuous PCM passes on both outputs, on the primary alone during the
+disconnect, and on the recovered secondary.
 Scope: private device-free PipeWire and X11.
 RESULT
     printf '%s\n' OPENWAVE_SMOKE_AUDIO_FLOW_PASSED

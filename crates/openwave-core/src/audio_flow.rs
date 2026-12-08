@@ -4,13 +4,13 @@ use std::collections::{HashMap, HashSet};
 use crate::{
     effects::FxSettings,
     model::{
-        AppSnapshot, LevelState, MixId, OutputSnapshot, Source, SourceId, SourceKind, UnitId,
-        UnitSnapshot,
+        AppSnapshot, CaptureSnapshot, LevelState, MixId, NodeIdentity, OutputSnapshot, Source,
+        SourceId, SourceKind, UnitId, UnitSnapshot,
     },
     protocol::{ConnectedIdentity, device_for_capture},
     routing::{
         OutputDecision, SilentOutput, claim_streams, mix_capture_name, resolve_mix_outputs,
-        resolve_output_with_wave,
+        resolve_output_with_wave, source_sink_name,
     },
 };
 
@@ -25,14 +25,49 @@ pub enum FlowStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlowSelection {
+    Input(InputId),
     Source(SourceId),
     Mix(MixId),
     Output(MixId, String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum InputId {
+    Capture(NodeIdentity),
+    Application(NodeIdentity),
+    Soundboard(NodeIdentity),
+    WaveCast(NodeIdentity),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputKind {
+    Capture,
+    Application,
+    Soundboard,
+    WaveCast,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputChannel {
+    pub id: SourceId,
+    pub name: String,
+    /// False for an app matched to a channel whose graph move is still pending.
+    pub observed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputFlow {
+    pub id: InputId,
+    pub name: String,
+    pub kind: InputKind,
+    pub channels: Vec<InputChannel>,
+    pub status: FlowStatus,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlowIssueKind {
     DisconnectedInput,
+    AmbiguousInput,
     InputMuted,
     SourceMuted,
     HardwareMuted,
@@ -118,6 +153,7 @@ pub struct OutputFlow {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioFlowGraph {
+    pub inputs: Vec<InputFlow>,
     pub sources: Vec<SourceFlow>,
     pub mixes: Vec<MixFlow>,
     pub sends: Vec<SendFlow>,
@@ -126,9 +162,10 @@ pub struct AudioFlowGraph {
     pub double_monitoring_warnings: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FlowTrace {
     pub summary: String,
+    pub highlighted_inputs: HashSet<InputId>,
     pub highlighted_sources: HashSet<SourceId>,
     pub highlighted_mixes: HashSet<MixId>,
     pub highlighted_sends: HashSet<(SourceId, MixId)>,
@@ -136,11 +173,165 @@ pub struct FlowTrace {
     pub steps: Vec<String>,
 }
 
+fn input_flows(
+    snapshot: &AppSnapshot,
+    captures_by_name: &HashMap<&str, Option<&CaptureSnapshot>>,
+) -> Vec<InputFlow> {
+    let sources = &snapshot.desired.sources;
+    let mut device_channels: HashMap<&str, Vec<InputChannel>> = HashMap::new();
+    for (id, source) in sources
+        .iter()
+        .filter(|(_, source)| source.kind == SourceKind::Device)
+    {
+        device_channels
+            .entry(source.node_name.as_str())
+            .or_default()
+            .push(InputChannel {
+                id: id.clone(),
+                name: source.name.clone(),
+                observed: true,
+            });
+    }
+    let mut inputs = Vec::new();
+    let mut seen = HashSet::new();
+    for capture in snapshot
+        .captures
+        .iter()
+        .filter(|capture| seen.insert(capture.identity.clone()))
+    {
+        // The mixer will not bind a device channel by an ambiguous node name.
+        let channels = if captures_by_name[capture.node_name.as_str()].is_some() {
+            device_channels
+                .get(capture.node_name.as_str())
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let status = if capture.muted.known() == Some(&true) {
+            FlowStatus::Muted
+        } else if channels.is_empty() {
+            FlowStatus::Idle
+        } else {
+            FlowStatus::Active
+        };
+        inputs.push(InputFlow {
+            id: InputId::Capture(capture.identity.clone()),
+            name: capture.name.clone(),
+            kind: InputKind::Capture,
+            channels,
+            status,
+        });
+    }
+
+    let claims = claim_streams(sources, &snapshot.streams);
+    let owners: HashMap<_, _> = claims
+        .iter()
+        .flat_map(|(id, streams)| streams.iter().map(move |identity| (identity, id)))
+        .collect();
+    seen.clear();
+    for stream in snapshot
+        .streams
+        .iter()
+        .filter(|stream| seen.insert(stream.identity.clone()))
+    {
+        let channel = owners.get(&stream.identity).and_then(|id| {
+            let source = sources.get(*id)?;
+            Some(InputChannel {
+                id: (*id).clone(),
+                name: source.name.clone(),
+                observed: stream.sink.as_deref() == Some(source_sink_name(id).as_str()),
+            })
+        });
+        let status = if channel.as_ref().is_some_and(|channel| channel.observed) {
+            FlowStatus::Active
+        } else {
+            FlowStatus::Idle
+        };
+        let name = if stream.app_name.trim().is_empty() {
+            stream.node_name.clone()
+        } else {
+            stream.app_name.clone()
+        };
+        inputs.push(InputFlow {
+            id: InputId::Application(stream.identity.clone()),
+            name,
+            kind: InputKind::Application,
+            channels: channel.into_iter().collect(),
+            status,
+        });
+    }
+
+    if let Some(node) = &snapshot.soundboard_output
+        && let Some(id) = snapshot
+            .soundboard
+            .known()
+            .and_then(|library| library.output_source.as_ref())
+        && let Some(source) = sources.get(id).filter(|source| source.accepts_soundboard())
+    {
+        inputs.push(InputFlow {
+            id: InputId::Soundboard(node.clone()),
+            name: "Soundboard".into(),
+            kind: InputKind::Soundboard,
+            channels: vec![InputChannel {
+                id: id.clone(),
+                name: source.name.clone(),
+                observed: true,
+            }],
+            status: if snapshot.soundboard_voices > 0 {
+                FlowStatus::Active
+            } else {
+                FlowStatus::Idle
+            },
+        });
+    }
+    if let Some(routes) = &snapshot.wavecast_routes {
+        for (id, node) in &routes.inputs {
+            if let Some(source) = sources.get(id).filter(|source| source.is_wavecast_input()) {
+                inputs.push(InputFlow {
+                    id: InputId::WaveCast(node.clone()),
+                    name: format!("Wave Cast · {}", source.name),
+                    kind: InputKind::WaveCast,
+                    channels: vec![InputChannel {
+                        id: id.clone(),
+                        name: source.name.clone(),
+                        observed: true,
+                    }],
+                    // This witnesses the local receive input, independent of the remote peer.
+                    status: FlowStatus::Idle,
+                });
+            }
+        }
+    }
+    inputs.sort_by_key(|input| input.channels.is_empty());
+    inputs
+}
+
 impl AudioFlowGraph {
     /// Inspect an `AppSnapshot` and compute end-to-end signal paths, mute/routing
     /// explanations, and hardware/software double-monitoring warnings.
     pub fn analyze(snapshot: &AppSnapshot) -> Self {
-        let claims = claim_streams(&snapshot.desired.sources, &snapshot.streams);
+        let mut captures_by_name = HashMap::new();
+        for capture in snapshot.captures.iter() {
+            captures_by_name
+                .entry(capture.node_name.as_str())
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(capture));
+        }
+        let inputs = input_flows(snapshot, &captures_by_name);
+        let mut source_input_counts = HashMap::new();
+        for input in &inputs {
+            for channel in &input.channels {
+                let (live, pending) = source_input_counts
+                    .entry(channel.id.clone())
+                    .or_insert((0, 0));
+                if !channel.observed {
+                    *pending += 1;
+                } else if input.kind == InputKind::Capture || input.status == FlowStatus::Active {
+                    *live += 1;
+                }
+            }
+        }
         let smart_switch = snapshot.desired.matrix.smart_switch().ok();
         let output_assignments = resolve_mix_outputs(
             &snapshot.desired.mixes,
@@ -167,20 +358,18 @@ impl AudioFlowGraph {
         let mut flow_issues = Vec::new();
 
         for (id, source) in &snapshot.desired.sources {
-            let capture = if source.kind == SourceKind::Device {
-                snapshot
-                    .captures
-                    .iter()
-                    .find(|capture| capture.node_name == source.node_name)
-            } else {
-                None
-            };
+            let capture_binding = (source.kind == SourceKind::Device)
+                .then(|| captures_by_name.get(source.node_name.as_str()))
+                .flatten();
+            let capture = capture_binding.copied().flatten();
+            let ambiguous = capture_binding.is_some_and(Option::is_none);
             let capture_muted = capture.and_then(|capture| capture.muted.known()) == Some(&true);
-            let live_inputs = match source.kind {
-                SourceKind::Device => usize::from(capture.is_some()),
-                SourceKind::App => claims.get(id).map_or(0, Vec::len),
-            };
-            let bound_unit = bound_unit_for_source(source, snapshot, &connected_units);
+            let (live_inputs, pending_inputs) =
+                source_input_counts.get(id).copied().unwrap_or_default();
+            let bound_unit = capture
+                .and_then(|capture| capture.properties.get("device.serial"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(|serial| device_for_capture(serial, &connected_units));
             let unit_ref = bound_unit.and_then(|unit_id| unit_by_id.get(&unit_id).copied());
             let hardware_muted = unit_ref.and_then(UnitSnapshot::effective_mute);
             let processing = describe_processing(
@@ -203,7 +392,12 @@ impl AudioFlowGraph {
                 ));
                 issues.push(explanation);
             };
-            if live_inputs == 0 {
+            if ambiguous {
+                issue(
+                    FlowIssueKind::AmbiguousInput,
+                    format!("More than one capture device uses '{}'.", source.node_name),
+                );
+            } else if live_inputs == 0 {
                 match source.kind {
                     SourceKind::Device => issue(
                         FlowIssueKind::DisconnectedInput,
@@ -248,14 +442,19 @@ impl AudioFlowGraph {
                     format!("Plugin worker error: {error}"),
                 );
             }
-            if live_inputs == 0 && source.kind == SourceKind::App {
+            if pending_inputs > 0 {
+                issues.push("Waiting for the assigned application input route.".into());
+            } else if live_inputs == 0
+                && source.kind == SourceKind::App
+                && !source.is_wavecast_input()
+            {
                 issues.push(format!(
                     "No active audio stream currently matches '{}'.",
                     source.name
                 ));
             }
 
-            let status = if plugin_error.is_some() {
+            let status = if plugin_error.is_some() || ambiguous {
                 FlowStatus::Error
             } else if source.muted || capture_muted || hardware_muted == Some(true) {
                 FlowStatus::Muted
@@ -646,6 +845,7 @@ impl AudioFlowGraph {
         }
 
         Self {
+            inputs,
             sources,
             mixes,
             sends,
@@ -655,73 +855,54 @@ impl AudioFlowGraph {
         }
     }
 
-    /// Trace every connected node and step-by-step explanation for a clicked Source, Mix, or Output.
+    /// Trace the related inputs and routes without changing mixer settings.
     pub fn trace(&self, selection: &FlowSelection) -> FlowTrace {
-        let mut highlighted_sources = HashSet::new();
-        let mut highlighted_mixes = HashSet::new();
-        let mut highlighted_sends = HashSet::new();
-        let mut highlighted_outputs = HashSet::new();
-        let mut steps = Vec::new();
-
-        let summary = match selection {
-            FlowSelection::Source(source_id) => {
-                highlighted_sources.insert(source_id.clone());
-                let Some(source) = self.sources.iter().find(|item| &item.id == source_id) else {
-                    return FlowTrace {
-                        summary: format!("Unknown source '{source_id}'"),
-                        highlighted_sources,
-                        highlighted_mixes,
-                        highlighted_sends,
-                        highlighted_outputs,
-                        steps,
-                    };
+        let mut trace = FlowTrace::default();
+        trace.summary = match selection {
+            FlowSelection::Input(id) => {
+                let Some(input) = self.inputs.iter().find(|input| &input.id == id) else {
+                    trace.summary = "Unknown input".into();
+                    return trace;
                 };
-                steps.push(format!(
-                    "1. Input '{}' ({:.0}% trim{})",
-                    source.name,
-                    source.level * 100.0,
-                    if source.muted { ", muted" } else { "" }
-                ));
-                if !source.processing.is_empty() {
-                    steps.push(format!("2. Processing: {}", source.processing.join(", ")));
-                } else {
-                    steps.push("2. Processing: dry passthrough (no active effects)".into());
+                trace.highlighted_inputs.insert(id.clone());
+                if input.channels.is_empty() {
+                    trace
+                        .steps
+                        .push("No OpenWave channel is assigned to this input.".into());
                 }
-                for issue in &source.issues {
-                    steps.push(format!("   Issue: {issue}"));
-                }
-                for send in self.sends.iter().filter(|send| &send.source == source_id) {
-                    if send.passing_audio || send.level > 0.0 || !send.muted {
-                        highlighted_mixes.insert(send.mix.clone());
-                        highlighted_sends.insert((send.source.clone(), send.mix.clone()));
-                        for output in self.outputs.iter().filter(|out| out.mix == send.mix) {
-                            highlighted_outputs.insert((output.mix.clone(), output.choice.clone()));
-                        }
+                for channel in &input.channels {
+                    if channel.observed {
+                        trace.steps.push(format!(
+                            "Input '{}' → Channel '{}'",
+                            input.name, channel.name
+                        ));
+                        self.trace_channel(&channel.id, &mut trace);
+                    } else {
+                        trace.steps.push(format!(
+                            "Channel '{}' is assigned, but its input route is not active yet.",
+                            channel.name
+                        ));
                     }
-                    steps.push(format!("3. → Mix '{}': {}", send.mix, send.explanation));
                 }
+                self.trace_channel_outputs(&mut trace);
+                format!("Signal trace for input '{}'", input.name)
+            }
+            FlowSelection::Source(source_id) => {
+                let Some(source) = self.trace_channel(source_id, &mut trace) else {
+                    trace.summary = format!("Unknown source '{source_id}'");
+                    return trace;
+                };
+                self.trace_channel_outputs(&mut trace);
                 format!("Signal trace for source '{}'", source.name)
             }
             FlowSelection::Mix(mix_id) => {
-                highlighted_mixes.insert(mix_id.clone());
                 let Some(mix) = self.mixes.iter().find(|item| &item.id == mix_id) else {
-                    return FlowTrace {
-                        summary: format!("Unknown mix '{mix_id}'"),
-                        highlighted_sources,
-                        highlighted_mixes,
-                        highlighted_sends,
-                        highlighted_outputs,
-                        steps,
-                    };
+                    trace.summary = format!("Unknown mix '{mix_id}'");
+                    return trace;
                 };
-                for send in self.sends.iter().filter(|send| &send.mix == mix_id) {
-                    if send.passing_audio || send.level > 0.0 || !send.muted {
-                        highlighted_sources.insert(send.source.clone());
-                        highlighted_sends.insert((send.source.clone(), send.mix.clone()));
-                        steps.push(format!("← Source '{}': {}", send.source, send.explanation));
-                    }
-                }
-                steps.push(format!(
+                trace.highlighted_mixes.insert(mix_id.clone());
+                self.trace_mix_inputs(mix_id, &mut trace);
+                trace.steps.push(format!(
                     "Mix '{}' master: {:.0}%{} (capture '{}')",
                     mix.name,
                     mix.level * 100.0,
@@ -729,83 +910,128 @@ impl AudioFlowGraph {
                     mix.capture_node
                 ));
                 for issue in &mix.issues {
-                    steps.push(format!("   Issue: {issue}"));
+                    trace.steps.push(format!("Issue: {issue}"));
                 }
-                for output in self.outputs.iter().filter(|out| &out.mix == mix_id) {
-                    highlighted_outputs.insert((output.mix.clone(), output.choice.clone()));
-                    steps.push(format!(
-                        "→ Output '{}': {}",
-                        output.label, output.explanation
-                    ));
-                }
+                self.trace_channel_outputs(&mut trace);
                 format!("Signal trace for mix '{}'", mix.name)
             }
             FlowSelection::Output(mix_id, choice) => {
-                highlighted_mixes.insert(mix_id.clone());
-                highlighted_outputs.insert((mix_id.clone(), choice.clone()));
-                for send in self.sends.iter().filter(|send| &send.mix == mix_id) {
-                    if send.passing_audio || send.level > 0.0 || !send.muted {
-                        highlighted_sources.insert(send.source.clone());
-                        highlighted_sends.insert((send.source.clone(), send.mix.clone()));
-                        steps.push(format!(
-                            "Source '{}' → '{}': {}",
-                            send.source, send.mix, send.explanation
-                        ));
-                    }
-                }
+                let Some(output) = self
+                    .outputs
+                    .iter()
+                    .find(|out| &out.mix == mix_id && &out.choice == choice)
+                else {
+                    trace.summary = format!("Unknown output '{choice}'");
+                    return trace;
+                };
+                trace.highlighted_mixes.insert(mix_id.clone());
+                trace
+                    .highlighted_outputs
+                    .insert((mix_id.clone(), choice.clone()));
+                self.trace_mix_inputs(mix_id, &mut trace);
                 if let Some(mix) = self.mixes.iter().find(|item| &item.id == mix_id) {
-                    steps.push(format!(
+                    trace.steps.push(format!(
                         "Mix '{}' master: {:.0}%{}",
                         mix.name,
                         mix.level * 100.0,
                         if mix.muted { " (muted)" } else { "" }
                     ));
                 }
-                if let Some(output) = self
-                    .outputs
-                    .iter()
-                    .find(|out| &out.mix == mix_id && &out.choice == choice)
-                {
-                    steps.push(format!("Output '{}': {}", output.label, output.explanation));
-                    format!("Signal trace for output '{}'", output.label)
-                } else {
-                    format!("Output '{choice}' on mix '{mix_id}'")
-                }
+                trace
+                    .steps
+                    .push(format!("Output '{}': {}", output.label, output.explanation));
+                format!("Signal trace for output '{}'", output.label)
             }
         };
+        if !matches!(selection, FlowSelection::Input(_)) {
+            // Reverse tracing reveals the inputs actually feeding the traced
+            // channels. Starting at one input never selects its siblings.
+            let mut steps = Vec::new();
+            for input in &self.inputs {
+                for channel in input.channels.iter().filter(|channel| {
+                    channel.observed && trace.highlighted_sources.contains(&channel.id)
+                }) {
+                    trace.highlighted_inputs.insert(input.id.clone());
+                    steps.push(format!(
+                        "Input '{}' → Channel '{}'",
+                        input.name, channel.name
+                    ));
+                }
+            }
+            steps.append(&mut trace.steps);
+            trace.steps = steps;
+        }
+        trace
+    }
 
-        FlowTrace {
-            summary,
-            highlighted_sources,
-            highlighted_mixes,
-            highlighted_sends,
-            highlighted_outputs,
-            steps,
+    fn trace_channel<'a>(&'a self, id: &SourceId, trace: &mut FlowTrace) -> Option<&'a SourceFlow> {
+        let source = self.sources.iter().find(|source| &source.id == id)?;
+        trace.highlighted_sources.insert(id.clone());
+        trace.steps.push(format!(
+            "Channel '{}' ({:.0}% trim{})",
+            source.name,
+            source.level * 100.0,
+            if source.muted { ", muted" } else { "" }
+        ));
+        if !source.processing.is_empty() {
+            trace
+                .steps
+                .push(format!("Processing: {}", source.processing.join(", ")));
+        }
+        for issue in &source.issues {
+            trace.steps.push(format!("Issue: {issue}"));
+        }
+        for send in self.sends.iter().filter(|send| &send.source == id) {
+            if send.level > 0.0 {
+                trace.highlighted_mixes.insert(send.mix.clone());
+                trace
+                    .highlighted_sends
+                    .insert((send.source.clone(), send.mix.clone()));
+                let name = self
+                    .mixes
+                    .iter()
+                    .find(|mix| mix.id == send.mix)
+                    .map_or_else(|| send.mix.as_str(), |mix| mix.name.as_str());
+                trace
+                    .steps
+                    .push(format!("→ Mix '{}': {}", name, send.explanation));
+            }
+        }
+        Some(source)
+    }
+
+    fn trace_mix_inputs(&self, mix: &MixId, trace: &mut FlowTrace) {
+        for send in self.sends.iter().filter(|send| &send.mix == mix) {
+            if send.level > 0.0 {
+                trace.highlighted_sources.insert(send.source.clone());
+                trace
+                    .highlighted_sends
+                    .insert((send.source.clone(), send.mix.clone()));
+                let name = self
+                    .sources
+                    .iter()
+                    .find(|source| source.id == send.source)
+                    .map_or_else(|| send.source.as_str(), |source| source.name.as_str());
+                trace
+                    .steps
+                    .push(format!("← Channel '{}': {}", name, send.explanation));
+            }
         }
     }
-}
 
-fn bound_unit_for_source(
-    source: &Source,
-    snapshot: &AppSnapshot,
-    connected_units: &[ConnectedIdentity<'_>],
-) -> Option<UnitId> {
-    if source.kind != SourceKind::Device {
-        return None;
+    fn trace_channel_outputs(&self, trace: &mut FlowTrace) {
+        for output in &self.outputs {
+            if trace.highlighted_mixes.contains(&output.mix) {
+                trace
+                    .highlighted_outputs
+                    .insert((output.mix.clone(), output.choice.clone()));
+                trace.steps.push(format!(
+                    "→ Output '{}': {}",
+                    output.label, output.explanation
+                ));
+            }
+        }
     }
-    let mut matches = snapshot
-        .captures
-        .iter()
-        .filter(|capture| capture.node_name == source.node_name);
-    let capture = matches.next()?;
-    if matches.next().is_some() {
-        return None;
-    }
-    let serial = capture
-        .properties
-        .get("device.serial")
-        .and_then(serde_json::Value::as_str)?;
-    device_for_capture(serial, connected_units)
 }
 
 fn unit_direct_monitoring_active(unit: &UnitSnapshot) -> bool {

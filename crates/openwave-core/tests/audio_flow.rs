@@ -1,11 +1,13 @@
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc, time::Instant};
 
 use openwave_core::{
-    audio_flow::{AudioFlowGraph, FlowIssueKind, FlowSelection, FlowStatus},
+    audio_flow::{AudioFlowGraph, FlowIssueKind, FlowSelection, FlowStatus, InputId, InputKind},
     effects::FxSettings,
     model::*,
     profiles::ProfileId,
     protocol::{DeviceInfo, DeviceState, KnobMode},
+    routing::source_sink_name,
+    soundboard::library::Library,
 };
 use serde_json::Map;
 
@@ -87,6 +89,32 @@ fn output_node(node_name: &str, name: &str, serial: Option<&str>, is_wave: bool)
         is_wave,
         properties,
     }
+}
+
+fn app_stream(node_id: u32, app_name: &str, sink: Option<String>) -> StreamSnapshot {
+    StreamSnapshot {
+        identity: NodeIdentity {
+            server_cookie: 1,
+            object_serial: (node_id + 100).to_string(),
+        },
+        node_id,
+        node_name: format!("fixture-stream-{node_id}"),
+        app_name: app_name.into(),
+        binary: String::new(),
+        sink,
+        pulse_index: Some(node_id),
+    }
+}
+
+fn send_at_unity(desired: &mut DesiredState, source: &SourceId, mix: &MixId) {
+    desired.matrix.cells.insert(
+        format!("{source}.{mix}"),
+        LevelState {
+            volume: 1.0,
+            muted: false,
+            ..Default::default()
+        },
+    );
 }
 
 #[test]
@@ -385,4 +413,317 @@ fn diagnoses_unrouted_channels_and_traces_capture_or_master_mutes() {
         .unwrap();
     assert_eq!(output.status, FlowStatus::Muted);
     assert!(output.explanation.contains("master is muted"));
+}
+
+#[test]
+fn application_inputs_trace_only_observed_streams_into_the_winning_channel() {
+    let mut snapshot = AppSnapshot::default();
+    let music = SourceId::new("music").unwrap();
+    let other = SourceId::new("other").unwrap();
+    let personal = MixId::new("personal").unwrap();
+    let record = MixId::new("record").unwrap();
+    let desired = Arc::make_mut(&mut snapshot.desired);
+    desired.mixes = default_mixes();
+    // Both channels match Player. Insert the loser first to exercise claim precedence.
+    for (id, label) in [(&other, "Other channel"), (&music, "Music channel")] {
+        let mut source = Source::new(label.into(), SourceKind::App);
+        source.id = id.clone();
+        source.match_app_names = vec!["Player".into()];
+        desired.sources.insert(id.clone(), source);
+    }
+    send_at_unity(desired, &music, &personal);
+    send_at_unity(desired, &other, &record);
+    desired.matrix.cells.insert(
+        format!("{music}.{record}"),
+        LevelState {
+            volume: 0.0,
+            muted: false,
+            ..Default::default()
+        },
+    );
+    desired
+        .matrix
+        .outputs
+        .insert(personal.clone(), "speakers".into());
+    snapshot.outputs = Arc::new(vec![output_node("speakers", "Speakers", None, false)]);
+    snapshot.streams = Arc::new(vec![
+        app_stream(30, "Player", Some(source_sink_name(&music))),
+        app_stream(31, "Player", Some(source_sink_name(&music))),
+        app_stream(32, "Player", Some(source_sink_name(&other))),
+        app_stream(33, "Browser", Some("speakers".into())),
+    ]);
+    let [first, sibling, pending, unassigned] =
+        std::array::from_fn(|index| InputId::Application(snapshot.streams[index].identity.clone()));
+    let graph = AudioFlowGraph::analyze(&snapshot);
+    assert_eq!(graph.inputs.len(), 4);
+    let input = |id: &InputId| graph.inputs.iter().find(|row| row.id == *id).unwrap();
+    for (id, observed) in [(&first, true), (&sibling, true), (&pending, false)] {
+        let row = input(id);
+        assert_eq!(row.name, "Player");
+        assert_eq!(row.kind, InputKind::Application);
+        assert_eq!(row.channels.len(), 1);
+        assert_eq!(row.channels[0].id, music);
+        assert_eq!(row.channels[0].name, "Music channel");
+        assert_eq!(row.channels[0].observed, observed);
+    }
+
+    let speaker_path = FlowSelection::Output(personal.clone(), "speakers".into());
+    let trace = graph.trace(&FlowSelection::Input(first.clone()));
+    assert_eq!(trace.highlighted_inputs, HashSet::from([first.clone()]));
+    assert_eq!(trace.highlighted_sources, HashSet::from([music.clone()]));
+    assert_eq!(trace.highlighted_mixes, HashSet::from([personal.clone()]));
+    assert_eq!(
+        trace.highlighted_outputs,
+        HashSet::from([(personal.clone(), "speakers".into())])
+    );
+    for selection in [
+        FlowSelection::Source(music.clone()),
+        FlowSelection::Mix(personal),
+        speaker_path,
+    ] {
+        assert_eq!(
+            graph.trace(&selection).highlighted_inputs,
+            HashSet::from([first.clone(), sibling.clone()])
+        );
+    }
+    assert!(
+        graph
+            .trace(&FlowSelection::Mix(record))
+            .highlighted_inputs
+            .is_empty()
+    );
+
+    assert!(input(&unassigned).channels.is_empty());
+    let pending_trace = graph.trace(&FlowSelection::Input(pending.clone()));
+    assert!(
+        pending_trace.summary.contains("Music channel")
+            || pending_trace
+                .steps
+                .iter()
+                .any(|step| step.contains("Music channel"))
+    );
+    for id in [pending, unassigned] {
+        let trace = graph.trace(&FlowSelection::Input(id.clone()));
+        assert_eq!(trace.highlighted_inputs, HashSet::from([id]));
+        assert!(trace.highlighted_sources.is_empty());
+        assert!(trace.highlighted_sends.is_empty());
+        assert!(trace.highlighted_mixes.is_empty());
+        assert!(trace.highlighted_outputs.is_empty());
+    }
+
+    for stream in Arc::make_mut(&mut snapshot.streams) {
+        stream.identity.server_cookie += 1;
+    }
+    let graph = AudioFlowGraph::analyze(&snapshot);
+    let stale = graph.trace(&FlowSelection::Input(first));
+    assert!(stale.highlighted_inputs.is_empty());
+    assert!(stale.highlighted_sources.is_empty());
+    assert!(stale.highlighted_mixes.is_empty());
+    assert!(stale.highlighted_outputs.is_empty());
+    let current = InputId::Application(snapshot.streams[0].identity.clone());
+    let trace = graph.trace(&FlowSelection::Input(current.clone()));
+    assert_eq!(trace.highlighted_inputs, HashSet::from([current]));
+    assert_eq!(trace.highlighted_sources, HashSet::from([music]));
+}
+
+#[test]
+fn one_system_muted_capture_can_trace_multiple_configured_channels() {
+    let mut snapshot = AppSnapshot::default();
+    let voice = SourceId::new("voice").unwrap();
+    let backup = SourceId::new("backup").unwrap();
+    let personal = MixId::new("personal").unwrap();
+    let record = MixId::new("record").unwrap();
+    let mut capture = capture_node("alsa_input.mk2", Some("MK2-001"));
+    capture.muted = Observation::Known(true);
+    let capture_id = InputId::Capture(capture.identity.clone());
+    let mut unused = capture_node("alsa_input.line", None);
+    unused.node_id = 11;
+    let unused_id = InputId::Capture(unused.identity.clone());
+    let desired = Arc::make_mut(&mut snapshot.desired);
+    desired.mixes = default_mixes();
+    for (id, label) in [(&voice, "Voice"), (&backup, "Backup")] {
+        let mut source = Source::new(label.into(), SourceKind::Device);
+        source.id = id.clone();
+        source.node_name = capture.node_name.clone();
+        desired.sources.insert(id.clone(), source);
+    }
+    send_at_unity(desired, &voice, &personal);
+    send_at_unity(desired, &backup, &record);
+    desired
+        .matrix
+        .outputs
+        .insert(personal.clone(), "speakers".into());
+    desired
+        .matrix
+        .outputs
+        .insert(record.clone(), "headphones".into());
+    snapshot.captures = Arc::new(vec![capture, unused]);
+    snapshot.outputs = Arc::new(vec![
+        output_node("speakers", "Speakers", None, false),
+        output_node("headphones", "Headphones", None, false),
+    ]);
+
+    let graph = AudioFlowGraph::analyze(&snapshot);
+    let input = graph
+        .inputs
+        .iter()
+        .find(|row| row.id == capture_id)
+        .unwrap();
+    assert_eq!(input.kind, InputKind::Capture);
+    assert_eq!(input.status, FlowStatus::Muted);
+    assert_eq!(
+        input
+            .channels
+            .iter()
+            .map(|channel| (channel.id.clone(), channel.observed))
+            .collect::<HashSet<_>>(),
+        HashSet::from([(voice.clone(), true), (backup.clone(), true)])
+    );
+    let trace = graph.trace(&FlowSelection::Input(capture_id.clone()));
+    assert_eq!(
+        trace.highlighted_inputs,
+        HashSet::from([capture_id.clone()])
+    );
+    assert_eq!(
+        trace.highlighted_sources,
+        HashSet::from([voice.clone(), backup])
+    );
+    assert_eq!(
+        trace.highlighted_mixes,
+        HashSet::from([personal.clone(), record.clone()])
+    );
+    assert_eq!(
+        trace.highlighted_outputs,
+        HashSet::from([
+            (personal.clone(), "speakers".into()),
+            (record, "headphones".into()),
+        ])
+    );
+    let voice_selection = FlowSelection::Source(voice);
+    assert!(graph.issues.iter().any(|issue| {
+        issue.target == voice_selection && issue.kind == FlowIssueKind::InputMuted
+    }));
+    assert_eq!(
+        graph
+            .trace(&FlowSelection::Output(personal, "speakers".into()))
+            .highlighted_inputs,
+        HashSet::from([capture_id])
+    );
+    let unused = graph.trace(&FlowSelection::Input(unused_id));
+    assert!(unused.highlighted_sources.is_empty());
+    assert!(unused.highlighted_mixes.is_empty());
+}
+
+#[test]
+fn duplicate_capture_node_names_never_supply_an_observed_route() {
+    let mut snapshot = AppSnapshot::default();
+    let mic = SourceId::new("mic").unwrap();
+    let personal = MixId::new("personal").unwrap();
+    let first = capture_node("shared-mic", Some("MK2-001"));
+    let mut second = capture_node("shared-mic", Some("MK2-002"));
+    second.node_id = 11;
+    second.identity.object_serial = "another-capture".into();
+    second.muted = Observation::Known(true);
+    snapshot.captures = Arc::new(vec![first, second]);
+
+    let mut source = Source::new("Voice".into(), SourceKind::Device);
+    source.id = mic.clone();
+    source.node_name = "shared-mic".into();
+    let desired = Arc::make_mut(&mut snapshot.desired);
+    desired.mixes = default_mixes();
+    desired.sources.insert(mic.clone(), source);
+    send_at_unity(desired, &mic, &personal);
+
+    let graph = AudioFlowGraph::analyze(&snapshot);
+    let channel = FlowSelection::Source(mic);
+    assert!(
+        graph.issues.iter().any(|issue| {
+            issue.target == channel && issue.kind == FlowIssueKind::AmbiguousInput
+        })
+    );
+    assert!(graph.trace(&channel).highlighted_inputs.is_empty());
+    assert_eq!(graph.inputs.len(), 2);
+    for capture in snapshot.captures.iter() {
+        let id = InputId::Capture(capture.identity.clone());
+        let input = graph.inputs.iter().find(|row| row.id == id).unwrap();
+        assert!(input.channels.is_empty());
+        let trace = graph.trace(&FlowSelection::Input(id));
+        assert!(trace.highlighted_sources.is_empty());
+        assert!(trace.highlighted_mixes.is_empty());
+    }
+    assert!(
+        graph
+            .trace(&FlowSelection::Mix(personal))
+            .highlighted_inputs
+            .is_empty()
+    );
+    assert!(graph.sends.iter().all(|send| !send.passing_audio));
+}
+
+#[test]
+fn generated_inputs_require_current_soundboard_and_wavecast_routing_witnesses() {
+    let mut snapshot = AppSnapshot::default();
+    let board_channel = SourceId::new("soundboard").unwrap();
+    let receive_channel = SourceId::new("remote").unwrap();
+    let personal = MixId::new("personal").unwrap();
+    let desired = Arc::make_mut(&mut snapshot.desired);
+    desired.mixes = default_mixes();
+    let mut board = Source::new("Soundboard channel".into(), SourceKind::App);
+    board.id = board_channel.clone();
+    desired.sources.insert(board.id.clone(), board);
+    let mut receive = Source::wavecast_input("Receive channel".into());
+    receive.id = receive_channel.clone();
+    desired.sources.insert(receive.id.clone(), receive);
+    send_at_unity(desired, &board_channel, &personal);
+    send_at_unity(desired, &receive_channel, &personal);
+    let board_witness = NodeIdentity {
+        server_cookie: 1,
+        object_serial: "200".into(),
+    };
+    let receive_witness = NodeIdentity {
+        server_cookie: 1,
+        object_serial: "201".into(),
+    };
+    snapshot.soundboard = Observation::Known(Arc::new(Library {
+        output_source: Some(board_channel.clone()),
+        ..Default::default()
+    }));
+    snapshot.soundboard_output = Some(board_witness.clone());
+    snapshot.wavecast_routes = Some(Arc::new(WaveCastRoutes {
+        observed_at: Instant::now(),
+        publications: Default::default(),
+        inputs: [(receive_channel.clone(), receive_witness.clone())]
+            .into_iter()
+            .collect(),
+    }));
+    let board_id = InputId::Soundboard(board_witness);
+    let wavecast_id = InputId::WaveCast(receive_witness);
+
+    let graph = AudioFlowGraph::analyze(&snapshot);
+    for (id, kind, expected) in [
+        (&board_id, InputKind::Soundboard, &board_channel),
+        (&wavecast_id, InputKind::WaveCast, &receive_channel),
+    ] {
+        let input = graph.inputs.iter().find(|row| row.id == *id).unwrap();
+        assert_eq!(input.kind, kind);
+        assert_eq!(input.status, FlowStatus::Idle);
+        assert_eq!(input.channels.len(), 1);
+        assert_eq!(input.channels[0].id, *expected);
+        assert!(input.channels[0].observed);
+        let trace = graph.trace(&FlowSelection::Input(id.clone()));
+        assert_eq!(trace.highlighted_inputs, HashSet::from([id.clone()]));
+        assert_eq!(trace.highlighted_sources, HashSet::from([expected.clone()]));
+        assert_eq!(trace.highlighted_mixes, HashSet::from([personal.clone()]));
+    }
+    let mix = FlowSelection::Mix(personal);
+    assert_eq!(
+        graph.trace(&mix).highlighted_inputs,
+        HashSet::from([board_id, wavecast_id])
+    );
+
+    // Both configured channels persist when their backend routing observations expire.
+    snapshot.soundboard_output = None;
+    snapshot.wavecast_routes = None;
+    let graph = AudioFlowGraph::analyze(&snapshot);
+    assert!(graph.trace(&mix).highlighted_inputs.is_empty());
 }
