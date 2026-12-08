@@ -77,6 +77,7 @@ impl ActionRegistry {
                 "adjust-mic-gain",
                 <(String, u64, i32)>::static_variant_type(),
             ),
+            ("toggle-mic-mute", <(String, u64)>::static_variant_type()),
             ("toggle-source-mute", String::static_variant_type()),
             ("adjust-mix-level", <(String, f64)>::static_variant_type()),
             ("toggle-mix-mute", String::static_variant_type()),
@@ -407,6 +408,13 @@ fn command(name: &str, value: &Variant) -> Result<AppCommand> {
                 delta_db,
             }
         }
+        "toggle-mic-mute" => {
+            let (device, incarnation): (String, u64) = parameter(value)?;
+            AppCommand::ToggleMicMute {
+                device,
+                incarnation,
+            }
+        }
         "set-cell-level" => {
             let (source, mix, level): (String, String, f64) = parameter(value)?;
             let source = SourceId::new(source)?;
@@ -535,6 +543,11 @@ mod tests {
             command("adjust-mic-gain", &("wave_xlr_mk2:test", 42_u64, -1_i32).to_variant()).unwrap(),
             AppCommand::AdjustMicGain { device, incarnation: 42, delta_db: -1 } if device == "wave_xlr_mk2:test"
         ));
+        assert!(matches!(
+            command("toggle-mic-mute", &("wave_xlr_mk2:test", 42_u64).to_variant()).unwrap(),
+            AppCommand::ToggleMicMute { device, incarnation: 42 } if device == "wave_xlr_mk2:test"
+        ));
+        assert!(command("toggle-mic-mute", &"wave_xlr_mk2:test".to_variant()).is_err());
         assert!(
             command(
                 "adjust-mic-gain",

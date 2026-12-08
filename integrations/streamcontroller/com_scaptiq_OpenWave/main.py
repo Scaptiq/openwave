@@ -230,6 +230,21 @@ class MicGain(DeviceDial):
         return "Gain locked" if device.mic_gain_locked else f"{device.mic_gain_db} dB"
 
 
+class MicMute(DeckAction):
+    topic = "control-devices"
+    target_label = "Wave XLR MK.2"
+    press_label = "Toggle microphone mute"
+    action = "toggle-mic-mute"
+
+    def _view(self, target):
+        device, status = super()._view(target)
+        if device is None:
+            return device, status
+        if device.mic_muted is None:
+            return None, "Unavailable"
+        return device, "Muted" if device.mic_muted else "Unmuted"
+
+
 class Scene(DeckAction):
     topic = "scenes"
     target_label = "Scene"
@@ -261,6 +276,7 @@ class OpenWavePlugin(PluginBase):
             (Headphones, "Wave XLR MK.2 Headphone Level"),
             (MonitorBlend, "Wave XLR MK.2 Mic/PC Blend"),
             (MicGain, "Wave XLR MK.2 Microphone Gain"),
+            (MicMute, "Wave XLR MK.2 Microphone Mute"),
             (Scene, "Recall Scene"),
             (PlaySound, "Play Sound"),
             (StopSound, "Stop Sound"),

@@ -1,6 +1,6 @@
 //! Opt-in PCM boundary observations. Keep audio samples and logging I/O out of
 //! the stored events and emit bounded evidence after the audio loop exits.
-use super::BLOCK_INTERVAL;
+use super::{BLOCK_INTERVAL, CAPTURE_BLOCKS_PER_TICK, pcm::CaptureMode};
 use openwave_core::wavecast::{FRAMES_PER_PACKET, MAX_STREAMS, Playout, StereoBlock};
 use rustix::time::{ClockId, clock_gettime};
 use std::{
@@ -22,6 +22,8 @@ pub(super) struct PcmDiagnostics {
     started_monotonic_ns: i128,
     started_unix_us: u128,
     captured: [Boundary; MAX_STREAMS],
+    capture_mode: CaptureMode,
+    capture_pipe: [CaptureLane; MAX_STREAMS],
     submitted: [Boundary; MAX_STREAMS],
     playback: [PlaybackLane; MAX_STREAMS],
     route_gates: RouteGates,
@@ -52,6 +54,104 @@ impl<T> History<T> {
 
     fn omitted(&self) -> u64 {
         self.total - self.events.len() as u64
+    }
+}
+
+#[derive(Default)]
+struct CaptureLane {
+    last_ready_us: Option<u128>,
+    idle_polls: u64,
+    idle_since_ready: u64,
+    partial_polls: u64,
+    budget_hits: u64,
+    completed_blocks: u64,
+    max_gap_us: u128,
+    max_wake_lag_us: u128,
+    gaps: History<CaptureGap>,
+}
+
+struct CaptureGap {
+    start_us: u128,
+    end_us: u128,
+    next_sequence: u32,
+    completed: usize,
+    partial_bytes: usize,
+    idle_polls: u64,
+    max_wake_lag_us: u128,
+}
+
+impl CaptureLane {
+    fn poll(
+        &mut self,
+        at_us: u128,
+        next_sequence: u32,
+        completed: usize,
+        partial_bytes: usize,
+        wake_lag: Duration,
+    ) {
+        // The capture child may need several graph cycles to start. Timing is
+        // measured only after it has delivered its first complete block.
+        self.completed_blocks += completed as u64;
+        self.budget_hits += u64::from(completed == CAPTURE_BLOCKS_PER_TICK);
+        let Some(previous) = self.last_ready_us else {
+            if completed > 0 {
+                self.last_ready_us = Some(at_us);
+            }
+            return;
+        };
+        self.max_wake_lag_us = self.max_wake_lag_us.max(wake_lag.as_micros());
+        self.partial_polls += u64::from(partial_bytes > 0);
+        if completed == 0 {
+            self.idle_polls += 1;
+            self.idle_since_ready += 1;
+            return;
+        }
+        let gap_us = at_us - previous;
+        self.max_gap_us = self.max_gap_us.max(gap_us);
+        if gap_us >= (3 * BLOCK_INTERVAL).as_micros() {
+            self.gaps.push(CaptureGap {
+                start_us: previous,
+                end_us: at_us,
+                next_sequence,
+                completed,
+                partial_bytes,
+                idle_polls: self.idle_since_ready,
+                max_wake_lag_us: self.max_wake_lag_us,
+            });
+        }
+        self.last_ready_us = Some(at_us);
+        self.idle_since_ready = 0;
+        self.max_wake_lag_us = 0;
+    }
+
+    fn emit(&self, output: &mut impl Write, lane: usize) {
+        if self.last_ready_us.is_none() {
+            return;
+        }
+        let _ = writeln!(
+            output,
+            "WAVECAST_PCM_CAPTURE_COUNTS lane={lane} completed_blocks={} idle_polls={} partial_polls={} budget_hits={} max_gap_us={} gap_count={} omitted={}",
+            self.completed_blocks,
+            self.idle_polls,
+            self.partial_polls,
+            self.budget_hits,
+            self.max_gap_us,
+            self.gaps.total,
+            self.gaps.omitted(),
+        );
+        for gap in &self.gaps.events {
+            let _ = writeln!(
+                output,
+                "WAVECAST_PCM_CAPTURE_GAP lane={lane} start_us={} end_us={} next_sequence={} completed={} partial_bytes={} idle_polls={} max_wake_lag_us={}",
+                gap.start_us,
+                gap.end_us,
+                gap.next_sequence,
+                gap.completed,
+                gap.partial_bytes,
+                gap.idle_polls,
+                gap.max_wake_lag_us,
+            );
+        }
     }
 }
 
@@ -176,7 +276,7 @@ impl PlaybackLane {
 }
 
 impl PcmDiagnostics {
-    pub(super) fn from_env() -> Option<Self> {
+    pub(super) fn from_env(capture_mode: CaptureMode) -> Option<Self> {
         (std::env::var("OPENWAVE_WAVECAST_PCM_DIAGNOSTICS").as_deref() == Ok("1")).then(|| {
             // Match the relative event timestamps to PipeWire's monotonic clock.
             let before = Instant::now();
@@ -191,6 +291,8 @@ impl PcmDiagnostics {
                     .unwrap_or_default()
                     .as_micros(),
                 captured: Default::default(),
+                capture_mode,
+                capture_pipe: Default::default(),
                 submitted: Default::default(),
                 playback: Default::default(),
                 route_gates: RouteGates::new(),
@@ -204,6 +306,23 @@ impl PcmDiagnostics {
             Some(sequence),
             false,
             self.started.elapsed().as_micros(),
+        );
+    }
+
+    pub(super) fn capture_poll(
+        &mut self,
+        lane: usize,
+        next_sequence: u32,
+        completed: usize,
+        partial_bytes: usize,
+        wake_lag: Duration,
+    ) {
+        self.capture_pipe[lane].poll(
+            self.started.elapsed().as_micros(),
+            next_sequence,
+            completed,
+            partial_bytes,
+            wake_lag,
         );
     }
 
@@ -302,6 +421,7 @@ impl Drop for PcmDiagnostics {
                 + playback.fill.events.len()
                 + playback.stalls.events.len()
                 + usize::from(playback.active_stall.is_some());
+            events += self.capture_pipe[lane].gaps.events.len();
         }
         let mut output = io::stderr().lock();
         let _ = writeln!(
@@ -309,11 +429,23 @@ impl Drop for PcmDiagnostics {
             "WAVECAST_PCM_DIAGNOSTICS start_unix_us={} start_monotonic_ns={} events={events}",
             self.started_unix_us, self.started_monotonic_ns,
         );
+        if self
+            .capture_pipe
+            .iter()
+            .any(|lane| lane.completed_blocks > 0)
+        {
+            let _ = writeln!(
+                output,
+                "WAVECAST_PCM_CAPTURE_MODE mode={}",
+                self.capture_mode.label()
+            );
+        }
         for lane in 0..MAX_STREAMS {
             let captured = &self.captured[lane];
             let submitted = &self.submitted[lane];
             let playback = &self.playback[lane];
             captured.emit(&mut output, CAPTURE_BOUNDARY, lane);
+            self.capture_pipe[lane].emit(&mut output, lane);
             submitted.emit(&mut output, PLAYOUT_BOUNDARY, lane);
             playback.emit(&mut output, lane);
             if captured.history.total
@@ -635,6 +767,30 @@ impl ZeroRuns {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_gaps_exclude_startup_and_keep_the_poll_context() {
+        let mut lane = CaptureLane::default();
+        lane.poll(0, 0, 0, 128, Duration::from_millis(8));
+        lane.poll(10_000, 1, 1, 0, Duration::ZERO);
+        lane.poll(12_500, 1, 0, 128, Duration::from_millis(1));
+        lane.poll(16_000, 1, 0, 128, Duration::from_millis(2));
+        lane.poll(20_000, 5, CAPTURE_BLOCKS_PER_TICK, 0, Duration::ZERO);
+        lane.poll(22_500, 6, 1, 0, Duration::ZERO);
+
+        assert_eq!(lane.completed_blocks, 6);
+        assert_eq!(lane.idle_polls, 2);
+        assert_eq!(lane.partial_polls, 2);
+        assert_eq!(lane.budget_hits, 1);
+        assert_eq!(lane.max_gap_us, 10_000);
+        assert_eq!(lane.gaps.total, 1);
+        let gap = &lane.gaps.events[0];
+        assert_eq!((gap.start_us, gap.end_us), (10_000, 20_000));
+        assert_eq!(gap.next_sequence, 5);
+        assert_eq!(gap.completed, CAPTURE_BLOCKS_PER_TICK);
+        assert_eq!(gap.idle_polls, 2);
+        assert_eq!(gap.max_wake_lag_us, 2_000);
+    }
 
     #[test]
     fn tracks_one_quantum_across_pcm_blocks_and_attributes_receiver_fill() {

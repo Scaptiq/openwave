@@ -264,6 +264,7 @@ matrix-compact-source-level = Eingangspegel für { $source }
 matrix-compact-send-level = Sendepegel von { $source } in { $mix }
 matrix-compact-master-level = Ausgangspegel für { $mix }
 matrix-compact-master = Ausgang
+matrix-mute-mix = { $mix } stummschalten
 matrix-add-source = + Quelle hinzufügen
 matrix-drag-mix = { $mix } ziehen, um die Mischungen neu anzuordnen
 matrix-move-mix-left = Nach links verschieben

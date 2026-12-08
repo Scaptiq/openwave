@@ -932,23 +932,26 @@ impl Controller {
                 incarnation,
                 delta_db,
             } => self.adjust_mic_gain(id, &device, incarnation, delta_db)?,
-            AppCommand::ToggleDeviceMute { unit } => {
-                let snapshot = self
-                    .units
-                    .get(&unit)
-                    .ok_or_else(|| OperationError::unavailable("Selected unit has disconnected"))?;
-                let sources = self.mute_sources_for_unit(unit);
-                let muted = if sources.is_empty() {
-                    snapshot
-                        .effective_mute()
-                        .ok_or_else(|| OperationError::unavailable("Device mute is unknown"))?
-                } else {
-                    sources
-                        .iter()
-                        .all(|source| self.store.sources.value()[source].muted)
+            AppCommand::ToggleMicMute {
+                device,
+                incarnation,
+            } => {
+                let target = self.mk2_control_unit(&device, incarnation)?;
+                let observed = target
+                    .state
+                    .known()
+                    .ok_or_else(|| OperationError::unavailable("Device mute is unknown"))?
+                    .muted;
+                let unit = target.id;
+                // Remote controls display hardware readback. A queued mute or
+                // held handover still governs the next press in that sequence.
+                let muted = match self.intents.get(&(unit, SettingField::Mute)) {
+                    Some((_, DeviceSetting::Mute(muted))) => *muted,
+                    _ => observed,
                 };
                 self.device_setting(id, unit, DeviceSetting::Mute(!muted), EditTiming::Immediate)?;
             }
+            AppCommand::ToggleDeviceMute { unit } => self.toggle_device_mute(id, unit)?,
             AppCommand::SetGainLock { locked } => {
                 let mut preferences = self.store.preferences.value().clone();
                 preferences.gain_locked = locked;
@@ -1323,6 +1326,29 @@ impl Controller {
             }
         }
         self.queue_device(Some(id), unit, vec![setting])
+    }
+
+    fn toggle_device_mute(&mut self, command: CommandId, unit: UnitId) -> Result<()> {
+        let snapshot = self
+            .units
+            .get(&unit)
+            .ok_or_else(|| OperationError::unavailable("Selected unit has disconnected"))?;
+        let sources = self.mute_sources_for_unit(unit);
+        let muted = if sources.is_empty() {
+            snapshot
+                .effective_mute()
+                .ok_or_else(|| OperationError::unavailable("Device mute is unknown"))?
+        } else {
+            sources
+                .iter()
+                .all(|source| self.store.sources.value()[source].muted)
+        };
+        self.device_setting(
+            command,
+            unit,
+            DeviceSetting::Mute(!muted),
+            EditTiming::Immediate,
+        )
     }
 
     fn adjust_headphone_level(

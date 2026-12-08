@@ -35,6 +35,7 @@ class Target:
     monitor_mix_raw: int | None = None
     mic_gain_db: int | None = None
     mic_gain_locked: bool | None = None
+    mic_muted: bool | None = None
 
 
 def decode_targets(topic, value):
@@ -84,6 +85,7 @@ def decode_targets(topic, value):
             monitor_mix = record.get("monitor_mix_raw")
             gain = record.get("mic_gain_db")
             gain_locked = record.get("mic_gain_locked")
+            mic_muted = record.get("mic_muted")
             incarnation = record.get("incarnation")
             serial = sid.partition(":")[2]
             if type(level) not in (int, float) or not -60 <= level <= 0:
@@ -94,15 +96,17 @@ def decode_targets(topic, value):
                 gain_locked = None
             if gain_locked is None or type(gain) is not int or not 0 <= gain <= 80:
                 gain = None
+            if type(mic_muted) is not bool:
+                mic_muted = None
             if (type(incarnation) is not int or not 0 <= incarnation < 2**64 or not serial
-                    or (level is None and monitor_mix is None and gain is None)):
+                    or (level is None and monitor_mix is None and gain is None and mic_muted is None)):
                 continue
             suffix = serial if len(serial) <= 13 else f"…{serial[-12:]}"
             status = f"{level or 0:g} dB" if level is not None else "Unavailable"
             targets[sid] = Target(name, status, incarnation=incarnation,
                                   deck_label=f"MK.2 {suffix}", headphone_db=level,
                                   monitor_mix_raw=monitor_mix, mic_gain_db=gain,
-                                  mic_gain_locked=gain_locked)
+                                  mic_gain_locked=gain_locked, mic_muted=mic_muted)
         else:
             playable = value.get("output_available") is True
             if sid == value.get("loading_sound"):
@@ -161,16 +165,18 @@ class OpenWaveBus:
         if not isinstance(target, str) or not target or "\x00" in target:
             return False
         device_action = DEVICE_ADJUSTMENTS.get(action)
+        device_mute = action == "toggle-mic-mute"
+        device_field = "mic_muted" if device_mute else device_action[0] if device_action else None
         limit = device_action[1] if device_action else 1.0
         if device_action or action in ("adjust-source-level", "adjust-mix-level"):
             if type(delta) not in (int, float) or not 0 < abs(delta) <= limit:
                 return False
-        elif action not in KEY_ACTIONS or delta is not None:
+        elif (action not in KEY_ACTIONS and not device_mute) or delta is not None:
             return False
-        if device_action:
+        if device_field is not None:
             if type(incarnation) is not int or not 0 <= incarnation < 2**64:
                 return False
-            if device_action[2] == "(sti)" and type(delta) is not int:
+            if device_action is not None and device_action[2] == "(sti)" and type(delta) is not int:
                 return False
             if action == "adjust-headphone-level" and delta * 4 % 1 != 0:
                 return False
@@ -180,11 +186,11 @@ class OpenWaveBus:
         with self._lock:
             if not self._online or self._closed:
                 return False
-            if device_action:
+            if device_field is not None:
                 current = (self._cache.get("control-devices") or {}).get(target)
                 if current is None or current.incarnation != incarnation:
                     return False
-                if getattr(current, device_action[0]) is None:
+                if getattr(current, device_field) is None:
                     return False
                 if action == "adjust-mic-gain" and current.mic_gain_locked is not False:
                     return False
@@ -324,6 +330,8 @@ class OpenWaveBus:
             action, target, delta, _expiry, incarnation = command
             if action in DEVICE_ADJUSTMENTS:
                 parameter = GLib.Variant(DEVICE_ADJUSTMENTS[action][2], (target, incarnation, delta))
+            elif action == "toggle-mic-mute":
+                parameter = GLib.Variant("(st)", (target, incarnation))
             elif delta is None:
                 parameter = GLib.Variant("s", target)
             else:

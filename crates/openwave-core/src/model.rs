@@ -1308,11 +1308,7 @@ impl AppSnapshot {
                     candidate.id.profile == unit.id.profile
                         && candidate.info.serial == unit.info.serial
                 });
-                if matches.count() != 1
-                    || (headphone_db.is_none()
-                        && monitor_mix_raw.is_none()
-                        && mic_gain_db.is_none())
-                {
+                if matches.count() != 1 {
                     return None;
                 }
                 Some(serde_json::json!({
@@ -1323,6 +1319,7 @@ impl AppSnapshot {
                     "monitor_mix_raw": monitor_mix_raw,
                     "mic_gain_db": mic_gain_db,
                     "mic_gain_locked": mic_gain_locked,
+                    "mic_muted": state.muted,
                 }))
             })
             .collect();

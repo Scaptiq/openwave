@@ -5,7 +5,7 @@ targets the [StreamController 1.5.0-beta.16 input API](https://github.com/Stream
 Use an OpenWave build that exposes `control-sources` and `adjust-source-level`.
 The Mix Level & Mute action requires `control-mixes`, `adjust-mix-level` and
 `toggle-mix-mute`.
-The MK.2 device actions also require `control-devices` and their adjustment action.
+The MK.2 device actions also require `control-devices` and their corresponding write action.
 
 1. In StreamController, open its data directory in **Settings → Data Path**.
    Copy [com_scaptiq_OpenWave](com_scaptiq_OpenWave) from this directory into
@@ -31,6 +31,7 @@ The MK.2 device actions also require `control-devices` and their adjustment acti
 | Wave XLR MK.2 Headphone Level | Lower the selected unit's headphone output by 1 dB | Adjust its headphone output by 1 dB per rotation event |
 | Wave XLR MK.2 Mic/PC Blend | Move the selected unit's direct-monitor balance 1 percentage point toward Mic | Turn clockwise toward PC or counterclockwise toward Mic by 1 percentage point |
 | Wave XLR MK.2 Microphone Gain | Lower the selected unit's microphone preamp gain by 1 dB | Adjust its microphone preamp gain by 1 dB per rotation event |
+| Wave XLR MK.2 Microphone Mute | Toggle the selected unit's microphone mute | |
 | Recall Scene | Recall the selected scene | |
 | Play Sound | Trigger the selected sound with its saved playback mode | |
 | Stop Sound | Stop the selected sound and cancel its pending load | |
@@ -48,9 +49,11 @@ signed integer steps within ±200. One step is half a percentage point, and the
 deck shows the reported PC percentage from 0% (Mic only) to 100% (PC only).
 `adjust-mic-gain` accepts signed integer dB steps within ±80 dB. The dial
 shows the reported preamp gain and follows the OpenWave and device gain locks.
+`toggle-mic-mute` uses OpenWave's device mute control. The key or dial shows
+the mute reported by the selected unit.
 The hardware blend leaves mixer output assignments alone. Changing the
 selected device in OpenWave does not change a deck binding. When a device
-reconnects, previously queued turns expire with its old connection.
+reconnects, queued device commands for its old connection are rejected.
 
 StreamController owns the deck. OpenWave handles audio and device changes
 through its ordinary controller. A session bus reply confirms delivery of an

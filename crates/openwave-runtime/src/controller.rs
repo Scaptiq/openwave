@@ -292,6 +292,10 @@ pub enum AppCommand {
         incarnation: u64,
         delta_db: i32,
     },
+    ToggleMicMute {
+        device: String,
+        incarnation: u64,
+    },
     ToggleDeviceMute {
         unit: UnitId,
     },

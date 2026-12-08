@@ -32,6 +32,7 @@ const ROUTE_CHECK: Duration = Duration::from_millis(100);
 const LINK_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 const BLOCK_INTERVAL: Duration =
     Duration::from_micros(FRAMES_PER_PACKET as u64 * 1_000_000 / SAMPLE_RATE as u64);
+const CAPTURE_BLOCKS_PER_TICK: usize = 4;
 // Bound late catch-up to 20 ms of packets across all five lanes.
 const READY_DATAGRAM_LIMIT: usize = 8 * MAX_STREAMS;
 
@@ -321,11 +322,12 @@ async fn run_audio_inner(
         return Err(route_changed());
     }
     let raw = crate::audio::pw_cat_raw_supported()?;
-    let mut diagnostics = diagnostics::PcmDiagnostics::from_env();
+    let capture_mode = pcm::CaptureMode::detect(raw && !ports.outbound.is_empty());
+    let mut diagnostics = diagnostics::PcmDiagnostics::from_env(capture_mode);
     let mut capture = ports
         .outbound
         .iter()
-        .map(|target| pcm::Capture::spawn(paths, target, raw))
+        .map(|target| pcm::Capture::spawn(paths, target, capture_mode))
         .collect::<Result<Vec<_>>>()?;
     let mut playback = ports
         .inbound
@@ -350,7 +352,7 @@ async fn run_audio_inner(
         tokio::select! {
             biased;
             deadline = tick.tick() => {
-                let wake_lag = (!playback.is_empty()).then(|| {
+                let wake_lag = (!playback.is_empty() || diagnostics.is_some()).then(|| {
                     tokio::time::Instant::now().saturating_duration_since(deadline)
                 });
                 if cancelled() {
@@ -401,8 +403,10 @@ async fn run_audio_inner(
                 for (slot, input) in capture.iter_mut().enumerate() {
                     // PipeWire batches several media packets per graph quantum.
                     // Bound the work on a burst so receives and playout still run.
-                    for _ in 0..4 {
+                    let mut completed = 0;
+                    for _ in 0..CAPTURE_BLOCKS_PER_TICK {
                         let Some(samples) = input.next()? else { break };
+                        completed += 1;
                         let number = sequence[slot];
                         sequence[slot] = number.wrapping_add(1);
                         if let Some(diagnostics) = &mut diagnostics {
@@ -419,8 +423,13 @@ async fn run_audio_inner(
                         peer.send_datagram(&bytes).map_err(transport_error)?;
                         stats.sent += 1;
                     }
+                    if let (Some(diagnostics), Some(wake_lag)) = (&mut diagnostics, wake_lag) {
+                        diagnostics.capture_poll(
+                            slot, sequence[slot], completed, input.partial_bytes(), wake_lag,
+                        );
+                    }
                 }
-                if unobserved_since.is_none() && let Some(wake_lag) = wake_lag {
+                if unobserved_since.is_none() && !playback.is_empty() && let Some(wake_lag) = wake_lag {
                     let read = drain_ready_datagrams(
                         wake_lag,
                         || peer.try_read_datagram(),

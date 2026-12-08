@@ -39,10 +39,6 @@
     padding: 10px 12px;
 }
 
-.openwave-compact-channel.openwave-muted {
-    background-color: alpha(@error_color, 0.12);
-}
-
 .openwave-flow-card {
     padding: 8px 10px;
     border-radius: 10px;
@@ -98,17 +94,21 @@
     box-shadow: inset -3px 0 0 0 @accent_bg_color;
 }
 
-/* A muted source row: unmistakable scanning down the column, without
-   hiding the controls that un-mute it. */
-.openwave-source-cell.openwave-muted {
-  background-color: alpha(@error_color, 0.12);
+/* Mark muted channel and master cards with the same theme color. */
+.openwave-source-cell.openwave-muted,
+.openwave-compact-channel.openwave-muted,
+.openwave-mix-header.openwave-master-muted,
+.openwave-compact-master.openwave-master-muted {
+    background-color: alpha(@error_color, 0.12);
 }
 .openwave-muted label,
-label.openwave-muted {
+label.openwave-muted,
+.openwave-master-muted .openwave-master-title {
   color: @error_color;
 }
 .openwave-muted image,
-image.openwave-muted {
+image.openwave-muted,
+.openwave-master-muted .openwave-master-icon image {
   color: @error_color;
 }
 

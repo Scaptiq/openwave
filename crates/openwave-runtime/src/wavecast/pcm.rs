@@ -1,6 +1,9 @@
 //! Bounded PCM pipes to one PipeWire node incarnation. Only the local
 //! mixer/test harness supplies node identities; they never come from the peer.
-use crate::{paths::RuntimePaths, process::OwnedChild};
+use crate::{
+    paths::RuntimePaths,
+    process::{CommandRunner, OwnedChild},
+};
 use openwave_core::{
     model::{NodeIdentity, OperationError, Result},
     wavecast::{FRAMES_PER_PACKET, SAMPLE_RATE, StereoBlock},
@@ -9,6 +12,7 @@ use std::{
     io::{ErrorKind, Read, Write},
     os::fd::AsFd,
     process::{ChildStdin, ChildStdout, Stdio},
+    time::Duration,
 };
 
 const PCM_BYTES: usize = FRAMES_PER_PACKET * 2 * size_of::<f32>();
@@ -69,6 +73,60 @@ fn nonblocking(fd: impl AsFd) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CaptureMode {
+    Legacy,
+    Raw,
+    UnbufferedRaw,
+}
+
+impl CaptureMode {
+    pub(super) fn detect(raw: bool) -> Self {
+        if !raw {
+            return Self::Legacy;
+        }
+        // Raw pw-cat writes with fwrite. When stdout is a pipe, the C library
+        // can hold a graph quantum in userspace before Wave Cast sees it.
+        // Probe the same wrapper and pw-cat together, once per sending session.
+        let probe = CommandRunner::default().run(
+            "stdbuf",
+            &["-o0".into(), "pw-cat".into(), "--help".into()],
+            Duration::from_secs(2),
+        );
+        if probe.is_ok_and(|output| {
+            output.stderr.is_empty()
+                && String::from_utf8_lossy(&output.stdout)
+                    .split_whitespace()
+                    .any(|word| word == "--raw")
+        }) {
+            Self::UnbufferedRaw
+        } else {
+            Self::Raw
+        }
+    }
+
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Legacy => "legacy",
+            Self::Raw => "raw_buffered",
+            Self::UnbufferedRaw => "raw_unbuffered",
+        }
+    }
+
+    fn command(self, target: &NodeIdentity) -> Result<(&'static str, Vec<String>)> {
+        let args = arguments(Direction::Capture, target, !matches!(self, Self::Legacy))?;
+        if matches!(self, Self::UnbufferedRaw) {
+            let args = ["-o0".into(), "pw-cat".into()]
+                .into_iter()
+                .chain(args)
+                .collect();
+            Ok(("stdbuf", args))
+        } else {
+            Ok(("pw-cat", args))
+        }
+    }
+}
+
 pub(super) struct Capture {
     child: OwnedChild,
     output: ChildStdout,
@@ -77,9 +135,13 @@ pub(super) struct Capture {
 }
 
 impl Capture {
-    pub(super) fn spawn(paths: &RuntimePaths, target: &NodeIdentity, raw: bool) -> Result<Self> {
-        let args = arguments(Direction::Capture, target, raw)?;
-        let mut child = OwnedChild::spawn_in(paths, "pw-cat", &args, Stdio::piped())?;
+    pub(super) fn spawn(
+        paths: &RuntimePaths,
+        target: &NodeIdentity,
+        mode: CaptureMode,
+    ) -> Result<Self> {
+        let (program, args) = mode.command(target)?;
+        let mut child = OwnedChild::spawn_in(paths, program, &args, Stdio::piped())?;
         let output = child
             .take_stdout()
             .ok_or_else(|| OperationError::unavailable("Wave Cast capture pipe unavailable"))?;
@@ -114,6 +176,37 @@ impl Capture {
         }
         self.offset = 0;
         Ok(Some(samples))
+    }
+
+    pub(super) fn partial_bytes(&self) -> usize {
+        self.offset
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unbuffered_capture_wraps_only_raw_capture_with_the_same_verified_target() {
+        let target = NodeIdentity {
+            server_cookie: 12,
+            object_serial: "2009".into(),
+        };
+        let (legacy, legacy_args) = CaptureMode::Legacy.command(&target).unwrap();
+        let (raw, raw_args) = CaptureMode::Raw.command(&target).unwrap();
+        let (unbuffered, unbuffered_args) = CaptureMode::UnbufferedRaw.command(&target).unwrap();
+
+        assert_eq!(legacy, "pw-cat");
+        assert_eq!(raw, "pw-cat");
+        assert_eq!(unbuffered, "stdbuf");
+        assert_eq!(legacy_args[..3], ["--record", "--target", "2009"]);
+        assert_eq!(raw_args[..4], ["--record", "--raw", "--target", "2009"]);
+        assert_eq!(
+            unbuffered_args[..6],
+            ["-o0", "pw-cat", "--record", "--raw", "--target", "2009"]
+        );
+        assert_eq!(unbuffered_args.last(), raw_args.last());
     }
 }
 

@@ -167,6 +167,27 @@ fn css(widget: &impl IsA<gtk::Widget>, class: &str, enabled: bool) {
         widget.remove_css_class(class);
     }
 }
+
+fn bind_master_mute_style(
+    card: &gtk::Box,
+    title: &gtk::Label,
+    icon: &gtk::Box,
+    mute: &gtk::ToggleButton,
+) {
+    title.add_css_class("openwave-master-title");
+    icon.add_css_class("openwave-master-icon");
+    let card = card.downgrade();
+    mute.connect_toggled(move |mute| {
+        if let Some(card) = card.upgrade() {
+            css(&card, "openwave-master-muted", mute.is_active());
+        }
+    });
+}
+
+fn render_master_mute_label(mute: &gtk::ToggleButton, mix: &Mix) {
+    let label = tr_args("matrix-mute-mix", &[("mix", &mix.name)]);
+    mute.update_property(&[gtk::accessible::Property::Label(&label)]);
+}
 fn reserve(widget: &impl IsA<gtk::Widget>, visible: bool) {
     widget.set_opacity(if visible { 1.0 } else { 0.0 });
     widget.set_sensitive(visible);
@@ -996,6 +1017,7 @@ impl MatrixState {
             if let Some(mix) = snapshot.desired.mixes.get(id) {
                 master.title.set_label(&mix.name);
                 master.title.set_tooltip_text(Some(&mix.name));
+                render_master_mute_label(&master.fader.mute, mix);
                 render_listen_button(&master.listen, mix, listening_mix.as_ref());
                 if previous
                     .desired
@@ -1293,6 +1315,7 @@ impl MatrixState {
         fader
             .scale
             .set_widget_name(&format!("compact-master-{}", mix.id));
+        bind_master_mute_style(&widget, &title, &icon, &fader.mute);
         let (mid, weak) = (mix.id.clone(), Rc::downgrade(self));
         fader.connect_changed(LevelMute::Independent, move |change| {
             if let Some(state) = weak.upgrade() {
@@ -1711,6 +1734,7 @@ impl MatrixState {
         fader
             .scale
             .set_widget_name(&format!("mix-{}-master", mix.id));
+        bind_master_mute_style(&widget, &title, &icon, &fader.mute);
         column.append(&fader.widget);
         let (mid, weak) = (mix.id.clone(), Rc::downgrade(self));
         fader.connect_changed(LevelMute::Independent, move |change| {
@@ -2163,6 +2187,7 @@ impl MatrixState {
                 }
                 header.title.set_label(&mix.name);
                 header.title.set_tooltip_text(Some(&mix.name));
+                render_master_mute_label(&header.fader.mute, mix);
                 // An empty subtitle still holds its line, so every header's
                 // fader and meter sit at the same height across the row.
                 header.subtitle.set_label(&mix.subtitle);
@@ -3367,6 +3392,105 @@ mod tests {
                 "mute_first={mute_first}"
             );
         }
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn muted_master_cards_share_theme_and_follow_live_mute_state() {
+        adw::init().expect("private GTK display");
+        let settings = gtk::Settings::default().unwrap();
+        let animations = settings.is_gtk_enable_animations();
+        settings.set_gtk_enable_animations(false);
+        let style = adw::StyleManager::default();
+        let scheme = style.color_scheme();
+        let display = gdk::Display::default().unwrap();
+        let provider = gtk::CssProvider::new();
+        provider.load_from_data(include_str!("../../../../data/style.css"));
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+
+        let rig = Rig::new(serde_json::json!({}), vec![]);
+        let matrix = MatrixView::new(icons(), rig.submitter());
+        let compact =
+            MatrixView::new_compact(icons(), rig.submitter(), MixerLayout::CompactVertical);
+        let personal = MixId::new("personal").unwrap();
+        let record = MixId::new("record").unwrap();
+        let render = |mut snapshot: Arc<AppSnapshot>| {
+            Arc::make_mut(&mut Arc::make_mut(&mut snapshot).preferences).compact_view =
+                CompactMixerView::Mix(personal.clone());
+            matrix.render(snapshot.clone());
+            compact.render(snapshot);
+        };
+        let initial = rig.snapshot();
+        render(initial.clone());
+        let (header, title, mute, other_title) = {
+            let headers = matrix.state.headers.borrow();
+            let master = &headers[&personal];
+            (
+                master.widget.clone(),
+                master.title.clone(),
+                master.fader.mute.clone(),
+                headers[&record].title.clone(),
+            )
+        };
+        let compact_card = compact.state.compact_master_slot.first_child().unwrap();
+        let (compact_title, compact_mute) = {
+            let master = compact.state.compact_master.borrow();
+            let master = master.as_ref().unwrap();
+            (master.title.clone(), master.fader.mute.clone())
+        };
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.append(&matrix.widget);
+        content.append(&compact.widget);
+        let window = adw::Window::builder()
+            .default_width(1180)
+            .default_height(720)
+            .build();
+        window.set_content(Some(&content));
+        window.present();
+        for control in [&mute, &compact_mute] {
+            assert!(gtk::test_accessible_has_property(
+                control,
+                gtk::AccessibleProperty::Label,
+            ));
+        }
+
+        let class = "openwave-master-muted";
+        assert!(!header.has_css_class(class) && !compact_card.has_css_class(class));
+        mute.set_active(true);
+        let mut unrelated_poll = (*initial).clone();
+        unrelated_poll.outputs = Arc::new((*unrelated_poll.outputs).clone());
+        render(Arc::new(unrelated_poll));
+        assert!(header.has_css_class(class) && !compact_card.has_css_class(class));
+
+        rig.finish_submissions();
+        render(rig.snapshot());
+        assert!(header.has_css_class(class) && compact_card.has_css_class(class));
+        assert!(compact_mute.is_active());
+        for color_scheme in [adw::ColorScheme::ForceDark, adw::ColorScheme::ForceLight] {
+            style.set_color_scheme(color_scheme);
+            let context = glib::MainContext::default();
+            while context.pending() {
+                context.iteration(false);
+            }
+            let color = title.color();
+            assert!(color.red() - color.green() > 0.1, "muted title is red");
+            assert_eq!(color, compact_title.color());
+            assert_ne!(color, other_title.color());
+        }
+
+        compact_mute.set_active(false);
+        rig.finish_submissions();
+        render(rig.snapshot());
+        assert!(!header.has_css_class(class) && !compact_card.has_css_class(class));
+        assert!(!mute.is_active() && !compact_mute.is_active());
+        window.destroy();
+        gtk::style_context_remove_provider_for_display(&display, &provider);
+        style.set_color_scheme(scheme);
+        settings.set_gtk_enable_animations(animations);
     }
 
     #[test]

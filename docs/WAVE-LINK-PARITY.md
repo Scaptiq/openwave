@@ -2811,3 +2811,68 @@ device-worker recovery and private Gio-bus tests in
 `target/evidence/mix-drag-mk2-dial.8qOFoF`. Physical Deck and USB gain writes
 are still outstanding.
 [Elgato Wave Control](https://www.elgato.com/us/en/explorer/products/wave/wave-link-plugin-for-stream-deck/)
+
+## Wave Cast capture-pipe timing
+
+The opt-in PCM trace now reports when each capture lane produced a complete
+media block, how many polls found no complete block, partial packet bytes,
+and how often the capture burst reached its budget. The bounded gap history
+keeps the session timer's measured wake lag and the packet sequence for each
+retained gap. Diagnostics are emitted when the session ends and contain no
+PCM samples. The native Wave Cast tests include startup, partial reads and
+the retained timing context for capture gaps.
+
+Four paired five-lane CachyOS runs kept the peer binary, receive path and
+graph settings fixed while alternating the capture process's stdout buffering
+(`target/evidence/wavecast-capture-stdio.UnWmrt`). The two stock runs recorded
+10,370 and 10,048 completed-block gaps of at least 7.5 ms. The two unbuffered
+runs recorded 2,566 and 2,303 with similar total block counts. The stock runs
+missed 14 and 0 of 20 receive-channel checks. Both unbuffered runs passed all
+20. Route holds differed between runs, so these results establish the capture
+cadence improvement while leaving broader continuity under load open.
+
+Wave Cast now tries `stdbuf -o0` for raw capture when a bounded `pw-cat --help`
+probe confirms the combined invocation. Older `pw-cat` builds and installations
+without the wrapper use the usual direct command. The wrapper scopes its
+buffering control to stdout capture.
+[PipeWire raw capture](https://github.com/PipeWire/pipewire/blob/1.6.12/src/tools/pw-cat.c#L1569-L1604) · [GNU Coreutils stdout buffering](https://manpages.debian.org/trixie/coreutils/stdbuf.1.en.html)
+
+The compiled release selected unbuffered raw capture on all ten send lanes
+in the default private test and buffered raw capture when the wrapper was
+disabled in the sandbox (`target/evidence/wavecast-capture-production.nUbhWf`).
+It recorded 3,605 and 10,362 capture gaps respectively for roughly 53,000
+blocks in each run. These trials missed 12 and 6 receive-channel checks.
+Failed mixer snapshots removed the route witness in both modes. The capture
+improvement and the remaining graph-observation failures can be measured
+independently.
+The installed one-lane GUI test passed bidirectional PCM, permission changes,
+remote mixer edits and disconnect at
+`target/evidence/mute-controls-wavecast-ui.wZ9yet/installed`.
+
+## Muted mix cards
+
+The matrix header and compact master card mark muted mixes with OpenWave's
+existing channel mute color. The named mute toggle also exposes its native
+pressed state. The indicator follows the visible toggle, including while
+the next graph observation is pending. The CachyOS GTK regression exercised
+both surfaces in Dark and Light and checked a return to the unmuted style.
+[Wave Link 3.5 mixer release notes](https://help.elgato.com/hc/en-us/articles/52924923512977-Elgato-Wave-Link-3-5-Windows-Release-Notes)
+
+The staged CachyOS app showed the muted Record card, published silence for
+Record, then restored the expected stereo level on unmute. Personal stayed
+audible and both PipeWire publications kept their identities throughout.
+See `target/evidence/mute-controls-installed.M2KJUo/installed`.
+
+## StreamController microphone mute for Wave XLR MK.2
+
+The dedicated mute action targets the selected serial and current USB
+incarnation. It reverses confirmed microphone mute and accounts for previously
+accepted mute requests. The existing source-group handover still governs any
+unmute. The Deck label changes when the hardware state is confirmed. Physical
+Deck input and the actual USB write remain to be verified.
+[Elgato Wave Control](https://www.elgato.com/us/en/explorer/products/wave/wave-link-plugin-for-stream-deck/)
+
+The native controller tests checked stale device identities, grouped unmute
+handover, and both mismatches between confirmed hardware mute and saved
+channel mute. The seven private Gio tests passed in the rebuilt CachyOS
+release at `target/evidence/mute-controls-gtk.yNPq2J`.

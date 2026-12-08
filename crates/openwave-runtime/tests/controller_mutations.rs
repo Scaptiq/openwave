@@ -910,6 +910,128 @@ fn remote_headphones_target_an_exact_mk2_incarnation_without_using_selection() {
 }
 
 #[test]
+fn remote_mic_mute_targets_the_current_mk2_and_publishes_only_readback() {
+    let mut f = Rig::new(json!({}), json!({}), None);
+    let mut a = unit(1, "A", false);
+    let mut b = unit(2, "B", false);
+    for unit in [&mut a, &mut b] {
+        unit.id.profile = ProfileId::WaveXlrMk2;
+        f.incoming.send(BackendEvent::Unit(unit.clone())).unwrap();
+    }
+    f.barrier("mic mute units");
+    assert_eq!(f.handle.snapshot().selected_unit, Some(a.id));
+    let device = b.mk2_control_id().unwrap();
+    let old_incarnation = b.id.incarnation;
+    let toggle = |incarnation| AppCommand::ToggleMicMute {
+        device: device.clone(),
+        incarnation,
+    };
+    let handle = f.handle.clone();
+    let published = || -> Value {
+        serde_json::from_str(&handle.snapshot().action_control_devices().unwrap()).unwrap()
+    };
+    assert_eq!(published()["devices"][1]["mic_muted"], false);
+
+    let first = f.submit(toggle(old_incarnation));
+    let first_job = f.device_job();
+    assert_eq!(
+        (first_job.1, first_job.2),
+        (b.id, vec![DeviceSetting::Mute(true)])
+    );
+    assert_eq!(published()["devices"][1]["mic_muted"], false);
+    let second = f.submit(toggle(old_incarnation));
+    let second_job = f.device_job();
+    assert_eq!(
+        (second_job.1, second_job.2),
+        (b.id, vec![DeviceSetting::Mute(false)])
+    );
+    for (command, job, muted) in [(first, first_job.0, true), (second, second_job.0, false)] {
+        let mut state = b.state.known().unwrap().clone();
+        state.muted = muted;
+        f.incoming
+            .send(BackendEvent::DeviceFinished {
+                job,
+                unit: b.id,
+                result: Ok(state),
+            })
+            .unwrap();
+        assert!(matches!(f.result(command), CommandOutcome::Applied { .. }));
+        assert_eq!(published()["devices"][1]["mic_muted"], muted);
+    }
+    assert_eq!(f.handle.snapshot().selected_unit, Some(a.id));
+
+    f.incoming.send(BackendEvent::UnitRetired(b.id)).unwrap();
+    b.id.incarnation += 1;
+    b.state = Observation::Unknown(OperationError::unavailable("fixture read failed"));
+    f.incoming.send(BackendEvent::Unit(b.clone())).unwrap();
+    f.barrier("mic mute unavailable after reconnect");
+    assert_eq!(published()["devices"].as_array().unwrap().len(), 1);
+    for incarnation in [old_incarnation, b.id.incarnation] {
+        let rejected = f.submit(toggle(incarnation));
+        assert!(matches!(f.result(rejected), CommandOutcome::Rejected(_)));
+    }
+    assert!(
+        !f.drain()
+            .iter()
+            .any(|command| matches!(command, BackendCommand::Device { .. }))
+    );
+}
+
+#[test]
+fn remote_mic_mute_reverses_readback_when_saved_source_mute_differs() {
+    for hardware_muted in [true, false] {
+        let mut f = Rig::new(
+            json!({"mic":{"kind":"device", "node_name":"wave_mic", "muted":!hardware_muted}}),
+            json!({}),
+            None,
+        );
+        let mut b = unit(2, "B", hardware_muted);
+        b.id.profile = ProfileId::WaveXlrMk2;
+        f.incoming.send(BackendEvent::Unit(b.clone())).unwrap();
+        f.barrier("mic state before graph bind");
+        f.graph(
+            vec![capture("wave_mic", Some("B"), Some(hardware_muted))],
+            IndexMap::new(),
+        );
+        f.barrier("graph bound a mismatched saved mute");
+        let snapshot = f.handle.snapshot();
+        assert_eq!(snapshot.desired.sources["mic"].muted, !hardware_muted);
+        assert_eq!(snapshot.units[0].desired_mute, Some(!hardware_muted));
+        assert!(
+            !f.drain()
+                .iter()
+                .any(|command| matches!(command, BackendCommand::Device { .. }))
+        );
+        let handle = f.handle.clone();
+        let published = || -> Value {
+            serde_json::from_str(&handle.snapshot().action_control_devices().unwrap()).unwrap()
+        };
+        assert_eq!(published()["devices"][0]["mic_muted"], hardware_muted);
+        let command = f.submit(AppCommand::ToggleMicMute {
+            device: b.mk2_control_id().unwrap(),
+            incarnation: b.id.incarnation,
+        });
+        let (job, target, settings) = f.device_job();
+        assert_eq!(
+            (target, settings),
+            (b.id, vec![DeviceSetting::Mute(!hardware_muted)])
+        );
+        assert_eq!(published()["devices"][0]["mic_muted"], hardware_muted);
+        let mut state = b.state.known().unwrap().clone();
+        state.muted = !hardware_muted;
+        f.incoming
+            .send(BackendEvent::DeviceFinished {
+                job,
+                unit: b.id,
+                result: Ok(state),
+            })
+            .unwrap();
+        assert!(matches!(f.result(command), CommandOutcome::Applied { .. }));
+        assert_eq!(published()["devices"][0]["mic_muted"], !hardware_muted);
+    }
+}
+
+#[test]
 fn remote_monitor_blend_uses_documented_mk2_steps_and_an_exact_incarnation() {
     let mut f = Rig::new(json!({}), json!({}), None);
     let mut a = unit(1, "A", false);
@@ -2397,6 +2519,10 @@ fn protected_source_can_be_removed_while_graph_is_unknown() {
 }
 
 fn mixed_group_fixture() -> (Rig, UnitSnapshot) {
+    mixed_group_fixture_for(ProfileId::WaveXlr)
+}
+
+fn mixed_group_fixture_for(profile: ProfileId) -> (Rig, UnitSnapshot) {
     let f = Rig::new(
         json!({
             "a":{"kind":"device","node_name":"external_mic","muted":false,"group":"Mics"},
@@ -2406,7 +2532,8 @@ fn mixed_group_fixture() -> (Rig, UnitSnapshot) {
         json!({"a.personal":{"volume":0.7,"muted":false},"b.personal":{"volume":0.7,"muted":false}}),
         None,
     );
-    let b = unit(2, "B", true);
+    let mut b = unit(2, "B", true);
+    b.id.profile = profile;
     f.incoming.send(BackendEvent::Unit(b.clone())).unwrap();
     f.graph(
         vec![
@@ -2443,6 +2570,41 @@ fn assert_no_wave_open(commands: Vec<BackendCommand>) {
             _ => {}
         }
     }
+}
+
+#[test]
+fn remote_mic_unmute_waits_for_the_other_group_source_to_be_silent() {
+    let (mut f, b) = mixed_group_fixture_for(ProfileId::WaveXlrMk2);
+    let command = f.submit(AppCommand::ToggleMicMute {
+        device: b.mk2_control_id().unwrap(),
+        incarnation: b.id.incarnation,
+    });
+    f.wait(|snapshot| !snapshot.desired.sources["b"].muted);
+    f.barrier("remote mic unmute held");
+    let commands = f.drain();
+    assert!(commands.iter().any(|c| matches!(c, BackendCommand::CaptureMute { node_name, muted: true, .. } if node_name == "external_mic")));
+    assert_no_wave_open(commands);
+    f.graph(
+        vec![
+            capture("external_mic", None, Some(true)),
+            capture("wave_mic", Some("B"), Some(true)),
+        ],
+        IndexMap::new(),
+    );
+    f.barrier("remote mic unmute peer silenced");
+    let (job, target, settings) = f.device_job();
+    assert_eq!((target, settings), (b.id, vec![DeviceSetting::Mute(false)]));
+    let mut state = b.state.known().unwrap().clone();
+    state.muted = false;
+    f.incoming
+        .send(BackendEvent::DeviceFinished {
+            job,
+            unit: target,
+            result: Ok(state),
+        })
+        .unwrap();
+    assert!(matches!(f.result(command), CommandOutcome::Applied { .. }));
+    assert!(f.handle.snapshot().desired.sources["a"].muted);
 }
 
 #[test]

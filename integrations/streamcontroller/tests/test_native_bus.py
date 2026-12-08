@@ -45,8 +45,8 @@ class DeckTransportTests(unittest.TestCase):
         ]
         self.devices[0]["monitor_mix_raw"] = 100
         self.devices[1]["monitor_mix_raw"] = 150
-        self.devices[0].update(mic_gain_db=28, mic_gain_locked=True)
-        self.devices[1].update(mic_gain_db=40, mic_gain_locked=False)
+        self.devices[0].update(mic_gain_db=28, mic_gain_locked=True, mic_muted=True)
+        self.devices[1].update(mic_gain_db=40, mic_gain_locked=False, mic_muted=False)
         self.add_read_action("control-devices", lambda: {"devices": self.devices})
         self.add_read_action("scenes", lambda: {"gaming": "Gaming"})
         self.add_read_action("soundboard", lambda: {
@@ -62,6 +62,7 @@ class DeckTransportTests(unittest.TestCase):
             ("adjust-headphone-level", "(std)"),
             ("adjust-monitor-mix", "(sti)"),
             ("adjust-mic-gain", "(sti)"),
+            ("toggle-mic-mute", "(st)"),
             ("apply-scene", "s"),
             ("play-sound", "s"),
             ("stop-sound", "s"),
@@ -125,6 +126,11 @@ class DeckTransportTests(unittest.TestCase):
                 if (record["id"] == device and record["incarnation"] == incarnation
                         and record["mic_gain_locked"] is False):
                     record["mic_gain_db"] = max(0, min(80, record["mic_gain_db"] + delta))
+        if name == "toggle-mic-mute":
+            device, incarnation = value
+            for record in self.devices:
+                if record["id"] == device and record["incarnation"] == incarnation:
+                    record["mic_muted"] = not record["mic_muted"]
 
     def source_status(self):
         online, targets = self.client.view("control-sources")
@@ -290,3 +296,31 @@ class DeckTransportTests(unittest.TestCase):
         self.assertTrue(self.client.submit("adjust-mic-gain", target_b, -1, 8))
         self.wait(lambda: targets()[target_b].mic_gain_db == 41)
         self.assertEqual(self.requests[-1], ("adjust-mic-gain", (target_b, 8, -1)))
+
+    def test_microphone_mute_uses_the_current_incarnation_and_device_readback(self):
+        device_a, device_b = self.devices
+        target_a, target_b = device_a["id"], device_b["id"]
+
+        def targets():
+            online, devices = self.client.view("control-devices")
+            return (devices or {}) if online else {}
+
+        self.wait(lambda: target_b in targets())
+        self.assertFalse(targets()[target_b].mic_muted)
+        self.assertFalse(self.client.submit("toggle-mic-mute", target_b))
+        self.assertFalse(self.client.submit("toggle-mic-mute", target_b, 1, 4))
+        self.assertTrue(self.client.submit("toggle-mic-mute", target_b, incarnation=4))
+        self.assertFalse(targets()[target_b].mic_muted)
+        self.wait(lambda: targets()[target_b].mic_muted is True)
+        self.assertEqual(self.requests, [("toggle-mic-mute", (target_b, 4))])
+        self.assertTrue(targets()[target_a].mic_muted)
+
+        device_b.update(incarnation=8, mic_muted=None)
+        self.wait(lambda: targets()[target_b].incarnation == 8)
+        self.assertFalse(self.client.submit("toggle-mic-mute", target_b, incarnation=4))
+        self.assertFalse(self.client.submit("toggle-mic-mute", target_b, incarnation=8))
+        device_b["mic_muted"] = True
+        self.wait(lambda: targets()[target_b].mic_muted is True)
+        self.assertTrue(self.client.submit("toggle-mic-mute", target_b, incarnation=8))
+        self.wait(lambda: targets()[target_b].mic_muted is False)
+        self.assertEqual(self.requests[-1], ("toggle-mic-mute", (target_b, 8)))

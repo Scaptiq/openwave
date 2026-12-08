@@ -264,6 +264,7 @@ matrix-compact-source-level = { $source } input level
 matrix-compact-send-level = { $source } send level in { $mix }
 matrix-compact-master-level = { $mix } master level
 matrix-compact-master = Master
+matrix-mute-mix = Mute { $mix }
 matrix-add-source = + Add Source
 matrix-drag-mix = Drag { $mix } to reorder mixes
 matrix-move-mix-left = Move left
