@@ -673,6 +673,37 @@ pub enum CompactMixerView {
     Mix(MixId),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactWindowPreferences {
+    pub width: i32,
+    pub height: i32,
+    pub open: bool,
+}
+
+impl CompactWindowPreferences {
+    pub const fn vertical() -> Self {
+        Self {
+            width: 440,
+            height: 560,
+            open: false,
+        }
+    }
+
+    pub const fn horizontal() -> Self {
+        Self {
+            width: 840,
+            height: 380,
+            open: false,
+        }
+    }
+
+    pub fn normalized(mut self) -> Self {
+        self.width = self.width.clamp(240, 16_384);
+        self.height = self.height.clamp(160, 16_384);
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Preferences {
     pub width: i32,
@@ -687,6 +718,10 @@ pub struct Preferences {
     pub compact_view: CompactMixerView,
     #[serde(default)]
     pub compact_horizontal: bool,
+    #[serde(default = "CompactWindowPreferences::vertical")]
+    pub compact_vertical_window: CompactWindowPreferences,
+    #[serde(default = "CompactWindowPreferences::horizontal")]
+    pub compact_horizontal_window: CompactWindowPreferences,
     #[serde(default)]
     pub language: LanguagePreference,
     #[serde(default)]
@@ -706,6 +741,8 @@ impl Default for Preferences {
             layout: MixerLayout::Matrix,
             compact_view: CompactMixerView::FollowListening,
             compact_horizontal: false,
+            compact_vertical_window: CompactWindowPreferences::vertical(),
+            compact_horizontal_window: CompactWindowPreferences::horizontal(),
             language: LanguagePreference::System,
             obs: ObsPreferences::default(),
             extra: Map::new(),
@@ -751,6 +788,14 @@ impl Preferences {
             "compact_horizontal",
             prefs.layout == MixerLayout::CompactHorizontal,
         )?;
+        if let Some(value) = map.remove("compact_vertical_window") {
+            prefs.compact_vertical_window =
+                serde_json::from_value::<CompactWindowPreferences>(value)?.normalized();
+        }
+        if let Some(value) = map.remove("compact_horizontal_window") {
+            prefs.compact_horizontal_window =
+                serde_json::from_value::<CompactWindowPreferences>(value)?.normalized();
+        }
         if let Some(value) = map.remove("language") {
             prefs.language = serde_json::from_value(value)?;
         }
@@ -771,6 +816,8 @@ pub struct PreferencesEdit {
     pub tray_icon_color: Option<String>,
     pub layout: Option<MixerLayout>,
     pub compact_view: Option<CompactMixerView>,
+    pub compact_vertical_window: Option<CompactWindowPreferences>,
+    pub compact_horizontal_window: Option<CompactWindowPreferences>,
     pub language: Option<LanguagePreference>,
     pub obs: Option<ObsPreferences>,
 }
@@ -1217,6 +1264,14 @@ mod preferences_tests {
             let preferences = Preferences::from_value(json!({"layout":layout})).unwrap();
             assert_eq!(preferences.compact_horizontal, horizontal);
             assert_eq!(preferences.compact_view, CompactMixerView::FollowListening);
+            assert_eq!(
+                preferences.compact_vertical_window,
+                CompactWindowPreferences::vertical()
+            );
+            assert_eq!(
+                preferences.compact_horizontal_window,
+                CompactWindowPreferences::horizontal()
+            );
         }
     }
 
@@ -1234,6 +1289,7 @@ mod preferences_tests {
                 "layout": "matrix",
                 "compact_view": encoded,
                 "compact_horizontal": true,
+                "compact_horizontal_window": {"width": 980, "height": 420, "open": true},
                 "future_preference": {"enabled": true}
             }))
             .unwrap();
@@ -1241,6 +1297,10 @@ mod preferences_tests {
             assert!(preferences.compact_horizontal);
             let saved = serde_json::to_value(&preferences).unwrap();
             assert_eq!(saved["compact_view"], encoded);
+            assert_eq!(
+                saved["compact_horizontal_window"],
+                json!({"width": 980, "height": 420, "open": true})
+            );
             assert_eq!(saved["future_preference"], json!({"enabled":true}));
             assert_eq!(Preferences::from_value(saved).unwrap(), preferences);
         }

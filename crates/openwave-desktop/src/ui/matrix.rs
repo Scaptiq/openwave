@@ -31,6 +31,7 @@ struct MatrixState {
     grid: gtk::Grid,
     corner: gtk::Box,
     stack: gtk::Stack,
+    fixed_layout: Option<MixerLayout>,
     compact_root: gtk::Box,
     matrix_scroll: gtk::ScrolledWindow,
     compact_scroll: gtk::ScrolledWindow,
@@ -184,6 +185,18 @@ fn parent(widget: &impl IsA<gtk::Widget>) -> Option<gtk::Window> {
 
 impl MatrixView {
     pub fn new(icons: Rc<Icons>, submit: Submit) -> Self {
+        Self::build(icons, submit, None)
+    }
+
+    pub fn new_compact(icons: Rc<Icons>, submit: Submit, layout: MixerLayout) -> Self {
+        assert!(
+            layout.is_compact(),
+            "a detached mixer needs a compact layout"
+        );
+        Self::build(icons, submit, Some(layout))
+    }
+
+    fn build(icons: Rc<Icons>, submit: Submit, fixed_layout: Option<MixerLayout>) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.add_css_class("openwave-matrix");
         let listening_toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -233,7 +246,9 @@ impl MatrixView {
             "matrix-layout-accessible",
         ))]);
         listening_toolbar.append(&layout_selector);
-        widget.append(&listening_toolbar);
+        if fixed_layout.is_none() {
+            widget.append(&listening_toolbar);
+        }
 
         let stack = gtk::Stack::new();
         stack.set_vexpand(true);
@@ -244,7 +259,9 @@ impl MatrixView {
             .vexpand(true)
             .hexpand(true)
             .build();
-        stack.add_named(&scroll, Some("matrix"));
+        if fixed_layout.is_none() {
+            stack.add_named(&scroll, Some("matrix"));
+        }
         let wrapper = gtk::Box::new(gtk::Orientation::Vertical, 10);
         scroll.set_child(Some(&wrapper));
         // The add buttons live in the grid's otherwise empty top-left cell,
@@ -300,12 +317,17 @@ impl MatrixView {
         compact_root.append(&compact_master_slot);
         compact_page.append(&compact_root);
         stack.add_named(&compact_page, Some("compact"));
-        stack.set_visible_child_name("matrix");
+        stack.set_visible_child_name(if fixed_layout.is_some() {
+            "compact"
+        } else {
+            "matrix"
+        });
 
         let state = Rc::new(MatrixState {
             grid,
             corner: corner.clone(),
             stack,
+            fixed_layout,
             compact_root,
             matrix_scroll: scroll,
             compact_scroll,
@@ -372,7 +394,7 @@ impl MatrixView {
                 .layout_selector
                 .connect_selected_notify(move |selector| {
                     let Some(state) = weak.upgrade() else { return };
-                    if state.updating.get() {
+                    if state.fixed_layout.is_some() || state.updating.get() {
                         return;
                     }
                     let layout = match selector.selected() {
@@ -489,7 +511,12 @@ impl MatrixView {
     pub fn render(&self, snapshot: Arc<AppSnapshot>) {
         let previous = self.state.latest.replace(snapshot.clone());
         let desired_changed = !Arc::ptr_eq(&previous.desired, &snapshot.desired);
-        let layout_changed = previous.preferences.layout != snapshot.preferences.layout
+        let layout = self
+            .state
+            .fixed_layout
+            .unwrap_or(snapshot.preferences.layout);
+        let layout_changed = (self.state.fixed_layout.is_none()
+            && previous.preferences.layout != snapshot.preferences.layout)
             || previous.preferences.compact_view != snapshot.preferences.compact_view;
         let data_changed = desired_changed
             || layout_changed
@@ -499,26 +526,29 @@ impl MatrixView {
             || !Arc::ptr_eq(&previous.streams, &snapshot.streams)
             || !Arc::ptr_eq(&previous.outputs, &snapshot.outputs)
             || previous.default_output != snapshot.default_output;
-        let topology_changed = !self
-            .state
-            .source_order
-            .borrow()
-            .iter()
-            .eq(snapshot.desired.sources.keys())
-            || !self
+        let topology_changed = self.state.fixed_layout.is_none()
+            && (!self
                 .state
-                .mix_order
+                .source_order
                 .borrow()
                 .iter()
-                .eq(snapshot.desired.mixes.keys());
+                .eq(snapshot.desired.sources.keys())
+                || !self
+                    .state
+                    .mix_order
+                    .borrow()
+                    .iter()
+                    .eq(snapshot.desired.mixes.keys()));
         self.state.updating.set(true);
         if topology_changed {
             self.state.rebuild(&snapshot);
         }
         if data_changed || topology_changed {
-            self.state.render_listening_controls(&snapshot);
-            self.state.render_data(&snapshot, &previous);
-            self.state.render_compact(&snapshot, &previous);
+            if self.state.fixed_layout.is_none() {
+                self.state.render_listening_controls(&snapshot);
+                self.state.render_data(&snapshot, &previous);
+            }
+            self.state.render_compact(&snapshot, &previous, layout);
         }
         self.widget.set_sensitive(matches!(
             snapshot.lifecycle,
@@ -526,7 +556,7 @@ impl MatrixView {
         ));
         self.state.updating.set(false);
         if self.widget.is_mapped() {
-            if snapshot.preferences.layout == MixerLayout::Matrix {
+            if layout == MixerLayout::Matrix {
                 for row in self.state.rows.borrow().values() {
                     row.meter.set_value(
                         snapshot
@@ -689,8 +719,12 @@ impl MatrixState {
         )));
     }
 
-    fn render_compact(self: &Rc<Self>, snapshot: &AppSnapshot, previous: &AppSnapshot) {
-        let layout = snapshot.preferences.layout;
+    fn render_compact(
+        self: &Rc<Self>,
+        snapshot: &AppSnapshot,
+        previous: &AppSnapshot,
+        layout: MixerLayout,
+    ) {
         if layout == MixerLayout::Matrix {
             if self.compact_key.borrow().is_some() {
                 while let Some(child) = self.compact_channels.first_child() {
@@ -2209,6 +2243,47 @@ mod tests {
 mod smart_switch_visual_tests {
     use super::*;
     use crate::ui::test_support::{Rig, icons};
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn detached_compact_layouts_keep_their_orientation_when_the_main_layout_changes() {
+        adw::init().expect("private GTK display");
+        let rig = Rig::new(serde_json::json!({}), vec![]);
+        let mut snapshot = (*rig.snapshot()).clone();
+        let submitted = Rc::new(Cell::new(0));
+        let commands = submitted.clone();
+        let submit: Submit = Rc::new(move |_| commands.set(commands.get() + 1));
+        let views = [
+            (MixerLayout::CompactVertical, gtk::Orientation::Vertical),
+            (MixerLayout::CompactHorizontal, gtk::Orientation::Horizontal),
+        ]
+        .map(|(layout, orientation)| {
+            (
+                MatrixView::new_compact(icons(), submit.clone(), layout),
+                orientation,
+            )
+        });
+
+        for layout in [
+            MixerLayout::Matrix,
+            MixerLayout::CompactVertical,
+            MixerLayout::CompactHorizontal,
+        ] {
+            Arc::make_mut(&mut snapshot.preferences).layout = layout;
+            let current = Arc::new(snapshot.clone());
+            for (view, orientation) in &views {
+                view.render(current.clone());
+                assert_eq!(
+                    view.state.stack.visible_child_name().as_deref(),
+                    Some("compact")
+                );
+                assert_eq!(view.state.compact_root.orientation(), *orientation);
+                assert!(view.state.stack.child_by_name("matrix").is_none());
+                assert!(view.state.compact_master.borrow().is_some());
+            }
+        }
+        assert_eq!(submitted.get(), 0);
+    }
 
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]

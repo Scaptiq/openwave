@@ -919,6 +919,12 @@ impl Controller {
                     }
                     preferences.compact_view = view;
                 }
+                if let Some(window) = changes.compact_vertical_window {
+                    preferences.compact_vertical_window = window.normalized();
+                }
+                if let Some(window) = changes.compact_horizontal_window {
+                    preferences.compact_horizontal_window = window.normalized();
+                }
                 if let Some(language) = changes.language {
                     preferences.language = language;
                 }

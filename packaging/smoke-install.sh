@@ -10,7 +10,7 @@ Usage: smoke-install.sh --stage DIR [--output-dir DIR] [--driver FILE]
                         [--gtk-tests FILE] [--source-archive FILE --sha256 HEX]
                         [--plugin-worker FILE --plugin-fixture FILE]
                         [--wavecast-peer FILE]
-                        [--case full|audio-flow|microphone-fx|soundboard-backup|plugin-editor|wavecast-ui]
+                        [--case full|audio-flow|compact-mixer|microphone-fx|soundboard-backup|plugin-editor|wavecast-ui]
 
 DIR is either an installed prefix or a DESTDIR containing usr/bin/openwave.
 Build the external driver beforehand (not during a concurrent source edit):
@@ -22,8 +22,10 @@ owns and reaps every child; no host X/audio/session socket is bound. Evidence,
 private state and logs remain in --output-dir (must be empty). The optional
 archive/digest pair ties installed supplied artwork/CSS/VERSION to the single
 prepared release source archive. No package publication or build occurs here.
-The audio-flow case traces a real PipeWire playback stream in the installed UI
+The audio-flow case traces a real PipeWire playback stream in the installed UI,
 and checks output PCM through an unplug and replug cycle.
+The compact-mixer case checks that both compact windows open alongside the
+matrix and reopen at their saved sizes. It also requires xprop.
 The microphone-fx case requires the worker and native gain fixture. It measures
 wet, bypassed and wet PCM on the same installed capture and recording links.
 The soundboard-backup case runs a separate installed media export/restore/cold
@@ -56,7 +58,7 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
             *) echo "Unknown smoke argument: $1" >&2; usage >&2; exit 2;;
         esac
     done
-    case $smoke_case in full|audio-flow|microphone-fx|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
+    case $smoke_case in full|audio-flow|compact-mixer|microphone-fx|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
     # SSH/job launchers can propagate SCHED_IDLE into every audio child. A
     # continuity failure under that policy is not a valid native-session test.
     while read -r field separator value rest; do
@@ -126,6 +128,7 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
     # /run/current-system nor a home/profile directory is exposed to the sandbox.
     mkdir -p "$output/bin"
     tools=(bash env dbus-run-session dbus-daemon dbus-uuidgen Xvfb xdotool import jq pipewire pipewire-pulse wireplumber pw-dump pw-cli pw-link pw-loopback pw-cat pw-top ffmpeg pactl pacat wpctl amixer aplay timeout stdbuf sleep mkdir chmod cat cp cmp rm sha256sum date tee)
+    if [[ $smoke_case == compact-mixer ]]; then tools+=(xprop); fi
     if [[ $smoke_case == wavecast-ui ]]; then tools+=(grep python3); fi
     for tool in "${tools[@]}"; do
         executable=$(type -P "$tool") || { echo "Missing smoke capability: $tool" >&2; exit 1; }
@@ -200,7 +203,7 @@ fi
 
 # The internal entry points are not a user-selectable host execution mode.
 [[ ${OPENWAVE_SMOKE_SANDBOX-} == 1 && $HOME == /work/home && $XDG_RUNTIME_DIR == /work/run && ! -e /dev/snd && ! -e /dev/bus/usb ]] || { echo 'Private sandbox guard failed.' >&2; exit 1; }
-case ${OPENWAVE_SMOKE_CASE-} in full|audio-flow|microphone-fx|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
+case ${OPENWAVE_SMOKE_CASE-} in full|audio-flow|compact-mixer|microphone-fx|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
 if [[ $1 == --inside ]]; then
     # Activate only the accessibility bus required by the GTK checks. Importing
     # host service directories advertises unrelated services, including a
@@ -477,6 +480,103 @@ exercise_output_fanout() {
         screenshot audio-flow-reconnected
     fi
 }
+named_x11_window() {
+    local id title found=
+    # xdotool's title search can miss GTK windows with a UTF-8 WM name.
+    for id in $(xdotool search --onlyvisible --class .); do
+        title=$(LC_ALL=C.UTF-8 xprop -id "$id" -notype _NET_WM_NAME 2>/dev/null) || continue
+        [[ $title == "_NET_WM_NAME = \"$1\"" ]] || continue
+        [[ -z $found ]] || return 1
+        found=$id
+    done
+    [[ -n $found ]] && printf '%s\n' "$found"
+}
+compact_window() { named_x11_window "Compact Mixer — $1"; }
+compact_geometry() {
+    local key value width= height=
+    while IFS='=' read -r key value; do
+        case $key in WIDTH) width=$value ;; HEIGHT) height=$value ;; esac
+    done < <(xdotool getwindowgeometry --shell "$1")
+    [[ $width =~ ^[0-9]+$ && $height =~ ^[0-9]+$ ]] || return 1
+    printf '%s %s\n' "$width" "$height"
+}
+compact_size_matches() {
+    local width height
+    [[ $2 =~ ^[0-9]+$ && $3 =~ ^[0-9]+$ ]] || return 1
+    read -r width height < <(compact_geometry "$1") || return 1
+    # GTK content dimensions and X11 window dimensions can include different borders.
+    ((width >= $2 - 24 && width <= $2 + 24 && height >= $3 - 24 && height <= $3 + 24))
+}
+compact_global_state() {
+    local layout
+    layout=$(jq -ec '{ layout: (.layout // "matrix"), compact_horizontal: (.compact_horizontal // false),
+        compact_view: (.compact_view // "follow_listening") }' /work/config/openwave/ui-state.json) || return
+    /smoke-control state snapshot | jq -Se --argjson layout "$layout" '{ layout: $layout, smart_switch, outputs }'
+}
+exercise_compact_windows() {
+    local main vertical horizontal vertical_width vertical_height horizontal_width horizontal_height
+    local preferences=/work/config/openwave/ui-state.json
+    main=$(named_x11_window OpenWave)
+    [[ $main =~ ^[0-9]+$ ]] || { printf 'Expected one main window, got %q\n' "$main" >&2; return 1; }
+    compact_global_state > /work/evidence/compact-global-before.json
+    jq -e '.layout.layout == "matrix" and .smart_switch.listening_mix == "personal"' \
+        /work/evidence/compact-global-before.json >/dev/null
+
+    /smoke-control window-action 1 compact-vertical
+    wait_command compact_window Vertical
+    vertical=$(compact_window Vertical)
+    [[ $vertical =~ ^[0-9]+$ && $vertical != "$main" && $(named_x11_window OpenWave) == "$main" ]]
+    /smoke-control window-action 1 compact-horizontal
+    wait_command compact_window Horizontal
+    horizontal=$(compact_window Horizontal)
+    [[ $horizontal =~ ^[0-9]+$ && $horizontal != "$main" && $horizontal != "$vertical" ]]
+    [[ $(compact_window Vertical) == "$vertical" && $(named_x11_window OpenWave) == "$main" ]]
+    read -r vertical_width vertical_height < <(compact_geometry "$vertical")
+    read -r horizontal_width horizontal_height < <(compact_geometry "$horizontal")
+    ((vertical_width < vertical_height && horizontal_width > horizontal_height))
+    /smoke-control window-action 1 compact-vertical
+    [[ $(compact_window Vertical) == "$vertical" && $(compact_window Horizontal) == "$horizontal" ]]
+    compact_global_state > /work/evidence/compact-global-both-open.json
+    cmp /work/evidence/compact-global-{before,both-open}.json
+
+    xdotool windowsize "$vertical" 560 790
+    xdotool windowsize "$horizontal" 1080 500
+    wait_command compact_size_matches "$vertical" 560 790
+    wait_command compact_size_matches "$horizontal" 1080 500
+    screenshot compact-windows-open
+
+    /smoke-control tray /work/tray-item.json quit
+    wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
+    finish app_pid
+    jq -e '{ vertical: .compact_vertical_window, horizontal: .compact_horizontal_window } |
+        select(.vertical.open and .horizontal.open and
+            .vertical.width >= 536 and .vertical.height >= 766 and
+            .horizontal.width >= 1056 and .horizontal.height >= 476)' \
+        "$preferences" > /work/evidence/compact-saved-windows.json
+    read -r vertical_width vertical_height < <(jq -r '.vertical | [.width, .height] | @tsv' /work/evidence/compact-saved-windows.json)
+    read -r horizontal_width horizontal_height < <(jq -r '.horizontal | [.width, .height] | @tsv' /work/evidence/compact-saved-windows.json)
+
+    rm -f /work/tray-item.json
+    start app_pid openwave-compact-restored.log env FLATPAK_ID=com.github.openwave /installed/bin/openwave
+    wait_command test -s /work/tray-item.json
+    wait_command named_x11_window OpenWave
+    wait_command compact_window Vertical
+    wait_command compact_window Horizontal
+    /smoke-control wait-node openwave_capture_personal
+    vertical=$(compact_window Vertical)
+    horizontal=$(compact_window Horizontal)
+    [[ $vertical =~ ^[0-9]+$ && $horizontal =~ ^[0-9]+$ && $vertical != "$horizontal" ]]
+    wait_command compact_size_matches "$vertical" "$vertical_width" "$vertical_height"
+    wait_command compact_size_matches "$horizontal" "$horizontal_width" "$horizontal_height"
+    compact_global_state > /work/evidence/compact-global-restored.json
+    cmp /work/evidence/compact-global-{before,restored}.json
+    screenshot compact-windows-restored
+    xdotool windowraise "$vertical"
+    import -window "$vertical" /work/evidence/compact-vertical.png
+    xdotool windowraise "$horizontal"
+    import -window "$horizontal" /work/evidence/compact-horizontal.png
+    printf '%s\n' OPENWAVE_SMOKE_COMPACT_WINDOWS_PASSED
+}
 start_watcher() {
     rm -f /work/tray-item.json /work/watcher-ready
     start watcher_pid watcher.log /smoke-control watcher /work/tray-item.json /work/watcher-ready
@@ -697,6 +797,19 @@ wait_command visible_window
 screenshot matrix-startup
 printf '%s\n' OPENWAVE_SMOKE_GUI_READY
 /smoke-control wait-node openwave_capture_personal
+if [[ $OPENWAVE_SMOKE_CASE == compact-mixer ]]; then
+    exercise_compact_windows
+    /smoke-control tray /work/tray-item.json quit
+    wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
+    finish app_pid
+    cat > /work/evidence/result.txt <<'RESULT'
+PASS: both compact mixer windows open alongside the main matrix and restore
+their sizes after a foreground relaunch. The matrix layout and monitoring
+selections remain unchanged.
+Scope: private device-free PipeWire and X11.
+RESULT
+    exit 0
+fi
 if [[ $OPENWAVE_SMOKE_CASE == microphone-fx ]]; then
     cmp /plugin-worker /installed/libexec/openwave-plugin-live
     sha256sum /installed/libexec/openwave-plugin-live /plugin-gain.so > /work/evidence/microphone-fx-binaries.sha256

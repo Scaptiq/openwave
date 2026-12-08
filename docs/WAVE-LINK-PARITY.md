@@ -886,7 +886,7 @@ adds capabilities beyond the initial baseline:
 | Wave Cast | Two OpenWave peers exchange share codes, assign send and receive mixes, and control the session from the GTK dialog. QUIC carries up to five stereo mixes in both directions. The private two-server PCM test checks all 20 receive channels at once. The remote mixer supports session-scoped permission, level and mute edits, and adding app channels and mixes. Live connection details show network round-trip time, recent transport loss and audio buffer activity. Cross-host validation and official protocol interoperability remain open. |
 | Backup/restore | Automatic and manual complete configuration snapshots, including upgrade recovery. Scenes alone are insufficient. |
 | OBS integration | Audio backup, preview and verified restoration through OBS WebSocket cover existing audio sources and PulseAudio device relinking. Opt-in keyring startup and private automatic history are implemented. Source recreation, pre-update hooks and wider scene/filter audio restoration remain open. See the latest acceptance section for validation scope. |
-| Monitor selection and layout | Explicit listening-mix/output controls and Matrix/CompactVertical/CompactHorizontal layouts are implemented. Core, Linux controller and isolated GTK layout tests pass; broader visual/device acceptance remains required. |
+| Monitor selection and layout | Explicit listening-mix/output controls, three main-window layouts and simultaneous detached vertical and horizontal compact mixers are implemented. Detached windows restore their saved open state and size on normal launch. Desktop window placement and broader device acceptance remain open. |
 | Routing isolation and output defaults | The controller refuses an implicit default-output fallback when a mix has no eligible output (`no_output_still_publishes_and_missing_explicit_output_never_falls_back`). Current installed acceptance must prove a mix with no outputs stays silent, a fresh setup routes the default output only through Personal Mix, and MK.2 stereo mixes do not become one-sided or leak across mixes after driver update/reconnect. Wave Link 3.5 documents these as fixed Windows/macOS regressions. |
 | Localization | System/selected language handling across the advertised 14 languages. Missing. |
 
@@ -2089,3 +2089,20 @@ selected a playing PipeWire stream and traced it through Music and Personal
 to both outputs. Stereo PCM passed on both branches, on the primary alone
 during secondary disconnect, and on the secondary after it returned. Seven
 Core Audio Flow tests and the isolated GTK selection and focus regression passed.
+
+## Independent compact mixer windows
+
+The application menu opens separate vertical and horizontal compact mixers.
+Both can stay open while the main matrix is visible. They share mixer controls
+and metering, and each keeps its own orientation. A compact window can reopen
+the main mixer. Open state and size are saved independently and restored after
+a normal restart. Placement remains under desktop window management.
+
+The reference workflow is [Wave Link's independent compact windows](https://www.elgato.com/eu/et/explorer/products/wave/whats-new-in-wave-link-33-beta/).
+
+Two isolated GTK tests verified fixed orientations, shared fader updates while
+the main window was hidden, and the window lifecycle. All 42 controller
+mutation tests passed. The installed CachyOS `--case compact-mixer` run at
+`target/evidence/detached-compact-installed.sz8Vh9` verified simultaneous
+windows, singleton actions, and both sizes after quitting and relaunching.
+The main layout and monitoring selections were preserved.

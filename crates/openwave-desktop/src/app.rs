@@ -136,6 +136,110 @@ pub fn run(args: Vec<String>) -> i32 {
     if failed.get() { 1 } else { code }
 }
 
+struct CompactMixerWindow {
+    layout: MixerLayout,
+    window: adw::Window,
+    title: adw::WindowTitle,
+    show_main: gtk::Button,
+    body: gtk::Box,
+    mixer: RefCell<MatrixView>,
+}
+
+impl CompactMixerWindow {
+    fn new(ui: &Rc<AppUi>, layout: MixerLayout, saved: &CompactWindowPreferences) -> Self {
+        let window = adw::Window::builder()
+            .application(&ui.application)
+            .default_width(saved.width)
+            .default_height(saved.height)
+            .hide_on_close(true)
+            .build();
+        window.set_widget_name("compact-mixer-window");
+        let title = adw::WindowTitle::new("", "");
+        let header = adw::HeaderBar::builder().title_widget(&title).build();
+        let show_main = gtk::Button::new();
+        let weak = Rc::downgrade(ui);
+        show_main.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade().filter(|ui| !ui.shutdown_requested.get()) {
+                ui.present_main_window(false);
+            }
+        });
+        header.pack_start(&show_main);
+
+        let mixer = MatrixView::new_compact(ui.icons.clone(), ui.submit.clone(), layout);
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        body.append(&header);
+        body.append(&mixer.widget);
+        window.set_content(Some(&body));
+
+        let weak = Rc::downgrade(ui);
+        window.connect_close_request(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.close_compact_mixer(layout);
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        let view = Self {
+            layout,
+            window,
+            title,
+            show_main,
+            body,
+            mixer: RefCell::new(mixer),
+        };
+        view.retranslate();
+        view
+    }
+
+    fn retranslate(&self) {
+        let title = tr(match self.layout {
+            MixerLayout::CompactVertical => "app-compact-vertical-title",
+            MixerLayout::CompactHorizontal => "app-compact-horizontal-title",
+            MixerLayout::Matrix => unreachable!("a compact window has a fixed orientation"),
+        });
+        self.window.set_title(Some(&title));
+        self.title.set_title(&title);
+        self.show_main.set_label(&tr("app-main-mixer"));
+        self.show_main
+            .set_tooltip_text(Some(&tr("app-show-main-mixer")));
+    }
+
+    fn reload_interface(&self, icons: Rc<Icons>, submit: Submit) {
+        self.retranslate();
+        let mut current = self.mixer.borrow_mut();
+        let positions = current.scroll_positions();
+        let replacement = MatrixView::new_compact(icons, submit, self.layout);
+        self.body.remove(&current.widget);
+        self.body.append(&replacement.widget);
+        replacement.restore_positions(positions);
+        *current = replacement;
+    }
+
+    fn render(&self, snapshot: Arc<AppSnapshot>, active: bool) {
+        let mixer = self.mixer.borrow();
+        mixer.render(snapshot);
+        mixer.widget.set_sensitive(active);
+    }
+
+    fn preferences(&self, open: bool) -> CompactWindowPreferences {
+        let (width, height) = if self.window.is_maximized()
+            || self.window.is_fullscreen()
+            || self.window.width() <= 0
+            || self.window.height() <= 0
+        {
+            self.window.default_size()
+        } else {
+            (self.window.width(), self.window.height())
+        };
+        CompactWindowPreferences {
+            width,
+            height,
+            open,
+        }
+    }
+}
+
 struct AppUi {
     application: adw::Application,
     paths: RuntimePaths,
@@ -143,6 +247,7 @@ struct AppUi {
     window: adw::ApplicationWindow,
     icons: Rc<Icons>,
     matrix: RefCell<MatrixView>,
+    compact_mixers: RefCell<Vec<Rc<CompactMixerWindow>>>,
     sidebar: RefCell<Sidebar>,
     split: adw::OverlaySplitView,
     title: adw::WindowTitle,
@@ -169,6 +274,7 @@ struct AppUi {
     render_pending: Cell<bool>,
     activated: Cell<bool>,
     main_presented: Cell<bool>,
+    restore_compact_on_ready: Cell<bool>,
     start_hidden: Cell<bool>,
     shutdown_requested: Cell<bool>,
     stopped: Cell<bool>,
@@ -343,6 +449,7 @@ impl AppUi {
                 window,
                 icons: icons.clone(),
                 matrix: RefCell::new(matrix),
+                compact_mixers: RefCell::new(Vec::new()),
                 sidebar: RefCell::new(sidebar),
                 split,
                 title,
@@ -369,6 +476,7 @@ impl AppUi {
                 render_pending: Cell::new(false),
                 activated: Cell::new(false),
                 main_presented: Cell::new(false),
+                restore_compact_on_ready: Cell::new(false),
                 start_hidden: Cell::new(false),
                 shutdown_requested: Cell::new(false),
                 stopped: Cell::new(false),
@@ -403,7 +511,7 @@ impl AppUi {
                     dialog.present();
                     return glib::Propagation::Stop;
                 }
-                if ui.tray_active()
+                if (ui.tray_active() || ui.compact_mixer_visible())
                     && ui.latest.borrow().setup_phase == SetupPhase::Ready
                     && !ui.shutdown_requested.get()
                     && matches!(
@@ -411,7 +519,7 @@ impl AppUi {
                         Lifecycle::Starting | Lifecycle::Running
                     )
                 {
-                    ui.save_geometry();
+                    ui.save_geometry(false);
                     ui.window.set_visible(false);
                 } else {
                     ui.request_quit();
@@ -419,6 +527,19 @@ impl AppUi {
             }
             glib::Propagation::Stop
         });
+        for (name, layout) in [
+            ("compact-vertical", MixerLayout::CompactVertical),
+            ("compact-horizontal", MixerLayout::CompactHorizontal),
+        ] {
+            let action = gio::SimpleAction::new(name, None);
+            let weak = Rc::downgrade(&ui);
+            action.connect_activate(move |_, _| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.open_compact_mixer(layout, ui.handle.snapshot());
+                }
+            });
+            ui.window.add_action(&action);
+        }
         let settings = gio::SimpleAction::new("settings", None);
         let weak = Rc::downgrade(&ui);
         settings.connect_activate(move |_, _| {
@@ -700,7 +821,9 @@ impl AppUi {
             return;
         }
         let first = !self.activated.replace(true);
-        if !first {
+        if first {
+            self.restore_compact_on_ready.set(!self.start_hidden.get());
+        } else {
             self.start_hidden.set(false);
         }
         let snapshot = self.handle.snapshot();
@@ -734,6 +857,91 @@ impl AppUi {
         }
     }
 
+    fn compact_mixer(&self, layout: MixerLayout) -> Option<Rc<CompactMixerWindow>> {
+        self.compact_mixers
+            .borrow()
+            .iter()
+            .find(|window| window.layout == layout)
+            .cloned()
+    }
+
+    fn compact_mixer_visible(&self) -> bool {
+        self.compact_mixers
+            .borrow()
+            .iter()
+            .any(|window| window.window.is_visible())
+    }
+
+    fn open_compact_mixer(self: &Rc<Self>, layout: MixerLayout, snapshot: Arc<AppSnapshot>) {
+        if self.shutdown_requested.get()
+            || snapshot.setup_phase != SetupPhase::Ready
+            || !matches!(snapshot.lifecycle, Lifecycle::Starting | Lifecycle::Running)
+        {
+            return;
+        }
+        let saved = match layout {
+            MixerLayout::CompactVertical => &snapshot.preferences.compact_vertical_window,
+            MixerLayout::CompactHorizontal => &snapshot.preferences.compact_horizontal_window,
+            MixerLayout::Matrix => return,
+        };
+        let view = self.compact_mixer(layout).unwrap_or_else(|| {
+            let view = Rc::new(CompactMixerWindow::new(self, layout, saved));
+            self.compact_mixers.borrow_mut().push(view.clone());
+            view
+        });
+        view.window.present();
+        view.render(snapshot, true);
+    }
+
+    fn close_compact_mixer(self: &Rc<Self>, layout: MixerLayout) {
+        let Some(view) = self
+            .compact_mixer(layout)
+            .filter(|view| view.window.is_visible())
+        else {
+            return;
+        };
+        let saved = view.preferences(false);
+        view.window.set_visible(false);
+        view.window.set_default_size(saved.width, saved.height);
+        if self.shutdown_requested.get() || self.stopped.get() {
+            return;
+        }
+        let mut changes = PreferencesEdit::default();
+        match layout {
+            MixerLayout::CompactVertical => changes.compact_vertical_window = Some(saved),
+            MixerLayout::CompactHorizontal => changes.compact_horizontal_window = Some(saved),
+            MixerLayout::Matrix => return,
+        }
+        self.submit_command(AppCommand::SetPreferences { changes });
+        if !self.window.is_visible() && !self.compact_mixer_visible() && !self.tray_active() {
+            self.present_main_window(false);
+        }
+    }
+
+    fn restore_compact_mixers(self: &Rc<Self>, snapshot: &Arc<AppSnapshot>) {
+        if snapshot.revision == 0
+            || snapshot.setup_phase != SetupPhase::Ready
+            || !matches!(snapshot.lifecycle, Lifecycle::Starting | Lifecycle::Running)
+            || !self.restore_compact_on_ready.replace(false)
+        {
+            return;
+        }
+        for (layout, open) in [
+            (
+                MixerLayout::CompactVertical,
+                snapshot.preferences.compact_vertical_window.open,
+            ),
+            (
+                MixerLayout::CompactHorizontal,
+                snapshot.preferences.compact_horizontal_window.open,
+            ),
+        ] {
+            if open {
+                self.open_compact_mixer(layout, snapshot.clone());
+            }
+        }
+    }
+
     fn tray_active(&self) -> bool {
         self.tray.borrow().as_ref().is_some_and(Tray::host_active)
     }
@@ -755,7 +963,11 @@ impl AppUi {
         } else {
             self.start_hidden.set(false);
             // Present before releasing the last application hold.
-            if self.activated.get() && !self.stopped.get() && !self.window.is_visible() {
+            if self.activated.get()
+                && !self.stopped.get()
+                && !self.window.is_visible()
+                && !self.compact_mixer_visible()
+            {
                 self.window.present();
                 self.render_widgets();
             }
@@ -767,18 +979,30 @@ impl AppUi {
             self.error("Operation was not accepted", &error.to_string());
         }
     }
-    fn save_geometry(&self) {
+    fn save_geometry(&self, include_compact: bool) {
         let snapshot = self.handle.snapshot();
         if !matches!(snapshot.lifecycle, Lifecycle::Running | Lifecycle::Starting) {
             return;
         }
         let maximized = self.window.is_maximized();
-        let changes = PreferencesEdit {
-            width: (!maximized).then(|| self.window.width().max(820)),
-            height: (!maximized).then(|| self.window.height().max(480)),
-            maximized: Some(maximized),
+        let mut changes = PreferencesEdit {
+            width: (!maximized && self.window.width() > 0).then(|| self.window.width().max(820)),
+            height: (!maximized && self.window.height() > 0).then(|| self.window.height().max(480)),
+            maximized: (self.window.width() > 0 && self.window.height() > 0).then_some(maximized),
             ..Default::default()
         };
+        if include_compact {
+            for view in self.compact_mixers.borrow().iter() {
+                let saved = view.preferences(view.window.is_visible());
+                match view.layout {
+                    MixerLayout::CompactVertical => changes.compact_vertical_window = Some(saved),
+                    MixerLayout::CompactHorizontal => {
+                        changes.compact_horizontal_window = Some(saved)
+                    }
+                    MixerLayout::Matrix => {}
+                }
+            }
+        }
         if let Err(error) = self.handle.submit(AppCommand::SetPreferences { changes }) {
             log::warn!("Window geometry was not saved: {error}");
         }
@@ -803,7 +1027,7 @@ impl AppUi {
         if self.shutdown_requested.replace(true) {
             return;
         }
-        self.save_geometry();
+        self.save_geometry(true);
         match self.handle.submit(AppCommand::Shutdown) {
             Ok(_) => {
                 self.set_status("Stopping OpenWave; waiting for owned device and audio workers…")
@@ -837,7 +1061,7 @@ impl AppUi {
             dialog.present();
             return;
         }
-        self.save_geometry();
+        self.save_geometry(true);
         match self.handle.submit(AppCommand::PrepareUninstall {
             canonical_identity: identity,
         }) {
@@ -882,7 +1106,7 @@ impl AppUi {
                 let Some(ui) = confirm.upgrade() else {
                     return Err("OpenWave is no longer available".into());
                 };
-                ui.save_geometry();
+                ui.save_geometry(true);
                 let id = ui
                     .handle
                     .submit(AppCommand::ConfirmUninstall {
@@ -1046,6 +1270,9 @@ impl AppUi {
             RuntimeEvent::ShutdownFinished(result) => match result {
                 Ok(()) => {
                     self.stopped.set(true);
+                    for window in self.compact_mixers.borrow().iter() {
+                        window.window.set_visible(false);
+                    }
                     if let Some(tray) = self.tray.borrow().as_ref() {
                         tray.shutdown();
                     }
@@ -1143,6 +1370,7 @@ impl AppUi {
         if self.activated.get() {
             self.render_setup(&snapshot.setup_phase);
             self.render_calibration(snapshot.calibration.as_ref());
+            self.restore_compact_mixers(&snapshot);
         }
         if snapshot.scene_pending {
             self.set_status("Applying scene; waiting for all device operations…");
@@ -1152,7 +1380,7 @@ impl AppUi {
             glib::timeout_add_local_once(Duration::from_millis(50), move || {
                 if let Some(ui) = weak.upgrade() {
                     ui.render_pending.set(false);
-                    if ui.window.is_visible() {
+                    if ui.window.is_visible() || ui.compact_mixer_visible() {
                         ui.render_widgets();
                     }
                 }
@@ -1204,6 +1432,9 @@ impl AppUi {
         self.split.set_sidebar(Some(&sidebar.widget));
         *self.matrix.borrow_mut() = matrix;
         *self.sidebar.borrow_mut() = sidebar;
+        for window in self.compact_mixers.borrow().iter() {
+            window.reload_interface(self.icons.clone(), self.submit.clone());
+        }
         self.rendered_revision.set(None);
         // Setup and calibration dialogs are re-presented; generations fence the old responses.
         *self.setup_phase.borrow_mut() = None;
@@ -1231,6 +1462,11 @@ impl AppUi {
         }
         let active = matches!(snapshot.lifecycle, Lifecycle::Starting | Lifecycle::Running)
             && snapshot.setup_phase == SetupPhase::Ready;
+        for window in self.compact_mixers.borrow().iter() {
+            if window.window.is_visible() {
+                window.render(snapshot.clone(), active && !self.shutdown_requested.get());
+            }
+        }
         self.mixer_view_button.set_sensitive(active);
         matrix.widget.set_sensitive(active);
         sidebar.widget.set_sensitive(active);
@@ -1697,6 +1933,14 @@ fn update_mixer_view_button(button: &gtk::Button, layout: MixerLayout) {
 fn application_menu() -> gio::Menu {
     let menu = gio::Menu::new();
     menu.append(Some(&tr("app-audio-flow")), Some("win.audio-flow"));
+    menu.append(
+        Some(&tr("app-open-compact-vertical-window")),
+        Some("win.compact-vertical"),
+    );
+    menu.append(
+        Some(&tr("app-open-compact-horizontal-window")),
+        Some("win.compact-horizontal"),
+    );
     menu.append(Some(&tr("menu-soundboard")), Some("win.soundboard"));
     menu.append(Some(&tr("menu-wavecast")), Some("win.wavecast"));
     menu.append(Some(&tr("menu-settings")), Some("win.settings"));
@@ -1991,6 +2235,8 @@ mod tests {
             actions,
             [
                 "win.audio-flow",
+                "win.compact-vertical",
+                "win.compact-horizontal",
                 "win.soundboard",
                 "win.wavecast",
                 "win.settings",
@@ -2266,6 +2512,93 @@ mod tests {
             rig.snapshot().desired.matrix.smart_switch().unwrap(),
             listening
         );
+        ui.window.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn detached_compact_mixers_share_updates_and_keep_main_layout() {
+        let (rig, ui) = fixture();
+        let saved_vertical = CompactWindowPreferences {
+            width: 540,
+            height: 592,
+            open: true,
+        };
+        ui.submit_command(AppCommand::SetPreferences {
+            changes: PreferencesEdit {
+                compact_view: Some(CompactMixerView::AllChannels),
+                compact_vertical_window: Some(saved_vertical),
+                ..PreferencesEdit::default()
+            },
+        });
+        let source = Source::new("Player".into(), SourceKind::App);
+        let id = source.id.clone();
+        ui.submit_command(AppCommand::AddSource { source });
+        until(&rig, &ui, || {
+            let snapshot = rig.snapshot();
+            snapshot.preferences.compact_vertical_window == saved_vertical
+                && snapshot.desired.sources.contains_key(&id)
+        });
+
+        ui.activate();
+        until(&rig, &ui, || {
+            ui.compact_mixer(MixerLayout::CompactVertical)
+                .is_some_and(|view| view.window.is_mapped())
+        });
+        let listening = rig.snapshot().desired.matrix.smart_switch().unwrap();
+        gtk::prelude::WidgetExt::activate_action(&ui.window, "win.compact-horizontal", None)
+            .unwrap();
+        let vertical = ui.compact_mixer(MixerLayout::CompactVertical).unwrap();
+        let horizontal = ui.compact_mixer(MixerLayout::CompactHorizontal).unwrap();
+        until(&rig, &ui, || horizontal.window.is_mapped());
+        assert!(ui.window.is_visible());
+        assert_eq!(vertical.window.default_size(), (540, 592));
+        assert_eq!(rig.snapshot().preferences.layout, MixerLayout::Matrix);
+        gtk::prelude::WidgetExt::activate_action(&ui.window, "win.compact-vertical", None).unwrap();
+        assert_eq!(ui.compact_mixers.borrow().len(), 2);
+        let fader_name = format!("compact-input-{id}");
+        let vertical_scale = descendants::<gtk::Scale>(&vertical.window)
+            .into_iter()
+            .find(|scale| scale.widget_name() == fader_name)
+            .unwrap();
+        let horizontal_scale = descendants::<gtk::Scale>(&horizontal.window)
+            .into_iter()
+            .find(|scale| scale.widget_name() == fader_name)
+            .unwrap();
+        assert_eq!(vertical_scale.orientation(), gtk::Orientation::Horizontal);
+        assert_eq!(horizontal_scale.orientation(), gtk::Orientation::Vertical);
+
+        ui.window.close();
+        assert!(!ui.window.is_visible());
+        ui.host_changed(false);
+        assert!(!ui.window.is_visible());
+        vertical_scale.set_value(0.42);
+        until(&rig, &ui, || {
+            (rig.snapshot().desired.sources[&id].level - 0.42).abs() < 1e-6
+                && (horizontal_scale.value() - 0.42).abs() < 1e-6
+        });
+        vertical.show_main.emit_clicked();
+        assert!(ui.window.is_visible());
+        vertical.window.close();
+        until(&rig, &ui, || {
+            !vertical.window.is_visible()
+                && !rig.snapshot().preferences.compact_vertical_window.open
+        });
+        assert!(horizontal.window.is_visible());
+        assert_eq!(rig.snapshot().preferences.layout, MixerLayout::Matrix);
+        assert_eq!(
+            rig.snapshot().desired.matrix.smart_switch().unwrap(),
+            listening
+        );
+
+        ui.save_geometry(true);
+        until(&rig, &ui, || {
+            let snapshot = rig.snapshot();
+            !snapshot.preferences.compact_vertical_window.open
+                && snapshot.preferences.compact_horizontal_window.open
+        });
+        vertical.window.destroy();
+        horizontal.window.destroy();
         ui.window.destroy();
     }
 

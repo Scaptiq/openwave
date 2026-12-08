@@ -1405,6 +1405,69 @@ fn language_preference_persists_without_routing_or_renaming_user_data() {
 }
 
 #[test]
+fn compact_window_preferences_persist_independently_of_the_main_layout() {
+    let mut f = Rig::new(json!({}), json!({}), None);
+    f.barrier("compact-windows-ready");
+    let before = f.handle.snapshot();
+    assert!(!before.preferences.compact_vertical_window.open);
+    assert!(!before.preferences.compact_horizontal_window.open);
+    f.drain();
+    let horizontal = CompactWindowPreferences {
+        width: 900,
+        height: 410,
+        open: true,
+    };
+    for (vertical, horizontal) in [
+        (
+            Some(CompactWindowPreferences {
+                width: 420,
+                height: 700,
+                open: true,
+            }),
+            None,
+        ),
+        (None, Some(horizontal)),
+        (
+            Some(CompactWindowPreferences {
+                width: 420,
+                height: 700,
+                open: false,
+            }),
+            None,
+        ),
+    ] {
+        f.apply(AppCommand::SetPreferences {
+            changes: PreferencesEdit {
+                compact_vertical_window: vertical,
+                compact_horizontal_window: horizontal,
+                ..Default::default()
+            },
+        });
+    }
+    f.barrier("compact-windows-saved");
+    let after = f.handle.snapshot();
+    assert_eq!(after.preferences.layout, before.preferences.layout);
+    assert_eq!(
+        after.preferences.compact_view,
+        before.preferences.compact_view
+    );
+    assert!(std::sync::Arc::ptr_eq(&before.desired, &after.desired));
+    assert!(f.drain().is_empty());
+    let raw = std::fs::read_to_string(f.root.path().join("ui-state.json")).unwrap();
+    let reloaded = Rig::new(json!({}), json!({}), Some(("ui-state.json", &raw)));
+    let saved = reloaded.handle.snapshot();
+    assert_eq!(saved.preferences.compact_horizontal_window, horizontal);
+    assert_eq!(
+        saved.preferences.compact_vertical_window,
+        CompactWindowPreferences {
+            width: 420,
+            height: 700,
+            open: false,
+        }
+    );
+}
+
+#[test]
 fn obs_preferences_persist_without_dispatching_audio_or_usb_commands() {
     let mut f = Rig::new(json!({}), json!({}), None);
     f.barrier("obs-ready");
