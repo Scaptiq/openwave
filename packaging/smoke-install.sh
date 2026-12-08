@@ -9,7 +9,7 @@ usage() {
 Usage: smoke-install.sh --stage DIR [--output-dir DIR] [--driver FILE]
                         [--gtk-tests FILE] [--source-archive FILE --sha256 HEX]
                         [--plugin-worker FILE --plugin-fixture FILE]
-                        [--wavecast-peer FILE]
+                        [--wavecast-peer FILE] [--wavecast-diagnostics]
                         [--case full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|pre-update-backup|damaged-config-restore|plugin-editor|wavecast-ui|streamcontroller-mixes]
 
 DIR is either an installed prefix or a DESTDIR containing usr/bin/openwave.
@@ -45,6 +45,9 @@ The wavecast-ui case requires --wavecast-peer (the wavecast-peer-smoke example)
 and Python 3. It tests the installed GTK controls and measures bidirectional PCM
 between two private audio graphs over authenticated loopback QUIC. The peer also
 edits the installed mixer with an explicit permission grant from the GTK app.
+Use --wavecast-diagnostics with that case to retain both endpoints' PCM and
+route-gate traces and a bounded profiler capture from each private PipeWire server.
+An external taskset can constrain the whole fixture without changing its PCM checks.
 The streamcontroller-mixes case checks the installed public mix actions and
 measures their effect on two independent published stereo mixes. It needs no deck.
 
@@ -57,18 +60,23 @@ USAGE
 }
 
 if [[ ${1-} != --inside && ${1-} != --session ]]; then
-    stage= output= driver= gtk_tests= archive= digest= plugin_worker= plugin_fixture= wavecast_peer= smoke_case=full
+    stage= output= driver= gtk_tests= archive= digest= plugin_worker= plugin_fixture= wavecast_peer= wavecast_diagnostics=0 smoke_case=full
     while (($#)); do
         case $1 in
             --stage|--output-dir|--driver|--gtk-tests|--source-archive|--sha256|--plugin-worker|--plugin-fixture|--wavecast-peer|--case)
                 (($# >= 2)) || { usage >&2; exit 2; }
                 case $1 in --stage) stage=$2;; --output-dir) output=$2;; --driver) driver=$2;; --gtk-tests) gtk_tests=$2;; --source-archive) archive=$2;; --sha256) digest=$2;; --plugin-worker) plugin_worker=$2;; --plugin-fixture) plugin_fixture=$2;; --wavecast-peer) wavecast_peer=$2;; --case) smoke_case=$2;; esac
                 shift 2;;
+            --wavecast-diagnostics) wavecast_diagnostics=1; shift;;
             --help|-h) usage; exit 0;;
             *) echo "Unknown smoke argument: $1" >&2; usage >&2; exit 2;;
         esac
     done
     case $smoke_case in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|smart-switch|soundboard-backup|pre-update-backup|damaged-config-restore|plugin-editor|wavecast-ui|streamcontroller-mixes) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
+    if [[ $wavecast_diagnostics == 1 && $smoke_case != wavecast-ui ]]; then
+        echo 'Use --wavecast-diagnostics with --case wavecast-ui.' >&2
+        exit 2
+    fi
     # SSH/job launchers can propagate SCHED_IDLE into every audio child. A
     # continuity failure under that policy is not a valid native-session test.
     while read -r field separator value rest; do
@@ -140,6 +148,7 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
     tools=(bash env dbus-run-session dbus-daemon dbus-uuidgen Xvfb xdotool import jq pipewire pipewire-pulse wireplumber pw-dump pw-cli pw-link pw-loopback pw-cat pw-top ffmpeg pactl pacat wpctl amixer aplay timeout stdbuf sleep mkdir chmod cat cp cmp rm sha256sum date tee)
     if [[ $smoke_case == compact-mixer ]]; then tools+=(xprop); fi
     if [[ $smoke_case == wavecast-ui ]]; then tools+=(grep python3); fi
+    if [[ $wavecast_diagnostics == 1 ]]; then tools+=(pw-profiler); fi
     for tool in "${tools[@]}"; do
         executable=$(type -P "$tool") || { echo "Missing smoke capability: $tool" >&2; exit 1; }
         executable=$(realpath "$executable")
@@ -180,6 +189,9 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
     fi
     if [[ $smoke_case == wavecast-ui ]]; then
         bwrap_args+=(--ro-bind "$wavecast_peer" /wavecast-peer)
+        if [[ $wavecast_diagnostics == 1 ]]; then
+            bwrap_args+=(--setenv OPENWAVE_WAVECAST_PCM_DIAGNOSTICS 1)
+        fi
     fi
     # The selected Nix AT-SPI launcher has this compile-time daemon path.
     # Expose only the resolved executable, not the host system profile.
@@ -257,6 +269,13 @@ cleanup() {
     if ((status != 0)) && [[ ${DISPLAY-} == :99 ]]; then
         timeout 5 import -window root /work/evidence/failure-ui.png 2>/dev/null || true
         timeout 10 /smoke-control ui dump > /work/evidence/failure-accessibility.txt 2>/dev/null || true
+    fi
+    if ((status != 0)) && [[ ${OPENWAVE_WAVECAST_PCM_DIAGNOSTICS-} == 1 && -n $app_pid && -s /work/tray-item.json ]]; then
+        # A failed GTK assertion must still let the app close its Wave Cast
+        # session and flush traces before the private audio servers go away.
+        if timeout 8 /smoke-control tray /work/tray-item.json quit; then
+            timeout 8 bash -c 'while kill -0 "$1" 2>/dev/null; do sleep .2; done' bash "$app_pid" || true
+        fi
     fi
     # Let the standalone worker flush its aggregate diagnostics while its
     # PipeWire server is still alive. Concurrent server/client teardown can
@@ -647,6 +666,7 @@ run_wavecast_ui() {
     local peer_runtime=/work/wavecast-b/run peer_config=/work/wavecast-b/config
     local peer_pulse="unix:$peer_runtime/pulse/native"
     local b_bus_pid= b_pipewire_pid= b_pulse_pid= b_policy_pid= b_peer_pid= b_tone_pid= failed=0
+    local profiler_pid= b_profiler_pid=
     local wavecast_b=(env XDG_RUNTIME_DIR="$peer_runtime" XDG_CONFIG_HOME="$peer_config"
         PIPEWIRE_RUNTIME_DIR="$peer_runtime" PIPEWIRE_REMOTE=pipewire-0 PULSE_SERVER="$peer_pulse"
         DBUS_SESSION_BUS_ADDRESS="unix:path=$peer_runtime/bus")
@@ -708,6 +728,11 @@ PY
           pacat --playback --raw --format=float32le --rate=48000 --channels=2 --client-name="Fixture Wave B" --property="application.name=Fixture Wave B" --property="node.name=fixture_wavecast_b" --device=fixture_output
     '
     "${b_control[@]}" wait-node fixture_wavecast_b
+    if [[ ${OPENWAVE_WAVECAST_PCM_DIAGNOSTICS-} == 1 ]]; then
+        grep '^Cpus_allowed_list:' /proc/self/status > /work/evidence/wavecast-cpu-affinity.txt
+        start profiler_pid wavecast-installed-profiler.log timeout --signal=INT --kill-after=2 24 pw-profiler -J -n 40000
+        start b_profiler_pid wavecast-peer-profiler.log "${wavecast_b[@]}" timeout --signal=INT --kill-after=2 24 pw-profiler -J -n 40000
+    fi
     /smoke-control wavecast-ui verify || failed=1
     "${b_control[@]}" record openwave_capture_wavecast_rx /work/evidence/wavecast-peer-receive.f32 0.25 || failed=1
     "${wavecast_b[@]}" pw-dump > /work/evidence/wavecast-peer-graph.json
@@ -732,6 +757,14 @@ PY
     finish app_pid
     stop tone_pid
     sha256sum /wavecast-peer > /work/evidence/wavecast-peer.sha256
+    if [[ ${OPENWAVE_WAVECAST_PCM_DIAGNOSTICS-} == 1 ]]; then
+        stop profiler_pid
+        stop b_profiler_pid
+        grep -q '^WAVECAST_PCM_DIAGNOSTICS ' /work/logs/openwave.log || failed=1
+        grep -q '^WAVECAST_PCM_DIAGNOSTICS ' /work/logs/wavecast-peer.log || failed=1
+        grep -q '"type": "clock"' /work/logs/wavecast-installed-profiler.log || failed=1
+        grep -q '"type": "clock"' /work/logs/wavecast-peer-profiler.log || failed=1
+    fi
     ((failed == 0)) || return 1
     cat > /work/evidence/result.txt <<'RESULT'
 PASS: installed GTK Wave Cast connection and disconnect over loopback QUIC.

@@ -26,17 +26,53 @@ use std::{
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
+const MIN_GRAPH_POLL_IDLE: Duration = Duration::from_millis(150);
 const FX_RETRY: Duration = Duration::from_secs(5);
 const CLEANUP_ATTEMPTS: usize = 3;
 const CLEANUP_SETTLE: Duration = Duration::from_millis(100);
+mod graph_trace;
 mod plugins;
+use graph_trace::{CycleTiming, GraphFailure, GraphOutcome, GraphTrace};
 pub use plugins::LivePluginSession;
-// A full pass costs two pw-dumps and five pactl calls (~190 ms live), so a held
-// dial retunes routes in place and the verifying pass waits for it to settle.
+// A full pass samples both PipeWire and PulseAudio. A held dial retunes routes
+// in place, then the verifying pass waits for it to settle.
 const RETUNE_SETTLE: Duration = Duration::from_millis(250);
 // Verify new MicrophoneFX nodes and links promptly after an actual graph change.
 // Idle or failing devices keep the ordinary mixer poll interval.
 const MICROPHONE_CHECK_DELAY: Duration = Duration::from_millis(150);
+fn graph_poll_delay(interval: Duration, sample_age: Duration) -> Duration {
+    interval
+        .saturating_sub(sample_age)
+        .max(MIN_GRAPH_POLL_IDLE.min(interval))
+}
+
+#[cfg(test)]
+mod graph_poll_tests {
+    use super::*;
+
+    #[test]
+    fn successful_polls_account_for_sample_age_with_a_bounded_idle() {
+        assert_eq!(
+            graph_poll_delay(POLL_INTERVAL, Duration::ZERO),
+            POLL_INTERVAL
+        );
+        assert_eq!(
+            graph_poll_delay(POLL_INTERVAL, Duration::from_millis(200)),
+            Duration::from_millis(800)
+        );
+        for sample_age in [Duration::from_millis(950), Duration::from_secs(3)] {
+            assert_eq!(
+                graph_poll_delay(POLL_INTERVAL, sample_age),
+                MIN_GRAPH_POLL_IDLE
+            );
+        }
+        let short_interval = Duration::from_millis(25);
+        assert_eq!(
+            graph_poll_delay(short_interval, Duration::from_secs(1)),
+            short_interval
+        );
+    }
+}
 fn unavailable(message: impl Into<String>) -> OperationError {
     OperationError::new(ErrorCode::Unavailable, message)
 }
@@ -693,6 +729,61 @@ pub trait GraphBackend: Send {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct PulseGraphLists {
+    sinks: Vec<Value>,
+    sources: Vec<Value>,
+    sink_inputs: Vec<Value>,
+    modules: Vec<Value>,
+}
+
+impl PulseGraphLists {
+    fn parse(output: &[u8]) -> Result<Self> {
+        // The bulk response has named lists. Serde structs also accept positional arrays.
+        if output.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+            return Err(unavailable("pactl list: expected a JSON object"));
+        }
+        serde_json::from_slice(output).map_err(|error| unavailable(format!("pactl list: {error}")))
+    }
+}
+
+#[cfg(test)]
+mod pulse_graph_list_tests {
+    use super::*;
+
+    #[test]
+    fn bulk_response_accepts_named_lists_and_ignores_additional_lists() {
+        let lists = PulseGraphLists::parse(
+            br#"{"sinks":[{"index":1}],"sources":[],"sink_inputs":[{"index":2}],"modules":[],"cards":[{"index":3}]}"#,
+        )
+        .unwrap();
+        assert_eq!(lists.sinks, [json!({"index": 1})]);
+        assert!(lists.sources.is_empty());
+        assert_eq!(lists.sink_inputs, [json!({"index": 2})]);
+        assert!(lists.modules.is_empty());
+    }
+
+    #[test]
+    fn bulk_response_requires_each_named_array() {
+        let complete = json!({"sinks": [], "sources": [], "sink_inputs": [], "modules": []});
+        assert!(PulseGraphLists::parse(&serde_json::to_vec(&complete).unwrap()).is_ok());
+        for field in ["sinks", "sources", "sink_inputs", "modules"] {
+            let mut partial = complete.clone();
+            partial.as_object_mut().unwrap().remove(field);
+            assert!(PulseGraphLists::parse(&serde_json::to_vec(&partial).unwrap()).is_err());
+            partial[field] = Value::Null;
+            assert!(PulseGraphLists::parse(&serde_json::to_vec(&partial).unwrap()).is_err());
+        }
+        assert!(PulseGraphLists::parse(b"[[],[],[],[]]").is_err());
+        assert!(
+            PulseGraphLists::parse(
+                br#"{"sinks":[],"sources":[],"sink_inputs":[],"modules":[],"sinks":[]}"#,
+            )
+            .is_err()
+        );
+    }
+}
+
 pub struct SubprocessPipeWire {
     paths: RuntimePaths,
     runner: CommandRunner,
@@ -719,14 +810,9 @@ impl GraphBackend for SubprocessPipeWire {
     fn snapshot(&mut self) -> Result<GraphSnapshot> {
         let objects = self.json("pw-dump", &[])?;
         let cookie = GraphSnapshot::core_cookie(&objects)?;
-        let mut pulse = Vec::with_capacity(4);
-        for kind in ["sinks", "sources", "sink-inputs", "modules"] {
-            pulse.push(self.json(
-                "pactl",
-                &["--format=json".into(), "list".into(), kind.into()],
-            )?);
-        }
-        let default = if pulse[0].as_array().is_some_and(|v| !v.is_empty()) {
+        let pulse =
+            PulseGraphLists::parse(&self.run("pactl", &["--format=json".into(), "list".into()])?)?;
+        let default = if !pulse.sinks.is_empty() {
             let raw = self.run("pactl", &["get-default-sink".into()])?;
             Some(
                 String::from_utf8(raw)
@@ -742,7 +828,12 @@ impl GraphBackend for SubprocessPipeWire {
             return Err(identity_error("PipeWire server restarted during discovery"));
         }
         let graph = GraphSnapshot::parse(
-            &objects, &pulse[0], &pulse[1], &pulse[2], &pulse[3], default,
+            &objects,
+            &Value::Array(pulse.sinks),
+            &Value::Array(pulse.sources),
+            &Value::Array(pulse.sink_inputs),
+            &Value::Array(pulse.modules),
+            default,
         )?;
         // A cookie alone cannot detect a node recycled between the independent clients.
         let later_nodes: HashMap<_, _> = after
@@ -975,6 +1066,9 @@ impl Mixer {
             .spawn(move || {
                 let mut worker = Reconciler::new(backend, readiness, worker_shared, sender);
                 let result = catch_unwind(AssertUnwindSafe(|| worker.run(interval)));
+                if let Some(trace) = worker.graph_trace.take() {
+                    trace.emit();
+                }
                 (worker, result)
             })?;
         Ok((
@@ -1243,6 +1337,7 @@ struct Reconciler {
     masters: HashMap<MixId, Master>,
     moved: HashMap<NodeIdentity, Option<String>>,
     pending_masters: Vec<(MixId, NodeIdentity, f64, bool)>,
+    graph_trace: Option<GraphTrace>,
 }
 impl Reconciler {
     fn new(
@@ -1277,6 +1372,7 @@ impl Reconciler {
             masters: HashMap::new(),
             moved: HashMap::new(),
             pending_masters: Vec::new(),
+            graph_trace: GraphTrace::from_env(),
         }
     }
     fn run(&mut self, interval: Duration) -> Result<()> {
@@ -1305,6 +1401,7 @@ impl Reconciler {
                 (woken, pending, update)
             };
             let now = Instant::now();
+            let mut verified_sample = None;
             if let Some((revision, desired)) = update {
                 let first = owed.map_or(now, |(first, _)| first);
                 // A capture mute rides only on the full pass; never defer it.
@@ -1318,7 +1415,7 @@ impl Reconciler {
                 } else if woken
                     || owed.is_none_or(|(first, quiet)| now >= quiet.min(first + interval))
                 {
-                    self.cycle();
+                    verified_sample = self.cycle();
                     owed = None;
                 }
             }
@@ -1333,6 +1430,10 @@ impl Reconciler {
             if !control.wake {
                 let poll = if self.microphone_followup {
                     interval.min(MICROPHONE_CHECK_DELAY)
+                } else if let Some(sampled_at) = verified_sample {
+                    // This observation ages from the start of sampling. A
+                    // long successful pass already consumed part of the interval.
+                    graph_poll_delay(interval, sampled_at.elapsed())
                 } else {
                     interval
                 };
@@ -1463,12 +1564,16 @@ impl Reconciler {
         self.desired = desired;
         self.revision = Some(revision);
     }
-    fn cycle(&mut self) {
+    fn cycle(&mut self) -> Option<Instant> {
         self.microphone_followup = false;
         let observed_at = Instant::now();
         self.pending_masters.clear();
         self.discovery_error = None;
         let result = self.backend.snapshot();
+        let mut timing = self
+            .graph_trace
+            .as_ref()
+            .map(|_| CycleTiming::snapshot_finished(observed_at));
         let mut graph = match result {
             Ok(graph) => graph,
             Err(error) => {
@@ -1482,26 +1587,38 @@ impl Reconciler {
                     capture.muted = Observation::Unknown(error.clone());
                 }
                 observation.errors = vec![issue("graph", error)];
-                let _ = self.events.send(MixerEvent::Observed(observation));
-                return; // Unknown means no mutation, including cleanup.
+                let prepared = timing.map(|timing| timing.prepared(&observation));
+                let enqueued = self.events.send(MixerEvent::Observed(observation)).is_ok();
+                if let Some((trace, cycle)) = self.graph_trace.as_mut().zip(prepared) {
+                    trace.record(
+                        cycle,
+                        GraphOutcome::Unknown,
+                        Some(GraphFailure::Snapshot),
+                        enqueued,
+                    );
+                }
+                return None; // Unknown means no mutation, including cleanup.
             }
         };
         // Reconciliation can add optimistic links to this graph. Client
         // witnesses must come exclusively from the native sample.
         let observed_links = graph.links.clone();
         let mut errors = Vec::new();
-        let reconciled = if let Err(error) = self.observe_cookie(graph.cookie) {
+        let (reconciled, failure) = if let Err(error) = self.observe_cookie(graph.cookie) {
             errors.push(issue("graph", error));
-            None
+            (None, Some(GraphFailure::ServerIdentity))
         } else {
             match self.reconcile(&mut graph, &mut errors) {
-                Ok(reconciled) => Some(reconciled),
+                Ok(reconciled) => (Some(reconciled), None),
                 Err(error) => {
                     errors.push(issue("routing", error));
-                    None
+                    (None, Some(GraphFailure::Routing))
                 }
             }
         };
+        if let Some(timing) = &mut timing {
+            timing.reconciled();
+        }
         if let Some(error) = self.discovery_error.take() {
             let mut observation = self.last.clone();
             observation.observation = Observation::Unknown(error.clone());
@@ -1513,8 +1630,17 @@ impl Reconciler {
                 capture.muted = Observation::Unknown(error.clone());
             }
             observation.errors = errors;
-            let _ = self.events.send(MixerEvent::Observed(observation));
-            return;
+            let prepared = timing.map(|timing| timing.prepared(&observation));
+            let enqueued = self.events.send(MixerEvent::Observed(observation)).is_ok();
+            if let Some((trace, cycle)) = self.graph_trace.as_mut().zip(prepared) {
+                trace.record(
+                    cycle,
+                    GraphOutcome::Unknown,
+                    Some(GraphFailure::Rediscovery),
+                    enqueued,
+                );
+            }
+            return None;
         }
         let meter_targets = self.meter_targets(&graph, &mut errors);
         let mix_identities = self
@@ -1563,13 +1689,13 @@ impl Reconciler {
             .control
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        if control.stopped
+        let obsolete = control.stopped
             || self.revision != Some(control.revision)
             || !control
                 .desired
                 .as_ref()
-                .is_some_and(|desired| Arc::ptr_eq(desired, &self.desired))
-        {
+                .is_some_and(|desired| Arc::ptr_eq(desired, &self.desired));
+        if obsolete {
             mix_publications.clear();
             recording_clients.clear();
             source_inputs.clear();
@@ -1597,7 +1723,17 @@ impl Reconciler {
             errors,
             revision: self.revision.unwrap_or(0),
         };
-        let _ = self.events.send(MixerEvent::Observed(self.last.clone()));
+        let observation = self.last.clone();
+        let prepared = timing.map(|timing| timing.prepared(&observation));
+        let enqueued = self.events.send(MixerEvent::Observed(observation)).is_ok();
+        if let Some((trace, cycle)) = self.graph_trace.as_mut().zip(prepared) {
+            let outcome = if obsolete {
+                GraphOutcome::Obsolete
+            } else {
+                GraphOutcome::Known
+            };
+            trace.record(cycle, outcome, failure, enqueued);
+        }
         drop(control);
         for (mix, identity, level, muted) in self.pending_masters.drain(..) {
             let Ok(control) = self.shared.control.lock() else {
@@ -1629,6 +1765,7 @@ impl Reconciler {
                 }
             }
         }
+        (!obsolete && enqueued && failure.is_none()).then_some(observed_at)
     }
     fn silent_sources(
         &self,

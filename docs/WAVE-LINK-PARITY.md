@@ -2444,3 +2444,48 @@ restored the five settings files and both original Soundboard media blobs, and
 relaunched with a valid version marker and a live Personal route. The runtime
 tests also interrupted recovery around journal publication and marker removal,
 and checked that older backups leave Soundboard alone only while it is usable.
+
+## Lower-cost route observations — 2026-12-08
+
+The installed one-lane GTK Wave Cast case at commit `af60cd3` passed in the full
+guest affinity and on one vCPU. Diagnostic runs at
+`target/evidence/wavecast-ui-ordinary.qvvzpz` and
+`target/evidence/wavecast-ui-pinned.SELrQ0` recorded no route-gate interval on
+either endpoint. Both passed bidirectional PCM, permission and remote mixer
+controls, and disconnect checks. The one-lane case did not reproduce the
+five-lane stress result.
+
+The mixer now reads the four required PulseAudio lists in one JSON `pactl list`
+call, instead of opening four separate connections. It rejects a response that
+omits a required array or supplies invalid or duplicate required fields. The
+default-sink query and both surrounding PipeWire server-cookie and node-serial
+checks remain. `observed_at` still records the start of sampling. With the
+existing Wave Cast diagnostics flag, the mixer retains a bounded sequence of
+snapshot, reconciliation and publication timings and emits them at shutdown.
+[PulseAudio's batched list implementation](https://raw.githubusercontent.com/pulseaudio/pulseaudio/v16.0/src/utils/pactl.c)
+
+In the paired five-lane realtime runs on one CachyOS vCPU
+(`target/evidence/wavecast-rt-ab.wtwk9zgv`), batching reduced the longest
+observed in-session snapshot from 2.53 s to 1.65 s. The two peers withheld
+15,822 blocks with serial lists and 6,916 with batched lists. All 20 receive
+channels still failed the strict PCM checks in both runs. The direct stereo
+references passed.
+
+A successful mixer pass now schedules the next poll from the start of its
+verified sample, with at least 150 ms idle at the ordinary one-second
+interval. Unknown or superseded passes keep the previous retry interval.
+The three-second limit on Wave Cast witness age stays the same. In the
+follow-up five-lane run (`target/evidence/wavecast-rt-ab.qwbk98z6`), one peer
+withheld 806 blocks in three stale intervals and the other withheld none.
+Ten out of 20 receive channels passed the strict checks, and both direct
+stereo references passed again.
+
+The remaining receive failures were short RMS dropouts. The receiver
+recordings place them later than the final logged stale interval, within
+the resolution of the buffered recording markers. The graph update alone
+does not establish their cause.
+
+The rebuilt installed one-lane GTK case passed again at full affinity
+(`target/evidence/wavecast-ui-cadence-ordinary.TOo3U6`) and on one vCPU
+(`target/evidence/wavecast-ui-cadence-pinned.e6HBq8`). Both endpoints retained
+PCM and PipeWire traces, with no Wave Cast route gates in either run.
