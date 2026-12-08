@@ -2400,6 +2400,24 @@ all mixer observation errors as an invalid witness. The installed controller
 can retain a known route witness in the presence of unrelated graph errors, so
 the fixture result does not establish a cause for desktop or physical dropouts.
 
+With `OPENWAVE_WAVECAST_PCM_DIAGNOSTICS=1`, Wave Cast now reports route-gate
+intervals with their reason, observed witness age and outcome. Missing and
+stale witnesses are distinct from unavailable publication or input lanes. The
+post-session log carries each affected send lane's withheld-block count and
+sequence boundaries, plus exact cumulative counts when the bounded interval
+history rolls over. The route guard, timing and PCM checks are unchanged.
+
+All 16 Wave Cast runtime tests passed. A normal five-lane run at
+`target/evidence/wavecast-route-normal.XeVnsY` passed all 20 receive-channel
+checks. In the follow-up realtime stress run on one vCPU at
+`target/evidence/wavecast-rt-ab.sw58vgkd`, both direct stereo taps again passed
+while all receive channels failed. The new trace recorded four stale-witness
+intervals per peer. The witness was just over three seconds old at each entry,
+and the peers withheld 12,284 and 11,914 blocks before passing audio to the
+transport. This identifies the immediate cause of those fixture intervals.
+It leaves open why graph observations stalled under that load and whether the
+installed controller encounters the same intervals.
+
 ## Recovery from damaged configuration — 2026-12-08
 
 OpenWave can now preview and restore a valid archive when it can read the

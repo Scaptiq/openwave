@@ -7,6 +7,7 @@ pub mod session;
 pub mod transport;
 
 use crate::paths::RuntimePaths;
+use diagnostics::{RouteBlockEnd, RouteBlockObservation, RouteBlockReason};
 use openwave_core::{
     model::{AppSnapshot, ErrorCode, MixId, NodeIdentity, OperationError, Result, SourceId},
     wavecast::{
@@ -99,14 +100,16 @@ impl AudioPlan {
     }
 
     fn ports(&self, snapshot: &AppSnapshot) -> Result<Ports> {
+        self.observed_ports(snapshot).map_err(Into::into)
+    }
+
+    fn observed_ports(&self, snapshot: &AppSnapshot) -> Result<Ports, PortsError> {
         if self
             .send
             .iter()
             .any(|mix| !snapshot.desired.mixes.contains_key(mix))
         {
-            return Err(OperationError::invalid(
-                "A selected Wave Cast mix was removed",
-            ));
+            return Err(PortsError::Invalid("A selected Wave Cast mix was removed"));
         }
         // Forbid configured direct returns even while the receive channel or
         // send is muted. A scene/mute change cannot silently enable feedback.
@@ -117,7 +120,7 @@ impl AudioPlan {
                 .get(&lane.input)
                 .is_some_and(|source| source.is_wavecast_input())
             {
-                return Err(OperationError::invalid(
+                return Err(PortsError::Invalid(
                     "Wave Cast requires an exclusive receive channel",
                 ));
             }
@@ -126,30 +129,75 @@ impl AudioPlan {
                 .iter()
                 .any(|mix| snapshot.desired.matrix.cell(&lane.input, mix).volume > 0.0)
             {
-                return Err(OperationError::invalid(
+                return Err(PortsError::Invalid(
                     "A received Wave Cast channel is routed back to the same peer",
                 ));
             }
         }
-        let witness = snapshot
-            .wavecast_routes
-            .as_ref()
-            .filter(|routes| routes.observed_at.elapsed() <= WITNESS_AGE)
-            .ok_or_else(|| OperationError::unavailable("Wave Cast audio routes are not current"))?;
-        let missing =
-            || OperationError::unavailable("A selected Wave Cast audio endpoint is unavailable");
+        let Some(witness) = &snapshot.wavecast_routes else {
+            return Err(PortsError::Unavailable(RouteBlockObservation {
+                reason: RouteBlockReason::MissingWitness,
+                witness_age: None,
+            }));
+        };
+        let age = witness.observed_at.elapsed();
+        let unavailable = |reason| {
+            PortsError::Unavailable(RouteBlockObservation {
+                reason,
+                witness_age: Some(age),
+            })
+        };
+        if age > WITNESS_AGE {
+            return Err(unavailable(RouteBlockReason::StaleWitness));
+        }
         Ok(Ports {
             outbound: self
                 .send
                 .iter()
-                .map(|mix| witness.publications.get(mix).cloned().ok_or_else(missing))
-                .collect::<Result<_>>()?,
+                .enumerate()
+                .map(|(lane, mix)| {
+                    witness
+                        .publications
+                        .get(mix)
+                        .cloned()
+                        .ok_or_else(|| unavailable(RouteBlockReason::MissingPublication(lane)))
+                })
+                .collect::<Result<_, PortsError>>()?,
             inbound: self
                 .receive
                 .iter()
-                .map(|lane| witness.inputs.get(&lane.input).cloned().ok_or_else(missing))
-                .collect::<Result<_>>()?,
+                .enumerate()
+                .map(|(lane, receive)| {
+                    witness
+                        .inputs
+                        .get(&receive.input)
+                        .cloned()
+                        .ok_or_else(|| unavailable(RouteBlockReason::MissingInput(lane)))
+                })
+                .collect::<Result<_, PortsError>>()?,
         })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PortsError {
+    Invalid(&'static str),
+    Unavailable(RouteBlockObservation),
+}
+
+impl From<PortsError> for OperationError {
+    fn from(error: PortsError) -> Self {
+        match error {
+            PortsError::Invalid(message) => Self::invalid(message),
+            PortsError::Unavailable(observation) => Self::unavailable(match observation.reason {
+                RouteBlockReason::MissingWitness | RouteBlockReason::StaleWitness => {
+                    "Wave Cast audio routes are not current"
+                }
+                RouteBlockReason::MissingPublication(_) | RouteBlockReason::MissingInput(_) => {
+                    "A selected Wave Cast audio endpoint is unavailable"
+                }
+            }),
+        }
     }
 }
 
@@ -306,20 +354,44 @@ async fn run_audio_inner(
                     tokio::time::Instant::now().saturating_duration_since(deadline)
                 });
                 if cancelled() {
+                    if let Some(diagnostics) = &mut diagnostics {
+                        diagnostics.route_gate_end(Instant::now(), RouteBlockEnd::Cancelled);
+                    }
                     return Ok(stats);
                 }
                 if checked.elapsed() >= ROUTE_CHECK {
                     checked = Instant::now();
-                    match plan.ports(&snapshot()) {
-                        Ok(current) if current == ports => unobserved_since = None,
-                        Ok(_) => return Err(route_changed()),
-                        Err(error) if error.code == ErrorCode::Unavailable => {
-                            let since = unobserved_since.get_or_insert(checked);
-                            if since.elapsed() >= WITNESS_AGE {
-                                return Err(error);
+                    match plan.observed_ports(&snapshot()) {
+                        Ok(current) if current == ports => {
+                            if unobserved_since.take().is_some() && let Some(diagnostics) = &mut diagnostics {
+                                diagnostics.route_gate_end(checked, RouteBlockEnd::Recovered);
                             }
                         }
-                        Err(error) => return Err(error),
+                        Ok(_) => {
+                            if let Some(diagnostics) = &mut diagnostics {
+                                diagnostics.route_gate_end(checked, RouteBlockEnd::IdentityChanged);
+                            }
+                            return Err(route_changed());
+                        }
+                        Err(PortsError::Unavailable(observation)) => {
+                            let since = unobserved_since.get_or_insert(checked);
+                            let timed_out = since.elapsed() >= WITNESS_AGE;
+                            if let Some(diagnostics) = &mut diagnostics {
+                                diagnostics.route_gate_blocked(checked, observation);
+                            }
+                            if timed_out {
+                                if let Some(diagnostics) = &mut diagnostics {
+                                    diagnostics.route_gate_end(checked, RouteBlockEnd::TimedOut);
+                                }
+                                return Err(PortsError::Unavailable(observation).into());
+                            }
+                        }
+                        Err(error) => {
+                            if let Some(diagnostics) = &mut diagnostics {
+                                diagnostics.route_gate_end(checked, RouteBlockEnd::InvalidRoute);
+                            }
+                            return Err(error.into());
+                        }
                     }
                     if checked.duration_since(last_reported) >= LINK_SAMPLE_INTERVAL {
                         report(&stats);
@@ -337,6 +409,9 @@ async fn run_audio_inner(
                             diagnostics.capture(slot, number, &samples);
                         }
                         if unobserved_since.is_some() {
+                            if let Some(diagnostics) = &mut diagnostics {
+                                diagnostics.route_gate_discarded(slot, number);
+                            }
                             continue;
                         }
                         let packet = MediaPacket { stream: slot as u8, sequence: number, samples };
@@ -402,6 +477,9 @@ async fn run_audio_inner(
                     receive_datagram(result, &mut recv, playback.len(), &mut stats)?,
                     DatagramRead::PeerClosed
                 ) {
+                    if let Some(diagnostics) = &mut diagnostics {
+                        diagnostics.route_gate_end(Instant::now(), RouteBlockEnd::PeerClosed);
+                    }
                     return Ok(stats);
                 }
             }
@@ -616,6 +694,7 @@ mod tests {
             ..Default::default()
         };
         assert!(plan.ports(&snapshot).is_ok());
+        let current_witness = snapshot.wavecast_routes.clone();
 
         Arc::make_mut(&mut snapshot.desired).matrix.cells.insert(
             format!("{input}.{mix}"),
@@ -641,16 +720,61 @@ mod tests {
         );
         snapshot.wavecast_routes = None;
         assert_eq!(
-            plan.ports(&snapshot).err().unwrap().code,
+            OperationError::from(plan.ports(&snapshot).err().unwrap()).code,
             ErrorCode::Invalid
         );
         Arc::make_mut(&mut snapshot.desired).sources.insert(
             plan.receive[0].input.clone(),
             Source::wavecast_input("Peer mix".into()),
         );
+        let missing = plan.observed_ports(&snapshot).err().unwrap();
+        assert!(matches!(
+            missing,
+            PortsError::Unavailable(RouteBlockObservation {
+                reason: RouteBlockReason::MissingWitness,
+                witness_age: None,
+            })
+        ));
+        assert_eq!(OperationError::from(missing).code, ErrorCode::Unavailable);
+
+        snapshot.wavecast_routes = current_witness.clone();
+        let witness = Arc::make_mut(snapshot.wavecast_routes.as_mut().unwrap());
+        witness.observed_at = Instant::now() - WITNESS_AGE - Duration::from_secs(1);
+        assert!(matches!(
+            plan.observed_ports(&snapshot),
+            Err(PortsError::Unavailable(RouteBlockObservation {
+                reason: RouteBlockReason::StaleWitness,
+                witness_age: Some(age),
+            })) if age > WITNESS_AGE
+        ));
+
+        snapshot.wavecast_routes = current_witness.clone();
+        Arc::make_mut(snapshot.wavecast_routes.as_mut().unwrap())
+            .publications
+            .clear();
+        assert!(matches!(
+            plan.observed_ports(&snapshot),
+            Err(PortsError::Unavailable(RouteBlockObservation {
+                reason: RouteBlockReason::MissingPublication(0),
+                witness_age: Some(age),
+            })) if age <= WITNESS_AGE
+        ));
+
+        snapshot.wavecast_routes = current_witness;
+        Arc::make_mut(snapshot.wavecast_routes.as_mut().unwrap())
+            .inputs
+            .clear();
+        let missing_input = plan.observed_ports(&snapshot).err().unwrap();
+        assert!(matches!(
+            missing_input,
+            PortsError::Unavailable(RouteBlockObservation {
+                reason: RouteBlockReason::MissingInput(0),
+                witness_age: Some(age),
+            }) if age <= WITNESS_AGE
+        ));
         assert_eq!(
-            plan.ports(&snapshot).err().unwrap().code,
-            ErrorCode::Unavailable
+            OperationError::from(missing_input).message,
+            "A selected Wave Cast audio endpoint is unavailable"
         );
     }
 }

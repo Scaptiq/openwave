@@ -9,6 +9,7 @@ use std::{
 };
 
 const EVENTS_PER_LANE: usize = 8;
+const MAX_ROUTE_GATE_INTERVALS: usize = 32;
 const ZERO_THRESHOLD: f32 = 1e-8;
 const LOW_PIPE_BYTES: u64 = (2 * FRAMES_PER_PACKET * 2 * size_of::<f32>()) as u64;
 const CAPTURE_BOUNDARY: &str = "capture";
@@ -22,6 +23,7 @@ pub(super) struct PcmDiagnostics {
     submitted: [ZeroRuns; MAX_STREAMS],
     pipe_events: [usize; MAX_STREAMS],
     events: Vec<Event>,
+    route_gates: RouteGates,
 }
 
 enum Event {
@@ -58,6 +60,7 @@ impl PcmDiagnostics {
                 submitted: Default::default(),
                 pipe_events: [0; MAX_STREAMS],
                 events: Vec::with_capacity(3 * MAX_STREAMS * EVENTS_PER_LANE),
+                route_gates: RouteGates::new(),
             }
         })
     }
@@ -101,10 +104,27 @@ impl PcmDiagnostics {
             });
         }
     }
+
+    pub(super) fn route_gate_blocked(&mut self, at: Instant, observation: RouteBlockObservation) {
+        self.route_gates
+            .blocked(at.duration_since(self.started).as_micros(), observation);
+    }
+
+    pub(super) fn route_gate_end(&mut self, at: Instant, outcome: RouteBlockEnd) {
+        self.route_gates
+            .end(at.duration_since(self.started).as_micros(), outcome);
+    }
+
+    pub(super) fn route_gate_discarded(&mut self, lane: usize, sequence: u32) {
+        if let Some(active) = &mut self.route_gates.active {
+            active.discarded[lane].observe(sequence);
+        }
+    }
 }
 
 impl Drop for PcmDiagnostics {
     fn drop(&mut self) {
+        self.route_gate_end(Instant::now(), RouteBlockEnd::SessionEnded);
         for (boundary, lanes) in [
             (CAPTURE_BOUNDARY, &mut self.captured),
             (PLAYOUT_BOUNDARY, &mut self.submitted),
@@ -150,6 +170,204 @@ impl Drop for PcmDiagnostics {
                     "WAVECAST_PCM_LOW_LEAD lane={lane} at_us={at_us} queued_bytes={queued_bytes} deadline_lag_us={deadline_lag_us}",
                 ),
             };
+        }
+        self.route_gates.emit(&mut output);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RouteBlockReason {
+    MissingWitness,
+    StaleWitness,
+    MissingPublication(usize),
+    MissingInput(usize),
+}
+
+impl RouteBlockReason {
+    fn trace_label(self) -> (&'static str, Option<usize>) {
+        match self {
+            Self::MissingWitness => ("missing_witness", None),
+            Self::StaleWitness => ("stale_witness", None),
+            Self::MissingPublication(lane) => ("missing_publication", Some(lane)),
+            Self::MissingInput(lane) => ("missing_input", Some(lane)),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RouteBlockObservation {
+    pub(super) reason: RouteBlockReason,
+    pub(super) witness_age: Option<Duration>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RouteBlockEnd {
+    ReasonChanged,
+    Recovered,
+    TimedOut,
+    IdentityChanged,
+    InvalidRoute,
+    Cancelled,
+    PeerClosed,
+    SessionEnded,
+}
+
+impl RouteBlockEnd {
+    fn trace_label(self) -> &'static str {
+        match self {
+            Self::ReasonChanged => "reason_changed",
+            Self::Recovered => "recovered",
+            Self::TimedOut => "timed_out",
+            Self::IdentityChanged => "identity_changed",
+            Self::InvalidRoute => "invalid_route",
+            Self::Cancelled => "cancelled",
+            Self::PeerClosed => "peer_closed",
+            Self::SessionEnded => "session_ended",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RouteDiscards {
+    count: u64,
+    first_sequence: u32,
+    next_sequence: u32,
+}
+
+impl RouteDiscards {
+    fn observe(&mut self, sequence: u32) {
+        if self.count == 0 {
+            self.first_sequence = sequence;
+        }
+        self.count += 1;
+        self.next_sequence = sequence.wrapping_add(1);
+    }
+
+    fn append(&mut self, later: Self) {
+        if later.count > 0 {
+            if self.count == 0 {
+                self.first_sequence = later.first_sequence;
+            }
+            self.count += later.count;
+            self.next_sequence = later.next_sequence;
+        }
+    }
+}
+
+struct OpenRouteBlock {
+    start_us: u128,
+    observation: RouteBlockObservation,
+    discarded: [RouteDiscards; MAX_STREAMS],
+}
+
+struct RouteBlock {
+    open: OpenRouteBlock,
+    end_us: u128,
+    outcome: RouteBlockEnd,
+}
+
+struct RouteGates {
+    active: Option<OpenRouteBlock>,
+    intervals: Vec<RouteBlock>,
+    omitted: u64,
+    totals: [RouteDiscards; MAX_STREAMS],
+}
+
+impl RouteGates {
+    fn new() -> Self {
+        Self {
+            active: None,
+            intervals: Vec::with_capacity(MAX_ROUTE_GATE_INTERVALS),
+            omitted: 0,
+            totals: Default::default(),
+        }
+    }
+
+    fn blocked(&mut self, at_us: u128, observation: RouteBlockObservation) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.observation.reason == observation.reason)
+        {
+            return;
+        }
+        self.end(at_us, RouteBlockEnd::ReasonChanged);
+        self.active = Some(OpenRouteBlock {
+            start_us: at_us,
+            observation,
+            discarded: Default::default(),
+        });
+    }
+
+    fn end(&mut self, end_us: u128, outcome: RouteBlockEnd) {
+        let Some(open) = self.active.take() else {
+            return;
+        };
+        for (total, discarded) in self.totals.iter_mut().zip(open.discarded) {
+            total.append(discarded);
+        }
+        let closed = RouteBlock {
+            open,
+            end_us,
+            outcome,
+        };
+        if self.intervals.len() < MAX_ROUTE_GATE_INTERVALS {
+            self.intervals.push(closed);
+        } else {
+            // Preserve the first intervals and the final outcome even when
+            // repeated gaps exhaust the event history.
+            self.intervals[MAX_ROUTE_GATE_INTERVALS - 1] = closed;
+            self.omitted += 1;
+        }
+    }
+
+    fn emit(&self, output: &mut impl Write) {
+        if self.intervals.is_empty() {
+            return;
+        }
+        for interval in &self.intervals {
+            let OpenRouteBlock {
+                start_us,
+                observation,
+                discarded,
+            } = &interval.open;
+            let (reason, endpoint_lane) = observation.reason.trace_label();
+            let witness_age_us = observation.witness_age.map(|age| age.as_micros());
+            let _ = writeln!(
+                output,
+                "WAVECAST_ROUTE_GATE start_us={start_us} end_us={} reason={reason} witness_age_us={witness_age_us:?} endpoint_lane={endpoint_lane:?} outcome={}",
+                interval.end_us,
+                interval.outcome.trace_label()
+            );
+            for (lane, range) in discarded
+                .iter()
+                .enumerate()
+                .filter(|(_, range)| range.count > 0)
+            {
+                let _ = writeln!(
+                    output,
+                    "WAVECAST_ROUTE_GATE_DISCARDS start_us={start_us} lane={lane} packets={} first_sequence={} next_sequence={}",
+                    range.count, range.first_sequence, range.next_sequence
+                );
+            }
+        }
+        let _ = writeln!(
+            output,
+            "WAVECAST_ROUTE_GATE_SUMMARY recorded_intervals={} omitted_intervals={}",
+            self.intervals.len(),
+            self.omitted
+        );
+        for (lane, range) in self
+            .totals
+            .iter()
+            .enumerate()
+            .filter(|(_, range)| range.count > 0)
+        {
+            let _ = writeln!(
+                output,
+                "WAVECAST_ROUTE_GATE_TOTAL lane={lane} packets={} first_sequence={} next_sequence={}",
+                range.count, range.first_sequence, range.next_sequence
+            );
         }
     }
 }
@@ -256,5 +474,70 @@ mod tests {
         assert_eq!(detector.events, EVENTS_PER_LANE);
         assert!(detector.observe(&silent, None, true, 40).is_none());
         assert!(detector.end_run().is_none());
+    }
+
+    #[test]
+    fn route_gate_records_reason_changes_and_wrapping_sequence_ranges() {
+        let mut gates = RouteGates::new();
+        let stale = |seconds| RouteBlockObservation {
+            reason: RouteBlockReason::StaleWitness,
+            witness_age: Some(Duration::from_secs(seconds)),
+        };
+        gates.blocked(10, stale(4));
+        gates.active.as_mut().unwrap().discarded[0].observe(u32::MAX);
+        gates.blocked(20, stale(5));
+        gates.active.as_mut().unwrap().discarded[0].observe(0);
+        gates.blocked(
+            30,
+            RouteBlockObservation {
+                reason: RouteBlockReason::MissingInput(2),
+                witness_age: Some(Duration::from_millis(100)),
+            },
+        );
+        gates.active.as_mut().unwrap().discarded[0].observe(1);
+        gates.end(40, RouteBlockEnd::Recovered);
+
+        let mut output = Vec::new();
+        gates.emit(&mut output);
+        let trace = String::from_utf8(output).unwrap();
+        assert!(trace.contains("start_us=10 end_us=30 reason=stale_witness witness_age_us=Some(4000000) endpoint_lane=None outcome=reason_changed"));
+        assert!(
+            trace
+                .contains("start_us=10 lane=0 packets=2 first_sequence=4294967295 next_sequence=1")
+        );
+        assert!(trace.contains("start_us=30 end_us=40 reason=missing_input witness_age_us=Some(100000) endpoint_lane=Some(2) outcome=recovered"));
+        assert!(trace.contains(
+            "WAVECAST_ROUTE_GATE_TOTAL lane=0 packets=3 first_sequence=4294967295 next_sequence=2"
+        ));
+    }
+
+    #[test]
+    fn route_gate_keeps_terminal_outcome_and_exact_totals_after_log_cap() {
+        let mut gates = RouteGates::new();
+        let missing = RouteBlockObservation {
+            reason: RouteBlockReason::MissingWitness,
+            witness_age: None,
+        };
+        for sequence in 0..MAX_ROUTE_GATE_INTERVALS as u32 + 3 {
+            let at = u128::from(sequence) * 2;
+            gates.blocked(at, missing);
+            gates.active.as_mut().unwrap().discarded[4].observe(sequence);
+            gates.end(at + 1, RouteBlockEnd::Recovered);
+        }
+        gates.blocked(1000, missing);
+        gates.active.as_mut().unwrap().discarded[4].observe(101);
+        gates.end(1001, RouteBlockEnd::TimedOut);
+        assert_eq!(gates.intervals.len(), MAX_ROUTE_GATE_INTERVALS);
+        assert_eq!(gates.omitted, 4);
+        assert!(gates.intervals.last().unwrap().outcome == RouteBlockEnd::TimedOut);
+        assert_eq!(gates.intervals.last().unwrap().end_us, 1001);
+        assert_eq!(
+            gates.totals[4],
+            RouteDiscards {
+                count: MAX_ROUTE_GATE_INTERVALS as u64 + 4,
+                first_sequence: 0,
+                next_sequence: 102,
+            }
+        );
     }
 }
