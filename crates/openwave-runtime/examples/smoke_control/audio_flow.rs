@@ -84,7 +84,10 @@ pub(super) fn run(phase: &str) -> Result {
             }
             command("xdotool", &["key", "--clearmodifiers", "Escape"])?;
         }
-        "recording" => verify_recording_output(&bus)?,
+        "recording" => {
+            verify_channel_send_levels(&bus)?;
+            verify_recording_output(&bus)?;
+        }
         _ => {
             return Err(
                 "Usage: audio-flow <open|baseline|disconnected|reconnected|recording>".into(),
@@ -105,6 +108,32 @@ fn open_audio_flow(bus: &gio::DBusConnection) -> Result {
 
 fn output_card(label: &str) -> String {
     format!("personal → {label}")
+}
+
+fn verify_channel_send_levels(bus: &gio::DBusConnection) -> Result {
+    wait_for("Music channel send levels", || {
+        let (destination, path) = accessible_find(bus, "Music", false, Some(BUTTON))?;
+        let detail = property(bus, &destination, &path, ACCESSIBLE, "Description")?
+            .get::<String>()
+            .ok_or("Music channel has no accessible description")?;
+        for expected in ["Personal · 40%", "Chat · 0% · Off", "Record · 40%"] {
+            if !detail.lines().any(|line| line == expected) {
+                return Err(
+                    format!("Missing {expected:?} on the Music channel card: {detail:?}").into(),
+                );
+            }
+        }
+        Ok(())
+    })?;
+    command(
+        "import",
+        &[
+            "-window",
+            "root",
+            "/work/evidence/audio-flow-channel-levels.png",
+        ],
+    )?;
+    Ok(())
 }
 
 fn recording_detail(bus: &gio::DBusConnection) -> Result<String> {

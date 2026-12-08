@@ -33,6 +33,7 @@ pub(crate) struct AudioFlowWindow {
     mix_cards: RefCell<HashMap<MixId, gtk::Button>>,
     output_cards: RefCell<HashMap<(MixId, String), gtk::Button>>,
     selection: RefCell<Option<FlowSelection>>,
+    recording_selected: Cell<bool>,
     graph: RefCell<Option<AudioFlowGraph>>,
     rendered: RefCell<Option<Arc<AppSnapshot>>>,
     language: Cell<Option<UiLanguage>>,
@@ -147,6 +148,7 @@ impl AudioFlowWindow {
             mix_cards: RefCell::new(HashMap::new()),
             output_cards: RefCell::new(HashMap::new()),
             selection: RefCell::new(None),
+            recording_selected: Cell::new(false),
             graph: RefCell::new(None),
             rendered: RefCell::new(None),
             language: Cell::new(None),
@@ -215,6 +217,7 @@ impl AudioFlowWindow {
                 previous.inputs != graph.inputs
                     || previous.sources != graph.sources
                     || previous.mixes != graph.mixes
+                    || previous.sends != graph.sends
                     || previous.outputs != graph.outputs
             });
         let focused_card = if rebuild_cards {
@@ -230,11 +233,18 @@ impl AudioFlowWindow {
             None
         };
         let selection = self.selection.borrow().clone();
-        if selection
-            .as_ref()
-            .and_then(|item| self.card(item))
-            .is_none()
-        {
+        let keep_selection = selection.as_ref().is_some_and(|item| match item {
+            FlowSelection::Output(mix, choice) if self.recording_selected.get() => {
+                // A missing witness is inconclusive. A verified replacement
+                // or removal of the owning mix retires the remembered choice.
+                graph.mixes.iter().any(|entry| &entry.id == mix)
+                    && recording_choice(&graph, mix)
+                        .is_none_or(|current| current == choice.as_str())
+            }
+            _ => self.card(item).is_some(),
+        });
+        if !keep_selection {
+            self.recording_selected.set(false);
             *self.selection.borrow_mut() = graph
                 .mixes
                 .iter()
@@ -331,14 +341,43 @@ impl AudioFlowWindow {
             self.inputs_box.append(&empty);
         }
 
+        let mix_names: HashMap<_, _> = graph
+            .mixes
+            .iter()
+            .map(|mix| (&mix.id, mix.name.as_str()))
+            .collect();
+        let mut sends_by_source = HashMap::<_, Vec<_>>::new();
+        for send in &graph.sends {
+            let level = format!("{:.0}", send.level * 100.0);
+            let summary = tr_args(
+                if send.level <= 0.0 {
+                    "audio-flow-channel-send-off"
+                } else if send.muted {
+                    "audio-flow-channel-send-muted"
+                } else {
+                    "audio-flow-channel-send"
+                },
+                &[("mix", mix_names[&send.mix]), ("level", &level)],
+            );
+            sends_by_source
+                .entry(&send.source)
+                .or_default()
+                .push(summary);
+        }
+
         for source in &graph.sources {
-            let mut detail = format!("{:.0}% trim", source.level * 100.0);
+            let level = format!("{:.0}", source.level * 100.0);
+            let mut detail = tr_args("audio-flow-channel-trim", &[("level", &level)]);
             if !source.processing.is_empty() {
                 detail.push_str(" · ");
                 detail.push_str(&source.processing.join(", "));
             }
+            if let Some(sends) = sends_by_source.get(&source.id) {
+                detail.push('\n');
+                detail.push_str(&sends.join("\n"));
+            }
             if let Some(issue) = source.issues.first() {
-                detail.push_str("\n");
+                detail.push('\n');
                 detail.push_str(issue);
             }
             let card = flow_card(&source.name, &detail, source.status);
@@ -357,20 +396,36 @@ impl AudioFlowWindow {
         }
 
         for mix in &graph.mixes {
-            let mut detail = format!(
-                "{:.0}% master · {} active send{}",
-                mix.level * 100.0,
-                mix.active_sends,
-                if mix.active_sends == 1 { "" } else { "s" }
+            let level = format!("{:.0}", mix.level * 100.0);
+            let mut detail = tr_args(
+                if mix.muted {
+                    "audio-flow-mix-master-muted"
+                } else {
+                    "audio-flow-mix-master"
+                },
+                &[("level", &level)],
             );
+            detail.push('\n');
+            detail.push_str(&if mix.active_sends == 1 {
+                tr("audio-flow-mix-one-active-send")
+            } else {
+                tr_args(
+                    "audio-flow-mix-active-sends",
+                    &[("count", &mix.active_sends.to_string())],
+                )
+            });
             if mix.listening {
-                detail.push_str(" · Listening");
+                detail.push_str(" · ");
+                detail.push_str(&tr("audio-flow-mix-listening"));
             }
             if mix.smart_switch_active {
-                detail.push_str(" · Smart Switch");
+                detail.push_str(" · ");
+                detail.push_str(&tr("matrix-smart-switch"));
             }
-            if let Some(issue) = mix.issues.first() {
-                detail.push_str("\n");
+            if !mix.muted
+                && let Some(issue) = mix.issues.first()
+            {
+                detail.push('\n');
                 detail.push_str(issue);
             }
             let card = flow_card(&mix.name, &detail, mix.status);
@@ -483,6 +538,10 @@ impl AudioFlowWindow {
         if self.card(&selection).is_none() {
             return;
         }
+        self.recording_selected
+            .set(matches!(&selection, FlowSelection::Output(mix, choice)
+                if self.graph.borrow().as_ref().and_then(|graph| recording_choice(graph, mix))
+                    == Some(choice.as_str())));
         *self.selection.borrow_mut() = Some(selection);
         self.apply_trace();
     }
@@ -494,6 +553,10 @@ impl AudioFlowWindow {
             return;
         };
         let selection = self.selection.borrow().clone();
+        let recording_unavailable = self.recording_selected.get()
+            && matches!(&selection, Some(FlowSelection::Output(mix, choice))
+                if recording_choice(graph, mix) != Some(choice.as_str()));
+        let selection = selection.filter(|_| !recording_unavailable);
         let trace: Option<FlowTrace> = selection.as_ref().map(|sel| graph.trace(sel));
 
         for (id, card) in self.input_cards.borrow().iter() {
@@ -537,10 +600,21 @@ impl AudioFlowWindow {
                 label.add_css_class("caption");
                 self.trace_steps.append(&label);
             }
+        } else if recording_unavailable {
+            self.trace_summary
+                .set_label(&tr("audio-flow-recording-unavailable"));
         } else {
             self.trace_summary.set_label(&tr("audio-flow-trace-help"));
         }
     }
+}
+
+fn recording_choice<'a>(graph: &'a AudioFlowGraph, mix: &MixId) -> Option<&'a str> {
+    graph
+        .outputs
+        .iter()
+        .find(|output| &output.mix == mix && matches!(output.kind, OutputKind::Recording { .. }))
+        .map(|output| output.choice.as_str())
 }
 
 struct FlowIssues {
@@ -820,6 +894,218 @@ mod tests {
         protocol::{DeviceInfo, DeviceState, KnobMode},
     };
     use serde_json::Map;
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn audio_flow_preserves_exact_recording_selection_through_missing_publication() {
+        adw::init().expect("private GTK display");
+        let parent = gtk::Window::new();
+        let mut connected = AppSnapshot::default();
+        let record = MixId::new("record").unwrap();
+        let chat = FlowSelection::Mix(MixId::new("chat").unwrap());
+        let recording = FlowSelection::Output(record.clone(), "openwave_recording:1:42".into());
+        let identity = NodeIdentity {
+            server_cookie: 1,
+            object_serial: "42".into(),
+        };
+        Arc::make_mut(&mut connected.desired).mixes = default_mixes();
+        connected.wavecast_routes = Some(Arc::new(WaveCastRoutes {
+            observed_at: std::time::Instant::now(),
+            publications: [(record.clone(), identity.clone())].into_iter().collect(),
+            inputs: Default::default(),
+        }));
+        Arc::make_mut(&mut connected.recording_clients).insert(
+            record.clone(),
+            vec![RecordingClient {
+                identity: NodeIdentity {
+                    server_cookie: 1,
+                    object_serial: "43".into(),
+                },
+                name: "Fixture recorder".into(),
+            }],
+        );
+        let mut idle = connected.clone();
+        idle.recording_clients = Arc::default();
+        let mut missing = idle.clone();
+        missing.wavecast_routes = None;
+        let view = AudioFlowWindow::new(&parent, Arc::new(connected));
+        let last_step = || {
+            view.trace_steps
+                .last_child()
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap()
+                .text()
+        };
+        view.card(&recording).unwrap().emit_clicked();
+        assert!(last_step().contains("Connected apps: Fixture recorder"));
+
+        view.render(Arc::new(missing.clone()));
+        assert_eq!(view.selection.borrow().as_ref(), Some(&recording));
+        assert!(view.card(&recording).is_none());
+        assert!(view.trace_steps.first_child().is_none());
+        assert_eq!(
+            view.trace_summary.text().as_str(),
+            "Selected recording output is unavailable"
+        );
+
+        view.render(Arc::new(idle.clone()));
+        let recording_card = view.card(&recording).unwrap();
+        assert!(recording_card.has_css_class("openwave-flow-selected"));
+        assert!(recording_card.has_css_class("openwave-flow-idle"));
+        assert_eq!(
+            view.trace_summary.text().as_str(),
+            "Signal trace for output 'Recording output'"
+        );
+        assert!(last_step().contains("No connected apps"));
+
+        view.render(Arc::new(missing.clone()));
+        view.card(&chat).unwrap().emit_clicked();
+        view.render(Arc::new(idle.clone()));
+        assert_eq!(view.selection.borrow().as_ref(), Some(&chat));
+        assert!(
+            view.card(&chat)
+                .unwrap()
+                .has_css_class("openwave-flow-selected")
+        );
+
+        view.card(&recording).unwrap().emit_clicked();
+        view.render(Arc::new(missing.clone()));
+        let mut replaced = idle.clone();
+        Arc::make_mut(replaced.wavecast_routes.as_mut().unwrap())
+            .publications
+            .insert(
+                record.clone(),
+                NodeIdentity {
+                    server_cookie: 2,
+                    ..identity
+                },
+            );
+        view.render(Arc::new(replaced));
+        let replacement = FlowSelection::Output(record.clone(), "openwave_recording:2:42".into());
+        assert!(
+            !view
+                .card(&replacement)
+                .unwrap()
+                .has_css_class("openwave-flow-selected")
+        );
+        assert!(matches!(
+            view.selection.borrow().as_ref(),
+            Some(FlowSelection::Mix(_))
+        ));
+
+        view.render(Arc::new(idle.clone()));
+        assert!(
+            !view
+                .card(&recording)
+                .unwrap()
+                .has_css_class("openwave-flow-selected")
+        );
+        view.card(&recording).unwrap().emit_clicked();
+        Arc::make_mut(&mut missing.desired)
+            .mixes
+            .shift_remove(&record);
+        view.render(Arc::new(missing));
+        view.render(Arc::new(idle));
+        assert!(
+            !view
+                .card(&recording)
+                .unwrap()
+                .has_css_class("openwave-flow-selected")
+        );
+        view.window.destroy();
+        parent.destroy();
+    }
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn audio_flow_cards_refresh_send_levels_and_master_mute() {
+        adw::init().expect("private GTK display");
+        let parent = gtk::Window::new();
+        let mut snapshot = AppSnapshot::default();
+        let voice = SourceId::new("voice").unwrap();
+        let personal = MixId::new("personal").unwrap();
+        let chat = MixId::new("chat").unwrap();
+        let mut source = Source::new("Fixture Voice".into(), SourceKind::Device);
+        source.id = voice.clone();
+        let desired = Arc::make_mut(&mut snapshot.desired);
+        desired.mixes = default_mixes();
+        desired.sources.insert(voice.clone(), source);
+        desired.matrix.cells.insert(
+            format!("{voice}.{personal}"),
+            LevelState {
+                volume: 0.9,
+                ..LevelState::default()
+            },
+        );
+        desired.matrix.cells.insert(
+            format!("{voice}.{chat}"),
+            LevelState {
+                volume: 0.35,
+                muted: true,
+                ..LevelState::default()
+            },
+        );
+        let view = AudioFlowWindow::new(&parent, Arc::new(snapshot.clone()));
+        parent.present();
+        view.window.present();
+        let detail = |card: &gtk::Button| {
+            card.child()
+                .unwrap()
+                .last_child()
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap()
+                .text()
+        };
+        let selection = FlowSelection::Source(voice.clone());
+        let card = view.card(&selection).unwrap();
+        assert!(card.grab_focus());
+        card.emit_clicked();
+        let initial = detail(&card);
+        assert!(initial.contains("\nPersonal Mix · 90%\n"));
+        assert!(initial.contains("\nChat Mix · 35% · Muted\n"));
+        assert!(initial.lines().any(|line| line == "Record Mix · 0% · Off"));
+
+        Arc::make_mut(&mut snapshot.pending_cells).insert(
+            format!("{voice}.{personal}"),
+            LevelState {
+                volume: 0.62,
+                ..LevelState::default()
+            },
+        );
+        view.render(Arc::new(snapshot.clone()));
+        let updated_card = view.card(&selection).unwrap();
+        assert!(detail(&updated_card).contains("\nPersonal Mix · 62%\n"));
+        assert!(updated_card.has_css_class("openwave-flow-selected"));
+        assert!(updated_card.is_focus());
+        assert!(view.trace_summary.text().contains("Fixture Voice"));
+
+        Arc::make_mut(&mut snapshot.desired).matrix.volumes.insert(
+            personal.clone(),
+            LevelState {
+                volume: 0.75,
+                muted: true,
+                ..LevelState::default()
+            },
+        );
+        view.render(Arc::new(snapshot.clone()));
+        assert!(
+            detail(&view.card(&FlowSelection::Mix(personal.clone())).unwrap())
+                .starts_with("Master 75% · Muted\n")
+        );
+
+        i18n::set_language(UiLanguage::German);
+        view.render(Arc::new(snapshot));
+        assert!(detail(&view.card(&selection).unwrap()).contains("\nChat Mix · 35 % · Stumm\n"));
+        assert!(
+            detail(&view.card(&FlowSelection::Mix(personal)).unwrap())
+                .starts_with("Master 75 % · Stumm\n")
+        );
+        i18n::set_language(UiLanguage::English);
+        view.window.destroy();
+        parent.destroy();
+    }
 
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]

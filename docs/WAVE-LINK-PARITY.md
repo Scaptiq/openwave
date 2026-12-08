@@ -2112,6 +2112,20 @@ scrolling away from it. The dark installed run at
 `target/evidence/audio-flow-scrolled-installed.US2Nvz` shows the focused
 recording card and its connection details after the recorder attaches.
 
+Channel cards also show the level of each named mix send and whether it is
+muted or off. Mix cards display the master level and master mute independently.
+The focused GTK tests verify live level and mute updates in English and German
+while preserving the route selection and keyboard focus.
+
+A recording selection now waits for the same PipeWire cookie and object serial
+when its publication briefly becomes unverified. It shows an unavailable
+trace while the witness is missing and clears the remembered selection if the
+user picks another card, the mix is removed, or a replacement is confirmed.
+The focused GTK regression covers these transitions. In the installed run
+`target/evidence/audio-flow-recovery-installed.m6WsdC`, the channel card showed
+all three mix levels and the recording trace returned after the capture client
+disconnected. Stereo PCM passed the unchanged continuity check.
+
 ## Searchable application assignments
 
 Creating an application channel or editing its assignments opens a searchable
@@ -2146,6 +2160,24 @@ checks, serializes writes and publishes confirmed readback. The private Gio
 session-bus and two-unit controller fixtures cover dispatch and reconnect. A
 physical Stream Deck and headset readback remain to be verified. The interaction
 reference is [Elgato's Wave XLR MK.2 controls guide](https://www.elgato.com/us/en/explorer/products/wave/wave-xlr-mk2-give-your-mic-superpowers/).
+
+A separate StreamController action controls the direct-monitor Mic/PC blend
+using the same exact device binding. The display shows the confirmed PC share.
+One raw unit corresponds to 0.5 percentage point and the range is mic-only to
+PC-only. Both controls keep independent availability and readback. The Linux
+controller tests cover bounds and a stale connection, and four private Gio
+tests cover the integration. Physical confirmation still requires the device.
+
+## Native Nix source package on CachyOS
+
+The locked source flake at `ff11513` built in a private local Nix store on
+CachyOS. The workspace checks reported 747 passing tests and zero failures.
+`checks.x86_64-linux.installed` executed the staged launchers and checked the
+Nix ownership receipt and generated udev rules. Its evidence is under
+`target/evidence/nix-source-local.eE0eVu`. The first installed audio run
+measured continuous stereo PCM and revealed that an Audio Flow selection could
+be lost while the recording client disconnected. The same issue reproduced
+with the native staged build.
 
 ## Smart Switch in the Listening toolbar
 
@@ -2219,6 +2251,16 @@ nonblocking-read check. The installed five-lane run at
 `target/evidence/wavecast-diagnostics.nkdtIv` passed all 20 strict channel checks.
 The one-vCPU comparison still failed with and without the change, so it does
 not establish continuous PCM under that capacity constraint.
+
+The owned audio helper stderr reader now waits for file-descriptor readiness
+or explicit cancellation. It still drains live output, retains the first
+64 KiB, and can exit when a descendant holds the pipe open. The native process
+tests cover the cancellation and noisy-child cases. In a two-second regular
+five-lane sample, the 60 stderr readers recorded 11,688 voluntary context
+switches with periodic polling and zero with readiness waiting. Both regular
+PCM runs passed all 20 channel checks. The one-vCPU runs still reproduced
+interruptions on 4 channels with polling and 6 channels with readiness waiting.
+That constrained comparison does not establish a PCM improvement.
 
 ## Independent compact mixer windows
 
