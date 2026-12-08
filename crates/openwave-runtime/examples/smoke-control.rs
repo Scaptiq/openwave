@@ -80,7 +80,10 @@ fn activate(path: &str, action: &str, parameter: Option<&str>) -> Result {
     Ok(())
 }
 fn state(action: &str) -> Result<Value> {
-    if !matches!(action, "snapshot" | "scenes" | "levels" | "soundboard") {
+    if !matches!(
+        action,
+        "snapshot" | "scenes" | "levels" | "soundboard" | "control-sources"
+    ) {
         return Err("Expected a JSON read action".into());
     }
     // Read actions refresh their public state when activated.

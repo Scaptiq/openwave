@@ -20,6 +20,7 @@ pub struct ActionRegistry {
     shortcuts: crate::sound_shortcuts::SoundShortcuts,
     background_shortcuts: Rc<crate::global_shortcuts::BackgroundShortcuts>,
     snapshot: gio::SimpleAction,
+    control_sources: gio::SimpleAction,
     groups: gio::SimpleAction,
     prepare: gio::SimpleAction,
     revision: Cell<Option<u64>>,
@@ -60,6 +61,10 @@ impl ActionRegistry {
             ("set-listening-mix", String::static_variant_type()),
             ("set-listening-output", String::static_variant_type()),
             ("set-source-level", <(String, f64)>::static_variant_type()),
+            (
+                "adjust-source-level",
+                <(String, f64)>::static_variant_type(),
+            ),
             ("toggle-source-mute", String::static_variant_type()),
             (
                 "set-cell-level",
@@ -92,6 +97,12 @@ impl ActionRegistry {
             app.add_action(&action);
         }
         let snapshot = read_action(app, "snapshot", "{}".to_variant(), &handle);
+        let control_sources = read_action(
+            app,
+            "control-sources",
+            r#"{"sources":[]}"#.to_variant(),
+            &handle,
+        );
         read_action(app, "soundboard", "{}".to_variant(), &handle);
         let stop = gio::SimpleAction::new("stop-soundboard", None);
         let runtime = handle.clone();
@@ -144,6 +155,7 @@ impl ActionRegistry {
             shortcuts: crate::sound_shortcuts::SoundShortcuts::new(app),
             background_shortcuts: crate::global_shortcuts::BackgroundShortcuts::new(app),
             snapshot,
+            control_sources,
             groups,
             prepare,
             revision: Cell::new(None),
@@ -157,6 +169,10 @@ impl ActionRegistry {
         self.background_shortcuts.refresh(snapshot);
         if self.revision.get() == Some(snapshot.revision) {
             return;
+        }
+        match snapshot.action_control_sources() {
+            Ok(json) => self.control_sources.set_state(&json.to_variant()),
+            Err(error) => log::warn!("Publishing remote source controls: {error}"),
         }
         match snapshot.action_snapshot() {
             Ok(json) => {
@@ -191,6 +207,7 @@ fn read_action(
         }
         let result = match name {
             "snapshot" => snapshot.action_snapshot(),
+            "control-sources" => snapshot.action_control_sources(),
             "soundboard" => snapshot.action_soundboard(),
             "scenes" => snapshot.action_scenes(),
             "levels" => snapshot.action_levels(),
@@ -311,6 +328,18 @@ fn command(name: &str, value: &Variant) -> Result<AppCommand> {
             AppCommand::SetSourceLevel {
                 source: SourceId::new(source)?,
                 level,
+            }
+        }
+        "adjust-source-level" => {
+            let (source, delta): (String, f64) = parameter(value)?;
+            if !(-1.0..=1.0).contains(&delta) {
+                return Err(OperationError::invalid(
+                    "Source level delta must be in -1..1",
+                ));
+            }
+            AppCommand::AdjustSourceLevel {
+                source: SourceId::new(source)?,
+                delta,
             }
         }
         "set-cell-level" => {

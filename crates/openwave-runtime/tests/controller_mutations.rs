@@ -277,6 +277,34 @@ fn grouped() -> Value {
 }
 
 #[test]
+fn relative_source_turns_accumulate_against_latest_accepted_level() {
+    let mut rig = Rig::new(grouped(), json!({}), None);
+    let source = sid("a");
+    let initial = rig.submit(AppCommand::SetSourceLevel {
+        source: source.clone(),
+        level: 0.25,
+    });
+    let turn = |delta| AppCommand::AdjustSourceLevel {
+        source: source.clone(),
+        delta,
+    };
+    let clockwise = rig.submit(turn(0.5));
+    let counterclockwise = rig.submit(turn(-0.125));
+    for id in [initial, clockwise, counterclockwise] {
+        assert!(matches!(rig.result(id), CommandOutcome::Applied { .. }));
+    }
+    assert_eq!(rig.handle.snapshot().desired.sources[&source].level, 0.625);
+    rig.apply(turn(1.0));
+    assert_eq!(rig.handle.snapshot().desired.sources[&source].level, 1.0);
+    rig.apply(turn(-1.0));
+    let invalid = rig.submit(turn(f64::NAN));
+    assert!(matches!(rig.result(invalid), CommandOutcome::Rejected(_)));
+    let snapshot = rig.handle.snapshot();
+    assert_eq!(snapshot.desired.sources[&source].level, 0.0);
+    assert!(snapshot.desired.sources[&source].muted);
+}
+
+#[test]
 fn same_hardware_value_reconciles_stale_rows_and_peers_without_origin_echo() {
     let f = Rig::new(grouped(), json!({}), None);
     let a = unit(1, "A", false);

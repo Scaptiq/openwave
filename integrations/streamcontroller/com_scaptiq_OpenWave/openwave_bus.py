@@ -1,0 +1,280 @@
+"""Use the running OpenWave app's typed local actions from one Gio client."""
+
+from collections import deque
+from dataclasses import dataclass
+import json
+import threading
+import time
+
+from gi.repository import Gio, GLib
+
+
+APP = "com.github.openwave"
+PATH = "/com/github/openwave"
+INTERFACE = "org.gtk.Actions"
+TIMEOUT_MS = 1500
+UPDATE_SECONDS = 1.0
+MAX_PENDING = 16
+TOPICS = ("control-sources", "scenes", "soundboard")
+KEY_ACTIONS = ("toggle-source-mute", "apply-scene", "play-sound", "stop-sound")
+
+
+@dataclass(frozen=True)
+class Target:
+    name: str
+    status: str
+    playable: bool = True
+
+
+def decode_targets(topic, value):
+    """Reduce published JSON to stable IDs and display data."""
+    if not isinstance(value, dict):
+        raise ValueError("Invalid OpenWave action state")
+    if topic == "scenes":
+        return {
+            sid: Target(name, "Recall")
+            for sid, name in value.items()
+            if sid and isinstance(name, str)
+        }
+    if topic == "control-sources":
+        records = value.get("sources")
+    else:
+        if value.get("available") is not True:
+            return {}
+        records = value.get("sounds")
+    if not isinstance(records, list):
+        raise ValueError("OpenWave action state is missing its targets")
+    playing = set()
+    if topic == "soundboard" and isinstance(value.get("progress"), list):
+        playing = {
+            voice["sound"]
+            for voice in value["progress"]
+            if isinstance(voice, dict) and isinstance(voice.get("sound"), str)
+        }
+    targets = {}
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        sid, name = record.get("id"), record.get("name")
+        if not isinstance(sid, str) or not sid or not isinstance(name, str):
+            continue
+        if topic == "control-sources":
+            level, muted = record.get("level"), record.get("muted")
+            if (type(level) not in (int, float) or not 0 <= level <= 1
+                    or type(muted) is not bool):
+                continue
+            targets[sid] = Target(name, "Muted" if muted else f"{level:.0%}")
+        else:
+            playable = value.get("output_available") is True
+            if sid == value.get("loading_sound"):
+                status = "Loading"
+            elif sid in playing:
+                status = "Playing"
+            elif not playable:
+                status = "No output"
+            else:
+                status = "Ready"
+            targets[sid] = Target(name, status, playable)
+    return targets
+
+
+class OpenWaveBus:
+    """One bounded command stream and one cache per active read action.
+
+    StreamController can call action hooks from deck threads. The lock protects
+    their small queue and the published cache only. All Gio calls and picker
+    notification run on the main context. Unique owner addressing and a
+    cancellable fence queued work and replies to one OpenWave instance.
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._online = False
+        self._cache = {}
+        self._last_view = {}
+        self._queue = deque()
+        self._closed = False
+        self._peer = None
+        self._watch = None
+        self._timer = None
+        self._write_pending = False
+        self._reading = set()
+        self._next_read = {}
+        self._listeners = {topic: {} for topic in TOPICS}
+        GLib.idle_add(self._start)
+
+    def view(self, topic):
+        with self._lock:
+            self._last_view[topic] = time.monotonic()
+            return self._online, self._cache.get(topic)
+
+    def listen(self, topic, update):
+        """Used by GTK config rows on the main context while mapped."""
+        token = object()
+        self._listeners[topic][token] = update
+        return token
+
+    def unlisten(self, topic, token):
+        self._listeners[topic].pop(token, None)
+
+    def submit(self, action, target, delta=None):
+        """Queue one user action without optimistic local state."""
+        if not isinstance(target, str) or not target or "\x00" in target:
+            return False
+        if action == "adjust-source-level":
+            if type(delta) not in (int, float) or not 0 < abs(delta) <= 1:
+                return False
+        elif action not in KEY_ACTIONS or delta is not None:
+            return False
+        now = time.monotonic()
+        with self._lock:
+            if not self._online or self._closed:
+                return False
+            if delta is not None and self._queue:
+                previous = self._queue[-1]
+                # Clamp at the target after applying consecutive turns in one
+                # direction. Combining reversals would change clamp semantics.
+                if (previous[0:2] == (action, target)
+                        and previous[2] * delta > 0 and previous[3] > now):
+                    self._queue[-1] = (
+                        action, target, max(-1.0, min(1.0, previous[2] + delta)), previous[3],
+                    )
+                    return True
+            if len(self._queue) >= MAX_PENDING:
+                return False
+            self._queue.append((action, target, delta, now + 1.0))
+            return True
+
+    def _start(self):
+        if self._closed:
+            return GLib.SOURCE_REMOVE
+        self._watch = Gio.bus_watch_name(
+            Gio.BusType.SESSION, APP, Gio.BusNameWatcherFlags.NONE,
+            self._appeared, self._vanished,
+        )
+        self._timer = GLib.timeout_add(100, self._tick)
+        return GLib.SOURCE_REMOVE
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+        GLib.idle_add(self._stop)
+
+    def _stop(self):
+        if self._watch is not None:
+            Gio.bus_unwatch_name(self._watch)
+            self._watch = None
+        if self._timer is not None:
+            GLib.source_remove(self._timer)
+            self._timer = None
+        self._replace_peer(None)
+        return GLib.SOURCE_REMOVE
+
+    def _notify(self, topic):
+        for update in tuple(self._listeners[topic].values()):
+            update()
+
+    def _replace_peer(self, peer):
+        if self._peer:
+            self._peer[2].cancel()
+        self._peer = peer
+        self._reading.clear()
+        self._next_read.clear()
+        self._write_pending = False
+        with self._lock:
+            self._online = peer is not None
+            self._cache.clear()
+            self._queue.clear()
+        for topic in TOPICS:
+            self._notify(topic)
+
+    def _appeared(self, connection, _name, owner):
+        if not self._closed:
+            self._replace_peer((connection, owner, Gio.Cancellable()))
+
+    def _vanished(self, _connection, _name):
+        self._replace_peer(None)
+
+    def _call(self, method, parameters, reply_type, finished):
+        peer = self._peer
+        connection, owner, cancel = peer
+
+        def finish(bus, result, *_):
+            try:
+                reply = bus.call_finish(result)
+            except GLib.Error:
+                reply = None
+            if self._peer is peer and not self._closed:
+                finished(reply)
+
+        connection.call(
+            owner, PATH, INTERFACE, method, parameters,
+            GLib.VariantType.new(reply_type), Gio.DBusCallFlags.NO_AUTO_START,
+            TIMEOUT_MS, cancel, finish, None,
+        )
+
+    def _activate(self, action, parameter, finished):
+        args = [] if parameter is None else [parameter]
+        self._call("Activate", GLib.Variant("(sava{sv})", (action, args, {})), "()", finished)
+
+    def _read(self, topic):
+        self._reading.add(topic)
+
+        def finish(reply):
+            targets = None
+            if reply is not None:
+                description = reply.get_child_value(0)
+                state = description.get_child_value(2)
+                if description.get_child_value(0).get_boolean() and state.n_children() == 1:
+                    value = state.get_child_value(0).get_variant()
+                    if value.get_type_string() == "s" and value.get_size() <= 8 * 1024 * 1024:
+                        try:
+                            targets = decode_targets(topic, json.loads(value.get_string()))
+                        except (ValueError, RecursionError):
+                            pass
+            with self._lock:
+                previous = self._cache.get(topic)
+                self._cache[topic] = targets
+            self._reading.discard(topic)
+            if targets != previous:
+                self._notify(topic)
+
+        def activated(reply):
+            if reply is None:
+                finish(None)
+            else:
+                self._call("Describe", GLib.Variant("(s)", (topic,)), "((bgav))", finish)
+
+        self._activate(topic, None, activated)
+
+    def _tick(self):
+        if self._closed:
+            return GLib.SOURCE_CONTINUE
+        if not self._peer:
+            return GLib.SOURCE_CONTINUE
+        now = time.monotonic()
+        command = None
+        with self._lock:
+            while self._queue and self._queue[0][3] <= now:
+                self._queue.popleft()
+            if not self._write_pending and self._queue:
+                command = self._queue.popleft()
+            viewed = self._last_view.copy()
+        if command is not None:
+            action, target, delta, _expiry = command
+            parameter = (
+                GLib.Variant("s", target) if delta is None
+                else GLib.Variant("(sd)", (target, delta))
+            )
+            self._write_pending = True
+
+            def written(_reply):
+                self._write_pending = False
+
+            self._activate(action, parameter, written)
+        for topic in TOPICS:
+            if (topic not in self._reading and self._next_read.get(topic, 0) <= now
+                    and (self._listeners[topic] or viewed.get(topic, -100) + 3 > now)):
+                self._next_read[topic] = now + UPDATE_SECONDS
+                self._read(topic)
+        return GLib.SOURCE_CONTINUE

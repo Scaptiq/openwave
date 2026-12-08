@@ -573,13 +573,25 @@ impl Controller {
                 self.route();
             }
             AppCommand::SetSourceLevel { source, level } => {
-                let level = command_level(level)?;
-                let mut sources = self.store.sources.value().clone();
-                sources
-                    .get_mut(&source)
+                self.set_source_level(&source, command_level(level)?)?;
+            }
+            AppCommand::AdjustSourceLevel { source, delta } => {
+                if !(-1.0..=1.0).contains(&delta) {
+                    return Err(OperationError::invalid(
+                        "Source level delta must be in -1..1",
+                    ));
+                }
+                let current = self
+                    .store
+                    .sources
+                    .value()
+                    .get(&source)
                     .ok_or_else(|| OperationError::invalid("Unknown source"))?
-                    .level = level;
-                self.commit_sources(sources)?;
+                    .level;
+                let next = (current + delta).clamp(0.0, 1.0);
+                if next != current {
+                    self.set_source_level(&source, next)?;
+                }
             }
             AppCommand::SetSourceMute { source, muted } => {
                 self.set_source_mute(&source, muted, Origin::User, Some(id))?
@@ -1026,6 +1038,15 @@ impl Controller {
         }
         Ok(())
     }
+    fn set_source_level(&mut self, source: &SourceId, level: f64) -> Result<()> {
+        let mut sources = self.store.sources.value().clone();
+        sources
+            .get_mut(source)
+            .ok_or_else(|| OperationError::invalid("Unknown source"))?
+            .level = level;
+        self.commit_sources(sources)
+    }
+
     pub(super) fn set_source_fx(
         &mut self,
         source: &SourceId,

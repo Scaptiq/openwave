@@ -1111,6 +1111,17 @@ impl AppSnapshot {
             "volumes": volumes, "groups": crate::routing::source_groups(&self.desired.sources),
         }))?)
     }
+    pub fn action_control_sources(&self) -> Result<String> {
+        let sources: Vec<_> = self.desired.sources.values().map(|source| {
+            serde_json::json!({
+                "id": source.id, "name": source.name, "level": source.level, "muted": source.muted,
+            })
+        }).collect();
+        Ok(serde_json::to_string(
+            &serde_json::json!({"sources": sources}),
+        )?)
+    }
+
     pub fn action_scenes(&self) -> Result<String> {
         let names: IndexMap<_, _> = self
             .desired

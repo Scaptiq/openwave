@@ -516,6 +516,13 @@ screenshot matrix-startup
 printf '%s\n' OPENWAVE_SMOKE_GUI_READY
 /smoke-control wait-node openwave_capture_personal
 /smoke-control action set-source-level "('music', 0.5)"
+/smoke-control action adjust-source-level "('music', 0.125)"
+assert_state '.sources[] | select(.id == "music") | .level == 0.625'
+/smoke-control state control-sources | jq -e '
+    .sources[] | select(.id == "music") |
+    .level == 0.625 and (keys == ["id", "level", "muted", "name"])
+' >/dev/null
+/smoke-control action adjust-source-level "('music', -0.125)"
 /smoke-control action set-cell-level "('music', 'personal', 0.4)"
 assert_state '.sources[] | select(.id == "music") | .level == 0.5'
 if [[ $OPENWAVE_SMOKE_CASE == plugin-editor ]]; then

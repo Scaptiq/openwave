@@ -1,0 +1,14 @@
+{
+  "name": "OpenWave",
+  "version": "0.1.0",
+  "app-version": "1.5.0-beta.16",
+  "minimum-app-version": "1.5.0-beta.16",
+  "id": "com_scaptiq_OpenWave",
+  "github": "https://github.com/Scaptiq/openwave",
+  "descriptions": {
+    "en_US": "Control OpenWave sources, recall scenes, and play sounds on your Stream Deck."
+  },
+  "short-descriptions": {
+    "en_US": "OpenWave audio controls"
+  }
+}

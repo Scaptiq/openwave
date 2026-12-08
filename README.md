@@ -46,7 +46,7 @@ for implemented behavior, remaining gaps and required hardware validation.
 
 Controls are enabled by the device profile. Phantom power and low impedance mode are available on the supported XLR models; monitor mix is available on Wave:3 and XLR Dock MK.2.
 
-The `00b6` Wave XLR MK.2 and `00c7` Dock MK.2 use the independently documented three-block vendor protocol. The Dock uses read-only detection of its two known control banks; the Wave XLR MK.2 uses its fixed `0x0203` bank. Software checks cover encoding, transport failures and GTK controls. The MK.2 settings-block read/write path was additionally verified on one physical Windows WinUSB unit (firmware 1.0.15): Low Cut, Expander, Voice Tune and Compressor were each toggled, read back, then the exact original 38-byte block was restored. The Linux native backend still needs on-device validation. Enabled profiles do not certify every firmware or multi-device combination. See [hardware support and protocol provenance](docs/hardware-support.md).
+The `00b6` Wave XLR MK.2 and `00c7` Dock MK.2 use the independently documented three-block vendor protocol. The Dock uses read-only detection of its two known control banks. The Wave XLR MK.2 uses its fixed `0x0203` bank. OpenWave's Linux probe verified status, meter access and USB capture-tap readback on a physical MK.2 running firmware 1.0.15. Windows WinUSB also verified reversible settings-block writes for Low Cut, Expander, Voice Tune and Compressor on that unit. Linux writes, physical audio behavior and other firmware versions still need validation. See [hardware support and protocol provenance](docs/hardware-support.md).
 
 **Before enabling 48 V, check the selected unit and microphone's power requirements.** Scenes and calibration never change phantom power. Capture-to-USB control mapping requires an unambiguous physical identity; a recycled ALSA card number cannot identify a unit.
 
@@ -187,6 +187,13 @@ device panel, menu and tray without restarting audio. System language follows
 the desktop's preferred languages, with English as the fallback. Some dialogs
 and technical views are currently available only in English. Saved source,
 mix, scene and device names retain their original text.
+
+### Stream Deck on Linux
+
+The [OpenWave add-on for StreamController](integrations/streamcontroller/README.md)
+binds Stream Deck keys to source mute, scenes and Soundboard playback. A dial
+can adjust an input's level. Controls follow the selected input even when it
+is renamed and show the state reported by OpenWave.
 
 ### VST3 plugin editors
 

@@ -154,6 +154,10 @@ pub enum AppCommand {
         source: SourceId,
         level: f64,
     },
+    AdjustSourceLevel {
+        source: SourceId,
+        delta: f64,
+    },
     SetSourceMute {
         source: SourceId,
         muted: bool,

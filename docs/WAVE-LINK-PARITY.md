@@ -45,11 +45,10 @@ preserves its PipeWire route through state save, and recalls the saved gain
 after an application restart. The Soundboard media export and recovery case
 also passes with native dialogs and continuous PCM during export.
 
-Major remaining work includes localization, complete OBS pre-update backup and
-source/scene restoration,
-network mix transport, Stream Deck/MyInstants integration, broader native VST3
-compatibility,
-hardware VST reinsertion/monitor-point selection and physical MK.2 validation.
+Major remaining work includes additional localization, complete OBS pre-update
+backup and source/scene restoration, network mix transport, MyInstants,
+additional Stream Deck controls, broader native VST3 compatibility, hardware
+VST reinsertion and monitor-point selection, and full physical MK.2 validation.
 Software tests and an extra MicrophoneFX source do not complete those items.
 
 The early Soundboard implementation notes immediately below are historical
@@ -932,7 +931,7 @@ Soundboard import also needs undo/redo. Earlier macOS releases and Windows
 | Auto Gain | Host PCM calibration can propose gain and source DSP with explicit acceptance. | Verify MK.2 raw measurement tap, gain mapping and the resulting hardware DSP proposal against the intended Auto Gain workflow. Current software proposal is not full Wave FX initialization. |
 | VST Insert | Hardware-input VST3 chains publish an additional PipeWire `Audio/Source` named `OpenWave MicrophoneFX`; apps must select it explicitly, and the physical `Mic In` endpoint remains unprocessed by the host plugin. The driver package also contains a generic `Wave Link MicrophoneFX` (`Mic Wet 1/2`) virtual profile, but that is not evidence that MK.2 VST Insert uses that endpoint. Elgato's [VST Insert description](https://www.elgato.com/ca/en/explorer/products/wave/what-is-vst-insert/) says supported Wave FX devices return VST audio to the hardware signal path, so every app continues using the same mic endpoint. OpenWave does not yet reproduce that insertion or its low-latency monitor points. | Verify the additional source's node/PCM/latency, active and all-bypassed chains, and recovery. Then implement/validate processed audio on the original MK.2 capture endpoint and monitor source selection among raw, post-DSP and post-VST; the optional PipeWire source alone is not VST Insert parity. |
 | Hardware meters, status and LEDs | PCM meters exist. MK.2 status diagnostics, serialized polling and sidebar indicators passed Linux/GTK acceptance at 22345d7. Hardware meter diagnostics passed the Nix source transport/probe regressions; the read-only hardware/dynamics display passed installed GTK acceptance at b8d5883. LED codec/transport/controller tests passed; the lighting UI passed installed GTK and screenshot acceptance at a8fd98b. Physical LED behavior and dial-mode feedback remain open. | Firmware-scoped decoding and controls, physical mode/color/level checks and loss-of-device behavior. |
-| Remote / Stream Deck controls | Typed session-bus actions and scenes exist. | A tested Linux Stream Deck integration covering gain, effects, monitor modes and headphone level; D-Bus alone does not establish official plugin compatibility. |
+| Remote / Stream Deck controls | The Linux StreamController add-on binds source level and mute, scene recall and Soundboard playback to stable IDs. Private Gio session-bus tests cover action delivery, state readback and offline input. | FakeDeck and physical deck acceptance, per-mix controls, effects, monitor modes, headphone level and official plugin compatibility. |
 | Scenes | Source DSP, mixes and serial-bound hardware settings including EQ are saved/recalled; phantom excluded. | Current integration tests plus real multi-device recall, including pending edits and partial device failures. |
 
 ## Immediate sequence
@@ -1846,3 +1845,39 @@ verified GTK coverage. Console: `target/openwave-audio-candidate.log`.
 This tests the supplied native fixture with a device-free PipeWire server
 and an X11 display. Wayland-only native windows, other third-party plugin
 editors and physical MK.2 reinsertion remain separate acceptance work.
+
+## Physical Wave XLR MK.2 read-only verification — 2026-12-08
+
+VMware passed only USB `0fd9:00b6` into CachyOS for the authorized test.
+OpenWave's staged Linux probe ran as the guest's ordinary user with its own
+systemd user session and the normal vendor ownership check. It read firmware
+`1.0.15`, microphone and headphone connection, a 48 kHz sample rate, the
+hardware meter block at rest, and capture tap `2` (after hardware DSP).
+The Windows device returned after the VM's original USB settings were restored.
+The retained console is `target/openwave-mk2-physical-read-with-session.log`.
+
+The test issued status, meters and capture-tap reads. The Linux write path,
+known-signal PCM, calibration and hardware VST reinsertion are still open.
+
+## StreamController and German effect controls — 2026-12-08
+
+The Linux StreamController add-on exposes source mute/relative level, scene
+recall and Soundboard play/stop, with readback via the current OpenWave
+session-bus owner. Relative dial input is applied against the current source
+level in the controller. The compact read action publishes only source IDs,
+names, levels and mute state. Bindings use IDs so names can change without
+retargeting a deck control.
+
+The VST3 chain, native editor launcher, generic parameter view and FX popover
+now use the English and German Fluent catalogs. Plugin-provided labels and
+values stay literal. The German parameter fixture checks translated labels
+and original plugin values alongside normalized parameter controls.
+
+The private Gio transport tests verify typed rotation, mute, scene and sound
+commands, reported source state and discarded offline input. The ordered
+controller test covers repeated relative edits and saturation. The installed
+CachyOS run at `target/evidence/plugin-editor.1EB8Mo` verifies the compact
+source readback, both relative edit directions, unchanged native editor
+route identity through save and PCM recall after app restart. Pinned workspace
+all-target checks and the focused GTK cases passed. The full StreamController
+host and a physical deck were outside these runs.
