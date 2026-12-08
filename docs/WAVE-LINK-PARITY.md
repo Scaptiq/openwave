@@ -2944,6 +2944,11 @@ lane had no queue gap of 8 ms or longer in those three trials. In one
 separate-CPU trial both channels of the lane still failed their PCM checks,
 and two full playback reads already contained silence. No reported route
 hold overlapped that callback window. The fourth trial had an incomplete
-direct reference and supplies callback timing only. This comparison did
-not establish that CPU placement accounts for the remaining gaps.
+direct reference and supplies callback timing only.
+
+On the failing traced lane, the receiver emitted 360 silent frames while
+its queue was empty at sequences 4302 through 4304. The same span appeared
+in the pre-mix tap, the published mix and the strict recorder. The stock
+playback process queued its buffers at the usual cadence during that span.
+The reason those datagrams were unavailable at playout remains open.
 See `target/evidence/wavecast-stock-consumer-affinity.aeow55zy`.
