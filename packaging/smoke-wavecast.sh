@@ -250,9 +250,15 @@ cat >/work/record <<'BASH'
 #!/usr/bin/env bash
 set -euo pipefail
 raw=()
-if pw-cat --help 2>&1 | grep -qw -- --raw; then raw=(--raw); fi
+properties=()
+help=$(pw-cat --help 2>&1 || true)
+if grep -qw -- --raw <<<"$help"; then raw=(--raw); fi
+if [[ ${OPENWAVE_WAVECAST_PCM_DIAGNOSTICS-} == 1 ]] && grep -qw -- --properties <<<"$help"; then
+    name=${2##*/}
+    properties=(--properties "{\"node.name\":\"wavecast_smoke_record_${name%.f32}\"}")
+fi
 code=0
-timeout --signal=INT --kill-after=2 6 pw-cat "${raw[@]}" --record \
+timeout --signal=INT --kill-after=2 6 pw-cat "${raw[@]}" "${properties[@]}" --record \
     --format=f32 --rate=48000 --channels=2 --target="$1" - > "$2" || code=$?
 [[ $code == 124 ]]
 BASH
@@ -268,6 +274,35 @@ if [[ ${OPENWAVE_WAVECAST_PCM_DIAGNOSTICS-} == 1 ]]; then
     for side in a b; do
         wait_for grep -q '"type": "clock"' "/work/$side/profiler.log"
     done
+    # Pin each raw file to the profiler's monotonic clock without changing the
+    # recorder's stdout buffering. The first write is a bound, not a sample timestamp.
+    python3 -B - "$lanes" >/work/capture-first-write.json <<'ANCHOR' &
+import json
+from pathlib import Path
+import sys
+from time import monotonic_ns, sleep
+
+start = monotonic_ns()
+waiting = {f"{side}/rx-{lane}.f32": start for side in "ab" for lane in range(int(sys.argv[1]))}
+seen = {}
+while waiting and monotonic_ns() - start < 4_000_000_000:
+    for path, last_empty in list(waiting.items()):
+        before = monotonic_ns()
+        try:
+            size = Path(path).stat().st_size
+        except FileNotFoundError:
+            size = 0
+        if size:
+            seen[path] = {"last_empty_ns": last_empty, "first_nonempty_ns": monotonic_ns(), "bytes": size}
+            del waiting[path]
+        else:
+            waiting[path] = before
+    if waiting:
+        sleep(.002)
+print(json.dumps(seen))
+ANCHOR
+    anchor_pid=$!
+    jobs+=("$anchor_pid")
 fi
 recorders=()
 for side in a b; do
@@ -279,6 +314,7 @@ done
 status=0
 for recorder in "${recorders[@]}"; do wait "$recorder" || status=1; done
 if (("${#profilers[@]}")); then
+    wait "$anchor_pid" || status=1
     for profiler in "${profilers[@]}"; do
         if ! kill -INT "$profiler" 2>/dev/null; then
             echo 'PipeWire profiling stopped before the PCM recorders finished.' >&2

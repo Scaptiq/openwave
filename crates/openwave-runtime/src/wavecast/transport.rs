@@ -10,7 +10,15 @@ use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
     server::WebPkiClientVerifier,
 };
-use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    io,
+    net::SocketAddr,
+    pin::pin,
+    sync::Arc,
+    task::{Context, Poll, Waker},
+    time::Duration,
+};
 use tokio::time::timeout;
 
 const PEER_NAME: &str = "wavecast.openwave.invalid";
@@ -252,19 +260,19 @@ impl Peer {
     /// An idle, healthy connection returns None so caller shutdown is bounded.
     pub async fn read_datagram(&self) -> Result<Option<Vec<u8>>> {
         let payload = match timeout(DATAGRAM_POLL, self.0.read_datagram()).await {
-            Ok(Ok(payload)) => payload,
-            Ok(Err(quinn::ConnectionError::ApplicationClosed(close)))
-                if close.error_code.into_inner() == 0 =>
-            {
-                return Err(TransportError::PeerClosed);
-            }
-            Ok(Err(error)) => return Err(quic_error(error)),
+            Ok(result) => result.map_err(datagram_error)?,
             Err(_) => return Ok(None),
         };
-        if payload.is_empty() || payload.len() > MAX_DATAGRAM_BYTES {
-            return Err(TransportError::DatagramSize);
+        checked_datagram(&payload).map(Some)
+    }
+
+    /// Read only a datagram already queued by the QUIC driver.
+    pub(super) fn try_read_datagram(&self) -> Result<Option<Vec<u8>>> {
+        let mut read = pin!(self.0.read_datagram());
+        match read.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(result) => checked_datagram(&result.map_err(datagram_error)?).map(Some),
+            Poll::Pending => Ok(None),
         }
-        Ok(Some(payload.to_vec()))
     }
 
     /// Send one bounded reliable message. A control protocol that requires an
@@ -350,6 +358,22 @@ fn tls_error(error: impl std::fmt::Display) -> TransportError {
     TransportError::Tls(error.to_string())
 }
 
+fn checked_datagram(payload: &[u8]) -> Result<Vec<u8>> {
+    if payload.is_empty() || payload.len() > MAX_DATAGRAM_BYTES {
+        return Err(TransportError::DatagramSize);
+    }
+    Ok(payload.to_vec())
+}
+
+fn datagram_error(error: quinn::ConnectionError) -> TransportError {
+    match error {
+        quinn::ConnectionError::ApplicationClosed(close) if close.error_code.into_inner() == 0 => {
+            TransportError::PeerClosed
+        }
+        error => quic_error(error),
+    }
+}
+
 fn quic_error(error: impl std::fmt::Display) -> TransportError {
     TransportError::Quic(error.to_string())
 }
@@ -380,13 +404,22 @@ mod tests {
         .unwrap();
         assert_eq!(a.remote_addr(), dialer.local_addr().unwrap());
         assert_eq!(b.remote_addr(), listener.local_addr().unwrap());
+        assert_eq!(a.try_read_datagram().unwrap(), None);
         let media_a = vec![7; 984];
         let media_b = vec![3; 984];
         a.send_datagram(&media_a).unwrap();
         b.send_datagram(&media_b).unwrap();
-        let (at_a, at_b) = tokio::try_join!(a.read_datagram(), b.read_datagram()).unwrap();
-        assert_eq!(at_a, Some(media_b));
-        assert_eq!(at_b, Some(media_a));
+        let buffered_at_a = timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(payload) = a.try_read_datagram().unwrap() {
+                    break payload;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+        let (at_a, at_b) = tokio::join!(buffered_at_a, b.read_datagram());
+        assert_eq!(at_a.unwrap(), media_b);
+        assert_eq!(at_b.unwrap(), Some(media_a));
         tokio::try_join!(
             a.send_control(b"send five mixes"),
             b.send_control(b"receive five mixes")

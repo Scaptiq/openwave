@@ -2166,6 +2166,25 @@ run at `target/evidence/wavecast-diagnostics.TtT00s` retained 12,054 clock
 records per peer across 6.43 seconds and passed all 20 channel checks. The
 correlated failing profile remains outstanding.
 
+Each diagnostic recording now has a named PipeWire stream and a monotonic
+first-write interval for correlation. All ten streams and markers were observed
+in `target/evidence/wavecast-diagnostics.GXuFdA`. Four repeated default-affinity
+runs passed their strict PCM checks. Constraining the private harness to one
+vCPU reproduced capture gaps with PipeWire XRuns on sender intake, capture,
+and receiver nodes near the same timestamps. This reproduces a scheduling
+failure mode under restricted capacity. The precise trigger of the earlier
+unconstrained failures remains open.
+
+When a playout timer wakes at least two packet periods late, it now drains a
+bounded set of datagrams already available from Quinn before selecting PCM.
+That preserves a ready sequence that would otherwise be concealed by a delayed
+timer branch. Lead and cadence are unchanged, and a real missing sequence is
+still concealed. All 14 Wave Cast runtime tests passed, including a real QUIC
+nonblocking-read check. The installed five-lane run at
+`target/evidence/wavecast-diagnostics.nkdtIv` passed all 20 strict channel checks.
+The one-vCPU comparison still failed with and without the change, so it does
+not establish continuous PCM under that capacity constraint.
+
 ## Independent compact mixer windows
 
 The application menu opens separate vertical and horizontal compact mixers.

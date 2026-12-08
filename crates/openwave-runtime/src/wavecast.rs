@@ -31,6 +31,8 @@ const ROUTE_CHECK: Duration = Duration::from_millis(100);
 const LINK_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 const BLOCK_INTERVAL: Duration =
     Duration::from_micros(FRAMES_PER_PACKET as u64 * 1_000_000 / SAMPLE_RATE as u64);
+// Bound late catch-up to 20 ms of packets across all five lanes.
+const READY_DATAGRAM_LIMIT: usize = 8 * MAX_STREAMS;
 
 /// Explicit mix-to-channel assignments for one paired peer. Ordering is the
 /// wire lane assignment and does not change until the connection is replaced.
@@ -300,7 +302,7 @@ async fn run_audio_inner(
         tokio::select! {
             biased;
             deadline = tick.tick() => {
-                let wake_lag = diagnostics.as_ref().map(|_| {
+                let wake_lag = (!playback.is_empty()).then(|| {
                     tokio::time::Instant::now().saturating_duration_since(deadline)
                 });
                 if cancelled() {
@@ -341,6 +343,18 @@ async fn run_audio_inner(
                         let bytes = packet.encode().map_err(|error| OperationError::invalid(error.to_string()))?;
                         peer.send_datagram(&bytes).map_err(transport_error)?;
                         stats.sent += 1;
+                    }
+                }
+                if unobserved_since.is_none() && let Some(wake_lag) = wake_lag {
+                    let read = drain_ready_datagrams(
+                        wake_lag,
+                        || peer.try_read_datagram(),
+                        &mut recv,
+                        playback.len(),
+                        &mut stats,
+                    )?;
+                    if matches!(read, DatagramRead::PeerClosed) {
+                        return Ok(stats);
                     }
                 }
                 for (slot, output) in playback.iter_mut().enumerate() {
@@ -384,37 +398,83 @@ async fn run_audio_inner(
                 }
             }
             result = peer.read_datagram() => {
-                if matches!(result, Err(transport::TransportError::PeerClosed)) {
+                if matches!(
+                    receive_datagram(result, &mut recv, playback.len(), &mut stats)?,
+                    DatagramRead::PeerClosed
+                ) {
                     return Ok(stats);
-                }
-                if let Some(bytes) = result.map_err(transport_error)? {
-                    match MediaPacket::decode(&bytes) {
-                        Ok(packet) if usize::from(packet.stream) < playback.len() => {
-                            let stream = packet.stream;
-                            match recv.enqueue(packet) {
-                                Ok(outcome) => {
-                                    let buffered = recv.buffered_packets(stream).map_err(|error| OperationError::invalid(error.to_string()))?;
-                                    stats.record_enqueue(stream, outcome, buffered);
-                                }
-                                Err(_) => {
-                                    stats.malformed_datagrams += 1;
-                                    stats.discarded_datagrams += 1;
-                                }
-                            }
-                        }
-                        Ok(_) => {
-                            stats.unassigned_datagrams += 1;
-                            stats.discarded_datagrams += 1;
-                        }
-                        Err(_) => {
-                            stats.malformed_datagrams += 1;
-                            stats.discarded_datagrams += 1;
-                        }
-                    }
                 }
             }
         }
     }
+}
+
+enum DatagramRead {
+    Packet,
+    Idle,
+    PeerClosed,
+}
+
+fn drain_ready_datagrams(
+    wake_lag: Duration,
+    mut read: impl FnMut() -> transport::Result<Option<Vec<u8>>>,
+    receiver: &mut Receiver,
+    lanes: usize,
+    stats: &mut AudioStats,
+) -> Result<DatagramRead> {
+    if wake_lag < 2 * BLOCK_INTERVAL {
+        return Ok(DatagramRead::Idle);
+    }
+
+    // The biased timer branch can run before the datagram branch after a
+    // delayed wake. Admit ready packets before those sequences can expire.
+    for _ in 0..READY_DATAGRAM_LIMIT {
+        match receive_datagram(read(), receiver, lanes, stats)? {
+            DatagramRead::Packet => {}
+            other => return Ok(other),
+        }
+    }
+    Ok(DatagramRead::Packet)
+}
+
+fn receive_datagram(
+    result: transport::Result<Option<Vec<u8>>>,
+    receiver: &mut Receiver,
+    lanes: usize,
+    stats: &mut AudioStats,
+) -> Result<DatagramRead> {
+    let bytes = match result {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Ok(DatagramRead::Idle),
+        Err(transport::TransportError::PeerClosed) => return Ok(DatagramRead::PeerClosed),
+        Err(error) => return Err(transport_error(error)),
+    };
+    match MediaPacket::decode(&bytes) {
+        Ok(packet) if usize::from(packet.stream) < lanes => {
+            let stream = packet.stream;
+            match receiver.enqueue(packet) {
+                Ok(outcome) => {
+                    let buffered = receiver
+                        .buffered_packets(stream)
+                        .map_err(|error| OperationError::invalid(error.to_string()))?;
+                    stats.record_enqueue(stream, outcome, buffered);
+                }
+                Err(_) => {
+                    stats.malformed_datagrams += 1;
+                    stats.discarded_datagrams += 1;
+                }
+            }
+        }
+        Ok(_) => {
+            stats.unassigned_datagrams += 1;
+            stats.discarded_datagrams += 1;
+        }
+        Err(_) => {
+            stats.malformed_datagrams += 1;
+            stats.discarded_datagrams += 1;
+        }
+    }
+    Ok(DatagramRead::Packet)
 }
 
 fn route_changed() -> OperationError {
@@ -431,7 +491,67 @@ fn transport_error(error: transport::TransportError) -> OperationError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openwave_core::model::{DesiredState, LevelState, Mix, Source, SourceKind, WaveCastRoutes};
+    use openwave_core::{
+        model::{DesiredState, LevelState, Mix, Source, SourceKind, WaveCastRoutes},
+        wavecast::PRE_ROLL_PACKETS,
+    };
+
+    #[test]
+    fn late_playout_drains_ready_packets_but_still_conceals_a_missing_sequence() {
+        let mut stats = AudioStats::default();
+        let mut receiver = Receiver::new();
+        let pcm = |sequence: u32| {
+            let level = (sequence + 1) as f32 / 32.0;
+            [[level, -level]; FRAMES_PER_PACKET]
+        };
+        let bytes = |sequence| {
+            MediaPacket {
+                stream: 0,
+                sequence,
+                samples: pcm(sequence),
+            }
+            .encode()
+            .unwrap()
+            .to_vec()
+        };
+        let next = PRE_ROLL_PACKETS as u32;
+        for sequence in 0..next {
+            receive_datagram(Ok(Some(bytes(sequence))), &mut receiver, 1, &mut stats).unwrap();
+        }
+        for _ in 0..next {
+            assert_eq!(receiver.playout(0), Ok(Playout::Waiting));
+        }
+        for sequence in 0..next {
+            assert_eq!(receiver.playout(0), Ok(Playout::Audio(pcm(sequence))));
+        }
+
+        assert!(matches!(
+            drain_ready_datagrams(
+                BLOCK_INTERVAL,
+                || panic!("ordinary wakes do not drain before playout"),
+                &mut receiver,
+                1,
+                &mut stats,
+            ),
+            Ok(DatagramRead::Idle)
+        ));
+        let mut ready = [bytes(next), bytes(next + 2)].into_iter();
+        assert!(matches!(
+            drain_ready_datagrams(
+                2 * BLOCK_INTERVAL,
+                || Ok(ready.next()),
+                &mut receiver,
+                1,
+                &mut stats,
+            ),
+            Ok(DatagramRead::Idle)
+        ));
+        assert_eq!(receiver.playout(0), Ok(Playout::Audio(pcm(next))));
+        assert_eq!(receiver.playout(0), Ok(Playout::Concealed));
+        assert_eq!(receiver.playout(0), Ok(Playout::Audio(pcm(next + 2))));
+        assert_eq!(stats.received, u64::from(next) + 2);
+        assert_eq!(stats.discarded_datagrams, 0);
+    }
 
     #[test]
     fn receive_counters_preserve_totals_and_lane_queue_peaks() {
