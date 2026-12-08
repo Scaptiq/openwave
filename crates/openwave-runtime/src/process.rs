@@ -1,9 +1,13 @@
 //! Bounded command execution and exclusively owned audio process groups.
 use openwave_core::model::{ErrorCode, OperationError, Result};
+use rustix::event::{PollFd, PollFlags, poll};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 use std::{
     io::{ErrorKind, Read},
-    os::{fd::AsFd, unix::process::CommandExt},
+    os::{
+        fd::AsFd,
+        unix::{net::UnixStream, process::CommandExt},
+    },
     process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Output, Stdio},
     sync::{
         Arc,
@@ -16,6 +20,7 @@ use std::{
 const TICK: Duration = Duration::from_millis(10);
 const TERM_GRACE: Duration = Duration::from_millis(300);
 const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
+const CHILD_STDERR_LIMIT: usize = 64 * 1024;
 const PRIVILEGED_DEADLINE: Duration = Duration::from_secs(120);
 static SUPERVISED: AtomicBool = AtomicBool::new(false);
 
@@ -381,9 +386,45 @@ fn drain(
     Ok(false)
 }
 
+fn read_child_stderr(mut stderr: impl Read + AsFd, cancellation: UnixStream) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    loop {
+        let cancelled = {
+            let mut fds = [
+                PollFd::new(&stderr, PollFlags::IN),
+                PollFd::new(&cancellation, PollFlags::IN),
+            ];
+            match poll(&mut fds, None) {
+                Ok(_) => {}
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(error) => {
+                    return Err(OperationError::unavailable(format!(
+                        "Waiting for child stderr: {}",
+                        std::io::Error::from(error)
+                    )));
+                }
+            }
+            if fds
+                .iter()
+                .any(|fd| fd.revents().intersects(PollFlags::ERR | PollFlags::NVAL))
+            {
+                return Err(OperationError::unavailable(
+                    "Child stderr poll descriptor failed",
+                ));
+            }
+            !fds[1].revents().is_empty()
+        };
+        // The cancellation peer can close while descendants still hold stderr
+        // open. Retain the available tail and stop after this bounded drain.
+        if drain(&mut stderr, &mut bytes, CHILD_STDERR_LIMIT, false)? || cancelled {
+            return Ok(bytes);
+        }
+    }
+}
+
 pub struct OwnedChild {
     process: Process,
-    stderr_stop: Arc<AtomicBool>,
+    stderr_cancel: Option<UnixStream>,
     stderr_thread: Option<JoinHandle<Result<Vec<u8>>>>,
 }
 impl OwnedChild {
@@ -419,7 +460,7 @@ impl OwnedChild {
         paths: &crate::paths::RuntimePaths,
         program: &str,
         args: &[String],
-        socket: std::os::unix::net::UnixStream,
+        socket: UnixStream,
     ) -> Result<Self> {
         let socket = std::os::fd::OwnedFd::from(socket);
         Self::spawn_with_helper(
@@ -437,6 +478,7 @@ impl OwnedChild {
         stdin: Stdio,
         stdout: Stdio,
     ) -> Result<Self> {
+        let (stderr_cancel, cancellation) = UnixStream::pair()?;
         let child = Command::new(helper)
             .arg("exec-child")
             .arg("--parent-pid")
@@ -449,7 +491,7 @@ impl OwnedChild {
             .stderr(Stdio::piped())
             .spawn()?;
         let mut process = Process::new(child, false);
-        let mut stderr = process
+        let stderr = process
             .child
             .as_mut()
             .expect("owned child")
@@ -457,24 +499,12 @@ impl OwnedChild {
             .take()
             .expect("piped stderr");
         nonblocking(&stderr)?;
-        let stderr_stop = Arc::new(AtomicBool::new(false));
-        let stop = Arc::clone(&stderr_stop);
         let stderr_thread = thread::Builder::new()
             .name("openwave-child-stderr".into())
-            .spawn(move || {
-                let mut bytes = Vec::new();
-                loop {
-                    if drain(&mut stderr, &mut bytes, 65536, false)? || stop.load(Ordering::Acquire)
-                    {
-                        break;
-                    }
-                    thread::sleep(TICK);
-                }
-                Ok(bytes)
-            })?;
+            .spawn(move || read_child_stderr(stderr, cancellation))?;
         Ok(Self {
             process,
-            stderr_stop,
+            stderr_cancel: Some(stderr_cancel),
             stderr_thread: Some(stderr_thread),
         })
     }
@@ -496,7 +526,7 @@ impl OwnedChild {
     /// Reap the helper and retrieve its bounded stderr capture once.
     pub fn terminate_with_diagnostics(&mut self) -> Result<Vec<u8>> {
         let result = self.process.stop();
-        self.stderr_stop.store(true, Ordering::Release);
+        drop(self.stderr_cancel.take());
         let drained = self
             .stderr_thread
             .take()
@@ -799,6 +829,73 @@ fn forward_output(writer: &mut (impl std::io::Write + AsFd), mut bytes: &[u8]) -
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod owned_stderr_tests {
+    use super::*;
+    use std::{io::Write, sync::mpsc};
+
+    fn reader(
+        stderr: UnixStream,
+        cancellation: UnixStream,
+    ) -> (JoinHandle<()>, mpsc::Receiver<Result<Vec<u8>>>) {
+        nonblocking(&stderr).unwrap();
+        let (send, received) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let _ = send.send(read_child_stderr(stderr, cancellation));
+        });
+        (worker, received)
+    }
+
+    #[test]
+    fn cancelling_child_stderr_collects_remaining_bytes_with_writer_left_open() {
+        let (mut child, stderr) = UnixStream::pair().unwrap();
+        let (cancel, cancellation) = UnixStream::pair().unwrap();
+        let (worker, captured) = reader(stderr, cancellation);
+        child.write_all(b"child stderr").unwrap();
+        assert!(matches!(
+            captured.recv_timeout(Duration::from_millis(30)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+
+        drop(cancel);
+        assert_eq!(
+            captured
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap(),
+            b"child stderr"
+        );
+        worker.join().unwrap();
+        drop(child);
+    }
+
+    #[test]
+    fn noisy_child_stderr_drains_live_and_keeps_only_the_bounded_prefix() {
+        let (mut child, stderr) = UnixStream::pair().unwrap();
+        let (cancel, cancellation) = UnixStream::pair().unwrap();
+        let (worker, captured) = reader(stderr, cancellation);
+        child
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let prefix = vec![b'a'; CHILD_STDERR_LIMIT];
+        let overflow = vec![b'b'; 16 * CHILD_STDERR_LIMIT];
+        child.write_all(&prefix).unwrap();
+        child.write_all(&overflow).unwrap();
+        drop(child);
+
+        // EOF alone completes the reader, before the cancellation path.
+        assert_eq!(
+            captured
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap(),
+            prefix
+        );
+        worker.join().unwrap();
+        drop(cancel);
+    }
 }
 
 #[cfg(test)]
