@@ -18,6 +18,7 @@ pub(crate) struct SoundboardWindow {
     body: gtk::Box,
     status: gtk::Label,
     progress_rows: RefCell<HashMap<String, (adw::ActionRow, String)>>,
+    play_controls: RefCell<Vec<gtk::Button>>,
     active_rows: RefCell<HashSet<String>>,
     import: gtk::Button,
     artwork: super::soundboard_artwork::Images,
@@ -36,7 +37,6 @@ pub(crate) struct SoundboardWindow {
         Option<(
             Arc<Library>,
             Vec<(SourceId, String)>,
-            bool,
             Option<CommandId>,
             Option<CommandId>,
         )>,
@@ -258,10 +258,56 @@ mod tests {
             AppCommand::StopSoundboard
         ));
         let mut loading = (*view.latest.borrow().clone()).clone();
+        let mut pictured_library = (**loading.soundboard.known().unwrap()).clone();
+        pictured_library.sounds[0].image = Some("b".repeat(64));
+        loading.soundboard = Observation::Known(Arc::new(pictured_library));
+        view.render(Arc::new(loading.clone()));
+        let retained_play = play();
+        let retained_row = view.progress_rows.borrow()["applause"].0.clone();
+        let thumbnail = || {
+            descendants::<gtk::Button>(&view.window)
+                .into_iter()
+                .find(|button| button.widget_name() == "soundboard-image-applause")
+                .unwrap()
+        };
+        let retained_thumbnail = thumbnail();
+        let retained_image = retained_thumbnail.child().unwrap();
+        let shuffle = || {
+            descendants::<gtk::Button>(&view.window)
+                .into_iter()
+                .find(|button| button.widget_name() == "soundboard-shuffle-uncategorized")
+                .unwrap()
+        };
+        let retained_shuffle = shuffle();
+        let assert_retained = || {
+            assert_eq!(play(), retained_play, "loading must not replace Play");
+            assert_eq!(
+                view.progress_rows.borrow()["applause"].0,
+                retained_row,
+                "loading must not replace the row"
+            );
+            assert_eq!(
+                thumbnail(),
+                retained_thumbnail,
+                "loading must not replace the artwork control"
+            );
+            assert_eq!(
+                thumbnail().child().unwrap(),
+                retained_image,
+                "loading must not replace the thumbnail image"
+            );
+            assert_eq!(
+                shuffle(),
+                retained_shuffle,
+                "loading must not replace category Shuffle"
+            );
+        };
         loading.soundboard_loading = Some("applause".into());
         view.render(Arc::new(loading.clone()));
+        assert_retained();
         assert!(view.status.text().contains("Loading Applause"));
         assert!(!play().is_sensitive());
+        assert!(!shuffle().is_sensitive());
         assert!(
             descendants::<gtk::Button>(&view.window)
                 .into_iter()
@@ -271,9 +317,33 @@ mod tests {
         );
         loading.soundboard_loading = None;
         loading.soundboard_voices = 2;
-        view.render(Arc::new(loading));
+        view.render(Arc::new(loading.clone()));
+        assert_retained();
         assert!(play().is_sensitive());
+        assert!(shuffle().is_sensitive());
         assert!(view.status.text().contains("Active sounds: 2"));
+        let output = loading.soundboard_output.take();
+        view.render(Arc::new(loading.clone()));
+        assert_retained();
+        assert!(!play().is_sensitive() && !shuffle().is_sensitive());
+        loading.soundboard_output = output;
+        view.render(Arc::new(loading.clone()));
+        assert_retained();
+        assert!(play().is_sensitive() && shuffle().is_sensitive());
+        loading.lifecycle = Lifecycle::Draining;
+        view.render(Arc::new(loading.clone()));
+        assert_retained();
+        assert!(!view.body.is_sensitive() && !play().is_sensitive() && !shuffle().is_sensitive());
+        loading.lifecycle = Lifecycle::Running;
+        view.render(Arc::new(loading.clone()));
+        assert_retained();
+        assert!(play().is_sensitive() && shuffle().is_sensitive());
+        // The metadata edit deliberately rebuilds once; remove this fixture
+        // artwork before later event-loop pumps start real preview requests.
+        let mut library = (**loading.soundboard.known().unwrap()).clone();
+        library.sounds[0].image = None;
+        loading.soundboard = Observation::Known(Arc::new(library));
+        view.render(Arc::new(loading));
         assert!(commands.borrow().is_empty());
         let normal = view.latest.borrow().clone();
         let mut rejected = (*normal).clone();
@@ -672,6 +742,7 @@ impl SoundboardWindow {
             latest: RefCell::new(snapshot.clone()),
             key: RefCell::new(None),
             progress_rows: RefCell::new(HashMap::new()),
+            play_controls: RefCell::new(Vec::new()),
             active_rows: RefCell::new(HashSet::new()),
             submit,
         });
@@ -921,10 +992,14 @@ impl SoundboardWindow {
         };
         self.status.set_text(&message);
         let can_play = available && snapshot.soundboard_loading.is_none();
+        // Loading and output availability affect actions, not the library
+        // structure. Keep the existing rows, thumbnails, focus and scroll.
+        for control in self.play_controls.borrow().iter() {
+            control.set_sensitive(can_play);
+        }
         let key = (
             library.clone(),
             sources.clone(),
-            can_play,
             snapshot.soundboard_import,
             snapshot.soundboard_artwork_import,
         );
@@ -932,6 +1007,7 @@ impl SoundboardWindow {
             return;
         }
         *self.key.borrow_mut() = Some(key);
+        self.play_controls.borrow_mut().clear();
         self.progress_rows.borrow_mut().clear();
         self.artwork.clear_rows();
         self.active_rows.borrow_mut().clear();
@@ -1150,6 +1226,7 @@ impl SoundboardWindow {
                 .tooltip_text("Play a random sound from this category")
                 .sensitive(can_play)
                 .build();
+            self.play_controls.borrow_mut().push(shuffle.clone());
             shuffle.set_widget_name(&format!(
                 "soundboard-shuffle-{}",
                 id.unwrap_or("uncategorized")
@@ -1250,6 +1327,7 @@ impl SoundboardWindow {
                     .sensitive(can_play)
                     .tooltip_text(format!("Play {}", sound.name))
                     .build();
+                self.play_controls.borrow_mut().push(play.clone());
                 play.set_widget_name(&format!("soundboard-play-{}", sound.id));
                 play.update_property(&[gtk::accessible::Property::Label(&format!(
                     "Play {}",
