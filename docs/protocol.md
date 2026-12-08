@@ -411,16 +411,17 @@ Source: [OpenXLR's recorded dynamics layout, revision 7f2f512](https://github.co
 
 ### Probe commands
 
-Use the native [`openwave-probe`](../crates/openwave-runtime/src/probe.rs) executable with dependencies and USB permissions already configured. From a source checkout, first build the sibling executables with `cargo build --locked --workspace --bins`, then use `target/debug/openwave-probe` in place of `openwave-probe` below. The probe has no per-unit selection flag: it connects to the first supported unit in bus/address order. **Use only one connected supported unit when investigating a specific device**, and verify the printed model, VID:PID and bus/address before proceeding. Do not use it as a multi-device control interface.
+Use the native [`openwave-probe`](../crates/openwave-runtime/src/probe.rs) executable with dependencies and USB permissions already configured. From a source checkout, first build the sibling executables with `cargo build --locked --workspace --bins`, then use `target/debug/openwave-probe` in place of `openwave-probe` below. The probe automatically selects a device when exactly one connected unit's model matches the command. If several units match, put `--unit BUS/ADDRESS` before the command using the current location shown by `lsusb`. Verify the printed model, VID:PID and location before proceeding. USB locations can change after reconnecting.
 
 Read-oriented commands:
 
 ```sh
 openwave-probe dump
 openwave-probe watch --interval 0.1
+openwave-probe --unit 001/007 watch --mk2-controls
 ```
 
-`dump` reports expected versus returned lengths for config/meter/device-info blocks. `watch` prints changed byte offsets while you move one physical control at a time; Ctrl+C stops it. Dumps can contain serials and are not privacy-redacted. Custom `dump --wvalue 0xN --len N` requests are protocol research, not a general device-health check.
+`dump` reports expected versus returned lengths for config, meter and device-info blocks. `watch` prints changed byte offsets while you move one physical control at a time. Ctrl+C stops it. On supported Wave XLR MK.2 firmware, `watch --mk2-controls` follows changes across the settings, headphones, monitor and status blocks without printing a serial or the starting bytes. Dumps can contain serials. Custom `dump --wvalue 0xN --len N` requests are for protocol research.
 
 For `00c7`, `dump` reads the three blocks above; unknown selectors are rejected and requested reads are capped to the documented lengths. `watch` and explicitly confirmed `poke` operate on the 38-byte input-settings block only. They do not treat the headphone or monitor blocks as legacy meters/device information.
 

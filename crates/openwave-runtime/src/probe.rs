@@ -65,9 +65,23 @@ fn interval(text: &str) -> std::result::Result<Duration, String> {
         Ok(duration)
     }
 }
+fn unit_location(text: &str) -> std::result::Result<(u8, u8), String> {
+    let parse = |part: &str| {
+        part.bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| part.parse::<u8>().ok())
+            .flatten()
+    };
+    text.split_once('/')
+        .and_then(|(bus, address)| Some((parse(bus)?, parse(address)?)))
+        .ok_or_else(|| "expected decimal USB BUS/ADDRESS (for example 001/007)".to_owned())
+}
 #[derive(Parser, Debug)]
 #[command(name = "openwave-probe", version = crate::VERSION, about = "Known-profile USB protocol probe. Close OpenWave (including its tray) and other vendor clients first.")]
 pub struct Args {
+    /// Select the current USB bus and address shown by lsusb.
+    #[arg(long, value_name = "BUS/ADDRESS", value_parser = unit_location)]
+    unit: Option<(u8, u8)>,
     #[command(subcommand)]
     pub command: ProbeCommand,
 }
@@ -107,17 +121,27 @@ pub enum ProbeCommand {
     },
 }
 impl ProbeCommand {
+    fn requires_mk2(&self) -> bool {
+        matches!(
+            self,
+            Self::Status
+                | Self::Meters
+                | Self::CaptureTap
+                | Self::Watch {
+                    mk2_controls: true,
+                    ..
+                }
+        )
+    }
+
     /// Validate again for non-CLI callers, before any config read or write.
     pub fn validate(&self, profile: ProfileId) -> Result<()> {
+        if self.requires_mk2() && profile != ProfileId::WaveXlrMk2 {
+            return Err(OperationError::invalid(
+                "Telemetry is only available for Wave XLR MK.2",
+            ));
+        }
         match self {
-            Self::Status
-            | Self::Meters
-            | Self::CaptureTap
-            | Self::Watch {
-                mk2_controls: true, ..
-            } if profile != ProfileId::WaveXlrMk2 => Err(OperationError::invalid(
-                "Telemetry decoding is only available for Wave XLR MK.2",
-            )),
             Self::Dump { len: 0, .. } => Err(OperationError::invalid(
                 "USB read length must be in 1..65535",
             )),
@@ -506,6 +530,54 @@ pub fn execute(
     }
     Ok(())
 }
+fn select_probe_unit(units: Vec<(ProfileId, u8, u8)>, args: &Args) -> Result<UnitId> {
+    let candidates: Vec<_> = units
+        .into_iter()
+        .filter(|&(profile, bus, address)| match args.unit {
+            Some(requested) => requested == (bus, address),
+            None => !args.command.requires_mk2() || profile == ProfileId::WaveXlrMk2,
+        })
+        .collect();
+    let (profile, bus, address) = match candidates.as_slice() {
+        [unit] => *unit,
+        [] => {
+            return Err(OperationError::unavailable(match args.unit {
+                Some((bus, address)) => {
+                    format!("No supported USB device at {bus:03}/{address:03}")
+                }
+                None if args.command.requires_mk2() => "No Wave XLR MK.2 found".into(),
+                None => "No supported USB device found".into(),
+            }));
+        }
+        _ => {
+            if let Some((bus, address)) = args.unit {
+                return Err(OperationError::unavailable(format!(
+                    "USB location {bus:03}/{address:03} is ambiguous"
+                )));
+            }
+            let locations = candidates
+                .iter()
+                .map(|&(profile, bus, address)| {
+                    format!(
+                        "{} at {bus:03}/{address:03}",
+                        profile.profile().display_name
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(OperationError::unavailable(format!(
+                "Multiple compatible USB devices found: {locations}. Put --unit BUS/ADDRESS before the command."
+            )));
+        }
+    };
+    args.command.validate(profile)?;
+    Ok(UnitId {
+        profile,
+        bus,
+        address,
+        incarnation: 0,
+    })
+}
 pub fn cli() -> i32 {
     let args = Args::parse();
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -513,25 +585,22 @@ pub fn cli() -> i32 {
         let paths = RuntimePaths::discover()?;
         let _installation = Lease::installation_shared(&paths.identity)?;
         let _vendor = Lease::vendor_control(None)?;
-        let (profile, bus, address) = VendorDevice::scan()?
-            .into_iter()
-            .next()
-            .ok_or_else(|| OperationError::unavailable("No supported USB device found"))?;
-        args.command.validate(profile)?;
-        let p = profile.profile();
-        println!(
-            "selected first bus/address-sorted supported unit: {} ({:04x}:{:04x}) at {bus:03}/{address:03}",
-            p.display_name, p.vid, p.pid
-        );
-        println!(
-            "Use only one supported unit when investigating a specific device. Dumps may contain serials."
-        );
-        let mut device = VendorDevice::open(UnitId {
+        let unit = select_probe_unit(VendorDevice::scan()?, &args)?;
+        let UnitId {
             profile,
             bus,
             address,
-            incarnation: 0,
-        })?;
+            ..
+        } = unit;
+        let p = profile.profile();
+        println!(
+            "selected USB unit: {} ({:04x}:{:04x}) at {bus:03}/{address:03}",
+            p.display_name, p.vid, p.pid
+        );
+        if matches!(args.command, ProbeCommand::Dump { .. }) {
+            println!("Dumps may contain serials.");
+        }
+        let mut device = VendorDevice::open(unit)?;
         let interrupt =
             signal_hook::flag::register(signal_hook::consts::SIGINT, cancelled.clone())?;
         let terminate =
@@ -558,6 +627,100 @@ pub fn cli() -> i32 {
         Err(e) => {
             eprintln!("openwave-probe: {e}");
             1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probe_unit_flag_parses_decimal_bus_and_address() {
+        for args in [
+            ["probe", "--unit", "001/007", "status"],
+            ["probe", "--unit", "1/7", "status"],
+        ] {
+            let args = Args::try_parse_from(args).unwrap();
+            assert_eq!(args.unit, Some((1, 7)));
+        }
+        assert!(
+            Args::try_parse_from(["probe", "--unit", "001/007", "status", "--unit", "002/007"])
+                .is_err(),
+            "a second location must not override the first",
+        );
+        for value in [
+            "001", "001:007", "001/", "001/256", "+1/7", "0x1/7", "1/7/2",
+        ] {
+            assert!(
+                Args::try_parse_from(["probe", "--unit", value, "status"]).is_err(),
+                "accepted invalid location {value:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn probe_unit_selection_validates_model_and_requires_an_unambiguous_location() {
+        let legacy = (ProfileId::WaveXlr, 1, 7);
+        let mk2 = (ProfileId::WaveXlrMk2, 2, 7);
+        let another_mk2 = (ProfileId::WaveXlrMk2, 2, 8);
+        let select = |units: &[(ProfileId, u8, u8)], args: &[&str]| {
+            let args =
+                Args::try_parse_from(std::iter::once("probe").chain(args.iter().copied())).unwrap();
+            select_probe_unit(units.to_vec(), &args)
+        };
+        assert_eq!(
+            select(&[legacy, mk2], &["status"]).unwrap(),
+            UnitId {
+                profile: mk2.0,
+                bus: mk2.1,
+                address: mk2.2,
+                incarnation: 0,
+            },
+        );
+        assert_eq!(select(&[legacy], &["dump"]).unwrap().profile, legacy.0);
+        assert_eq!(
+            select(&[legacy, mk2], &["--unit", "001/007", "dump"])
+                .unwrap()
+                .profile,
+            legacy.0
+        );
+        assert_eq!(
+            select(
+                &[another_mk2, mk2],
+                &["--unit", "002/008", "watch", "--mk2-controls"]
+            )
+            .unwrap()
+            .address,
+            another_mk2.2
+        );
+        for (units, args, expected) in [
+            (&[legacy, mk2][..], &["poke", "--noop"][..], "001/007"),
+            (&[legacy, mk2][..], &["poke", "--noop"][..], "002/007"),
+            (
+                &[mk2, another_mk2][..],
+                &["status"][..],
+                "--unit BUS/ADDRESS",
+            ),
+            (&[legacy][..], &["status"][..], "No Wave XLR MK.2 found"),
+            (
+                &[legacy, mk2][..],
+                &["--unit", "003/007", "status"][..],
+                "No supported USB device at 003/007",
+            ),
+            (
+                &[legacy, mk2][..],
+                &["--unit", "001/007", "meters"][..],
+                "Telemetry is only available for Wave XLR MK.2",
+            ),
+            (
+                &[mk2, mk2][..],
+                &["--unit", "002/007", "capture-tap"][..],
+                "USB location 002/007 is ambiguous",
+            ),
+        ] {
+            let error = select(units, args).unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
         }
     }
 }
