@@ -60,6 +60,42 @@ struct UsbTransport {
     windex: u16,
     timed_out: bool,
 }
+
+/// The setup packet used by the real libusb calls. Both vendor-block models
+/// use request 1 in either direction; request 5 belongs to the legacy class
+/// protocol and must never be used for MK.2 writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ControlSetup {
+    request_type: u8,
+    request: u8,
+    value: u16,
+    index: u16,
+}
+
+fn control_setup(
+    profile: ProfileId,
+    direction: rusb::Direction,
+    selector: u16,
+    windex: u16,
+) -> ControlSetup {
+    let (request_type, request) = match (profile, direction) {
+        (ProfileId::WaveXlrMk2 | ProfileId::XlrDockMk2, rusb::Direction::In) => (0xc1, 1),
+        (ProfileId::WaveXlrMk2 | ProfileId::XlrDockMk2, rusb::Direction::Out) => (0x41, 1),
+        (ProfileId::WaveXlr | ProfileId::Wave3, rusb::Direction::In) => {
+            (protocol::RT_CLASS_IN, protocol::BREQUEST_READ)
+        }
+        (ProfileId::WaveXlr | ProfileId::Wave3, rusb::Direction::Out) => {
+            (protocol::RT_CLASS_OUT, protocol::BREQUEST_WRITE)
+        }
+    };
+    ControlSetup {
+        request_type,
+        request,
+        value: selector,
+        index: windex,
+    }
+}
+
 impl UsbTransport {
     fn error(&mut self, error: rusb::Error) -> OperationError {
         self.timed_out = error == rusb::Error::Timeout;
@@ -69,20 +105,13 @@ impl UsbTransport {
 impl Transport for UsbTransport {
     fn read(&mut self, selector: u16, bytes: &mut [u8]) -> Result<usize> {
         let vendor_blocks = matches!(self.profile, ProfileId::WaveXlrMk2 | ProfileId::XlrDockMk2);
+        let setup = control_setup(self.profile, rusb::Direction::In, selector, self.windex);
         let mut read = || {
             self.handle.read_control(
-                if vendor_blocks {
-                    0xc1
-                } else {
-                    protocol::RT_CLASS_IN
-                },
-                if vendor_blocks {
-                    1
-                } else {
-                    protocol::BREQUEST_READ
-                },
-                selector,
-                self.windex,
+                setup.request_type,
+                setup.request,
+                setup.value,
+                setup.index,
                 bytes,
                 protocol::TRANSFER_TIMEOUT,
             )
@@ -97,21 +126,14 @@ impl Transport for UsbTransport {
         Ok(count)
     }
     fn write(&mut self, selector: u16, bytes: &[u8]) -> Result<usize> {
+        let setup = control_setup(self.profile, rusb::Direction::Out, selector, self.windex);
         let count = self
             .handle
             .write_control(
-                if matches!(self.profile, ProfileId::WaveXlrMk2 | ProfileId::XlrDockMk2) {
-                    0x41
-                } else {
-                    protocol::RT_CLASS_OUT
-                },
-                if self.profile == ProfileId::XlrDockMk2 {
-                    1
-                } else {
-                    protocol::BREQUEST_WRITE
-                },
-                selector,
-                self.windex,
+                setup.request_type,
+                setup.request,
+                setup.value,
+                setup.index,
                 bytes,
                 protocol::TRANSFER_TIMEOUT,
             )

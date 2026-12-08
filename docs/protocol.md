@@ -151,6 +151,13 @@ The Wave XLR MK.2 uses vendor request `0x01`, `wIndex=0x0203`, and the same docu
 
 Reads use `bmRequestType=0xC1`, writes use `0x41`, and both use `bRequest=0x01`. The `wValue` selects a block; `wIndex` is the bank. Only vendor interface 3 is claimed, without driver detach, alternate-setting changes or device reset.
 
+The 2026-12-08 transport correction makes the real libusb write path use request
+`0x01` for both MK.2 models. Previously Wave XLR MK.2 incorrectly fell through
+to the legacy request `0x05`. A regression now exercises the setup builder used
+by both libusb directions, with literal expectations for all four profiles,
+block selectors and both Dock banks. All 32 Linux device transport tests pass;
+this does not establish physical MK.2 write/readback or acoustic behavior.
+
 | Block | Selector | Exact length | Implemented fields |
 |---|---|---|---|
 | Input settings | `0x0004` | 38 bytes | Byte 0: integer gain, 0–80 dB. Byte 1: mute bit 0, phantom bit 1 |

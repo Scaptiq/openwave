@@ -869,6 +869,64 @@ mod device {
     }
 
     #[test]
+    fn libusb_setup_uses_each_profiles_wire_protocol_and_selected_block_bank() {
+        // Literal setup bytes are protocol expectations, independent of the
+        // constants and branches under test. Exercise the setup builder used by
+        // UsbTransport itself, which the block-memory fixtures bypass.
+        for (profile, bank, selectors, incoming, outgoing) in [
+            (
+                ProfileId::WaveXlr,
+                0x3303,
+                &[0, 1, 0x000a][..],
+                (0xa1, 0x85),
+                (0x21, 0x05),
+            ),
+            (
+                ProfileId::Wave3,
+                0x3303,
+                &[0, 1, 0x000a][..],
+                (0xa1, 0x85),
+                (0x21, 0x05),
+            ),
+            (
+                ProfileId::WaveXlrMk2,
+                0x0203,
+                &[0, 1, 2, 4, 5, 6, 0x0016][..],
+                (0xc1, 0x01),
+                (0x41, 0x01),
+            ),
+            (
+                ProfileId::XlrDockMk2,
+                0x0103,
+                &[1, 4, 5][..],
+                (0xc1, 0x01),
+                (0x41, 0x01),
+            ),
+            (
+                ProfileId::XlrDockMk2,
+                0x0203,
+                &[1, 4, 5][..],
+                (0xc1, 0x01),
+                (0x41, 0x01),
+            ),
+        ] {
+            for &selector in selectors {
+                for (direction, expected) in [
+                    (rusb::Direction::In, incoming),
+                    (rusb::Direction::Out, outgoing),
+                ] {
+                    let setup = control_setup(profile, direction, selector, bank);
+                    assert_eq!(
+                        (setup.request_type, setup.request, setup.value, setup.index),
+                        (expected.0, expected.1, selector, bank),
+                        "{profile:?} {direction:?} block {selector:#06x} bank {bank:#06x}",
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn bank_selection_requires_every_block_and_never_masks_transport_failure() {
         for preferred_failure in [None, Some(4), Some(5), Some(1)] {
             let mut calls = Vec::new();
