@@ -534,15 +534,17 @@ impl Controller {
     fn refresh_desired(&mut self) {
         self.view.soundboard_output = None;
         let desired = self.store.desired();
+        let previous_mixes = &self.view.desired.mixes;
+        let same_publication = |id: &MixId| {
+            previous_mixes
+                .get(id)
+                .zip(desired.mixes.get(id))
+                .is_some_and(|(previous, next)| previous.sink == next.sink)
+        };
+        if !self.view.recording_clients.keys().all(same_publication) {
+            Arc::make_mut(&mut self.view.recording_clients).retain(|id, _| same_publication(id));
+        }
         if let Some(routes) = &mut self.view.wavecast_routes {
-            let same_publication = |id: &MixId| {
-                self.view
-                    .desired
-                    .mixes
-                    .get(id)
-                    .zip(desired.mixes.get(id))
-                    .is_some_and(|(previous, next)| previous.sink == next.sink)
-            };
             let same_input = |id: &SourceId| {
                 desired
                     .sources
@@ -1176,9 +1178,21 @@ impl Controller {
                 self.graph_observation = graph.observation;
                 self.graph_revision = self.graph_observation.known().map(|_| graph.revision);
                 let known = self.graph_observation.known().is_some();
+                let current = !self.frozen && known && graph.revision == self.routing_revision;
+                let recording_clients = if current {
+                    graph
+                        .recording_clients
+                        .retain(|mix, _| graph.mix_publications.contains_key(mix));
+                    std::mem::take(&mut graph.recording_clients)
+                } else {
+                    IndexMap::new()
+                };
+                if self.view.recording_clients.as_ref() != &recording_clients {
+                    self.view.recording_clients = Arc::new(recording_clients);
+                }
                 if self.frozen || !known {
                     self.view.wavecast_routes = None;
-                } else if graph.revision == self.routing_revision {
+                } else if current {
                     self.view.wavecast_routes = Some(Arc::new(WaveCastRoutes {
                         observed_at: graph.observed_at,
                         publications: std::mem::take(&mut graph.mix_publications),

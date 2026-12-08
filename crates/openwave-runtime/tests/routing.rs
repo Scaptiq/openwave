@@ -1602,6 +1602,68 @@ fn mix_publication_requires_a_proven_exclusive_master_feed() {
 }
 
 #[test]
+fn recording_clients_require_both_channels_of_a_stereo_publication() {
+    let mut f = Fixture::new();
+    let mix = mid("record");
+    f.desired.matrix.outputs.insert(mix.clone(), "none".into());
+    f.apply();
+    let published = f.observation(|o| o.mix_publications.contains_key(&mix));
+    let (client_identity, right_link) = {
+        let mut world = f.world.lock().unwrap();
+        let publication = world.node_id("openwave_capture_record").unwrap();
+        let client = world.node(
+            "recording-client",
+            props(
+                json!({"media.class":"Stream/Input/Audio","application.name":"Fixture Recorder"}),
+            ),
+        );
+        let output_right = world.id();
+        let input_right = world.id();
+        for (port, node, direction) in [
+            (output_right, publication, "out"),
+            (input_right, client, "in"),
+        ] {
+            world.objects.insert(
+                port,
+                json!({"id":port,"type":"PipeWire:Interface:Port","info":{"props":{
+                    "node.id":node,"port.direction":direction,"audio.channel":"FR"
+                }}}),
+            );
+        }
+        world.links.insert((publication + 2, client + 1));
+        let wrong_source = world.node_id("openwave_record_mix").unwrap();
+        world.links.insert((wrong_source + 2, input_right));
+        world.capture("partial-recording-marker", 1);
+        (
+            world.identity("recording-client"),
+            (output_right, input_right),
+        )
+    };
+    let partial = f.observation(|o| {
+        o.mix_publications.contains_key(&mix)
+            && o.captures
+                .iter()
+                .any(|capture| capture.node_name == "partial-recording-marker")
+    });
+    assert!(partial.recording_clients.is_empty());
+
+    f.world.lock().unwrap().links.insert(right_link);
+    let complete = f.observation(|o| o.recording_clients.contains_key(&mix));
+    assert_eq!(
+        complete.mix_publications[&mix],
+        published.mix_publications[&mix]
+    );
+    let clients = &complete.recording_clients[&mix];
+    assert_eq!(clients.len(), 1);
+    assert_eq!(clients[0].identity, client_identity);
+    assert_eq!(clients[0].name, "Fixture Recorder");
+
+    f.world.lock().unwrap().fail_snapshot = true;
+    let unknown = f.observation(|o| matches!(o.observation, Observation::Unknown(_)));
+    assert!(unknown.recording_clients.is_empty());
+}
+
+#[test]
 fn mix_publications_do_not_escape_an_in_flight_superseded_revision() {
     let mut f = Fixture::new();
     let mix = mid("personal");

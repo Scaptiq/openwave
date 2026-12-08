@@ -2,7 +2,7 @@ use adw::prelude::*;
 use openwave_core::{
     audio_flow::{
         AudioFlowGraph, FlowIssue, FlowIssueKind, FlowSelection, FlowStatus, FlowTrace, InputFlow,
-        InputId,
+        InputId, OutputKind,
     },
     model::{AppSnapshot, MixId, SourceId, UiLanguage},
 };
@@ -157,6 +157,7 @@ impl AudioFlowWindow {
             && Arc::ptr_eq(&previous.captures, &snapshot.captures)
             && Arc::ptr_eq(&previous.streams, &snapshot.streams)
             && Arc::ptr_eq(&previous.outputs, &snapshot.outputs)
+            && Arc::ptr_eq(&previous.recording_clients, &snapshot.recording_clients)
             && Arc::ptr_eq(&previous.errors, &snapshot.errors)
             && Arc::ptr_eq(&previous.pending_cells, &snapshot.pending_cells)
             && Arc::ptr_eq(&previous.pending_fx, &snapshot.pending_fx)
@@ -174,11 +175,11 @@ impl AudioFlowWindow {
             && previous
                 .wavecast_routes
                 .as_ref()
-                .map(|routes| &routes.inputs)
+                .map(|routes| (&routes.inputs, &routes.publications))
                 == snapshot
                     .wavecast_routes
                     .as_ref()
-                    .map(|routes| &routes.inputs)
+                    .map(|routes| (&routes.inputs, &routes.publications))
         {
             return;
         }
@@ -368,8 +369,28 @@ impl AudioFlowWindow {
         }
 
         for output in &graph.outputs {
-            let title = format!("{} → {}", output.mix, output.label);
-            let card = flow_card(&title, &output.explanation, output.status);
+            let (label, detail) = match &output.kind {
+                OutputKind::Monitor => (
+                    output.label.as_str().into(),
+                    output.explanation.as_str().into(),
+                ),
+                OutputKind::Recording { clients } => {
+                    let label = tr("audio-flow-recording-output");
+                    let detail = if clients.is_empty() {
+                        tr("audio-flow-recording-no-clients")
+                    } else {
+                        let names: Vec<_> =
+                            clients.iter().map(|client| client.name.as_str()).collect();
+                        tr_args(
+                            "audio-flow-recording-clients",
+                            &[("clients", &names.join("\n"))],
+                        )
+                    };
+                    (label, detail)
+                }
+            };
+            let title = format!("{} → {label}", output.mix);
+            let card = flow_card(&title, &detail, output.status);
             card.set_widget_name(&format!("flow-output-{}-{}", output.mix, output.choice));
             let weak = Rc::downgrade(self);
             let sel = FlowSelection::Output(output.mix.clone(), output.choice.clone());

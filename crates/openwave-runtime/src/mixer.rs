@@ -102,6 +102,8 @@ pub struct MixerObservation {
     /// nodes, not the mixer sinks or the loopbacks' capture-side inputs.
     /// Valid only for this known graph observation and desired-state revision.
     pub mix_publications: IndexMap<MixId, NodeIdentity>,
+    /// Recording clients linked directly to the proven publications.
+    pub recording_clients: IndexMap<MixId, Vec<RecordingClient>>,
     /// Proven owned application-channel inputs for injected audio, before DSP
     /// and per-mix sends. Never authorize a write from an unknown observation.
     pub source_inputs: IndexMap<SourceId, NodeIdentity>,
@@ -123,6 +125,7 @@ impl Default for MixerObservation {
             errors: Vec::new(),
             mix_identities: IndexMap::new(),
             mix_publications: IndexMap::new(),
+            recording_clients: IndexMap::new(),
             source_inputs: IndexMap::new(),
             silent_sources: HashMap::new(),
             revision: 0,
@@ -240,6 +243,86 @@ impl GraphSnapshot {
                 .incoming_links(target)
                 .all(|edge| expected.contains(&edge))
     }
+
+    fn recording_clients(
+        &self,
+        publications: &IndexMap<MixId, NodeIdentity>,
+        observed_links: &HashSet<(u32, u32)>,
+    ) -> IndexMap<MixId, Vec<RecordingClient>> {
+        if publications.is_empty() {
+            return IndexMap::new();
+        }
+        let recorders: Vec<_> = self
+            .nodes
+            .iter()
+            .filter(|node| {
+                node.properties.get("media.class").and_then(Value::as_str)
+                    == Some("Stream/Input/Audio")
+            })
+            .filter_map(|node| {
+                let inputs: Vec<_> = self
+                    .ports
+                    .iter()
+                    .filter(|port| port.node == node.id && !port.output)
+                    .map(|port| port.id)
+                    .collect();
+                (!inputs.is_empty()).then_some((node, inputs))
+            })
+            .collect();
+        publications
+            .iter()
+            .filter_map(|(mix, publication)| {
+                let source = self.identity(publication)?;
+                let outputs: Vec<_> = self
+                    .ports
+                    .iter()
+                    .filter(|port| port.node == source.id && port.output)
+                    .map(|port| port.id)
+                    .collect();
+                if outputs.is_empty() {
+                    return None;
+                }
+
+                let mut clients = Vec::new();
+                for (recorder, inputs) in &recorders {
+                    let mut linked_inputs = HashSet::new();
+                    let mut linked_outputs = HashSet::new();
+                    for &output in &outputs {
+                        for &input in inputs {
+                            if observed_links.contains(&(output, input)) {
+                                linked_outputs.insert(output);
+                                linked_inputs.insert(input);
+                            }
+                        }
+                    }
+                    // Mono clients may use one link. For stereo, do not report
+                    // a partially attached pair or count the same port twice.
+                    let required = outputs.len().min(inputs.len());
+                    if linked_inputs.len() >= required && linked_outputs.len() >= required {
+                        let name = ["application.name", "node.description"]
+                            .iter()
+                            .filter_map(|key| recorder.properties.get(*key).and_then(Value::as_str))
+                            .map(str::trim)
+                            .find(|name| !name.is_empty())
+                            .unwrap_or(&recorder.name);
+                        clients.push(RecordingClient {
+                            identity: recorder.identity.clone(),
+                            name: name.into(),
+                        });
+                    }
+                }
+                clients.sort_by(|left, right| {
+                    left.name.cmp(&right.name).then_with(|| {
+                        left.identity
+                            .object_serial
+                            .cmp(&right.identity.object_serial)
+                    })
+                });
+                (!clients.is_empty()).then(|| (mix.clone(), clients))
+            })
+            .collect()
+    }
+
     pub fn core_cookie(objects: &Value) -> Result<u32> {
         let objects = objects
             .as_array()
@@ -1392,6 +1475,7 @@ impl Reconciler {
                 let mut observation = self.last.clone();
                 observation.observation = Observation::Unknown(error.clone());
                 observation.mix_publications.clear();
+                observation.recording_clients.clear();
                 observation.source_inputs.clear();
                 observation.silent_sources.clear();
                 for capture in &mut observation.captures {
@@ -1402,6 +1486,9 @@ impl Reconciler {
                 return; // Unknown means no mutation, including cleanup.
             }
         };
+        // Reconciliation can add optimistic links to this graph. Client
+        // witnesses must come exclusively from the native sample.
+        let observed_links = graph.links.clone();
         let mut errors = Vec::new();
         let reconciled = if let Err(error) = self.observe_cookie(graph.cookie) {
             errors.push(issue("graph", error));
@@ -1419,6 +1506,7 @@ impl Reconciler {
             let mut observation = self.last.clone();
             observation.observation = Observation::Unknown(error.clone());
             observation.mix_publications.clear();
+            observation.recording_clients.clear();
             observation.source_inputs.clear();
             observation.silent_sources.clear();
             for capture in &mut observation.captures {
@@ -1467,6 +1555,7 @@ impl Reconciler {
                 )
             },
         );
+        let mut recording_clients = graph.recording_clients(&mix_publications, &observed_links);
         // Reconciliation can block while a newer intent arrives. Mask those samples too,
         // not just captures written by this cycle.
         let control = self
@@ -1482,6 +1571,7 @@ impl Reconciler {
                 .is_some_and(|desired| Arc::ptr_eq(desired, &self.desired))
         {
             mix_publications.clear();
+            recording_clients.clear();
             source_inputs.clear();
         }
         for capture in &mut graph.captures {
@@ -1501,6 +1591,7 @@ impl Reconciler {
             meter_targets,
             mix_identities,
             mix_publications,
+            recording_clients,
             source_inputs,
             silent_sources,
             errors,

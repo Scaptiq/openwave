@@ -709,8 +709,19 @@ fn start_pcm_recorder(
     recorder: &str,
     output: fs::File,
     timeout_seconds: &str,
+    label: Option<&str>,
 ) -> Result<std::process::Child> {
-    let properties = format!("--properties={{ node.name = {recorder} node.autoconnect = false }}");
+    let properties = if let Some(label) = label {
+        let properties = json!({
+            "node.name": recorder,
+            "node.autoconnect": false,
+            "application.name": label,
+            "node.description": label,
+        });
+        format!("--properties={properties}")
+    } else {
+        format!("--properties={{ node.name = {recorder} node.autoconnect = false }}")
+    };
     let raw = openwave_runtime::audio::pw_cat_raw_supported()?.then_some("--raw");
     Ok(Command::new("timeout")
         .args([
@@ -731,6 +742,15 @@ fn start_pcm_recorder(
         .spawn()?)
 }
 fn record(source: &str, file: &str, expected: f64) -> Result {
+    record_with_client_check(source, file, expected, None, |_| Ok(()))
+}
+fn record_with_client_check(
+    source: &str,
+    file: &str,
+    expected: f64,
+    label: Option<&str>,
+    check_client: impl FnOnce(&str) -> Result,
+) -> Result {
     if !expected.is_finite() || expected < 0.0 {
         return Err("Invalid expected PCM peak".into());
     }
@@ -742,12 +762,14 @@ fn record(source: &str, file: &str, expected: f64) -> Result {
         .open(file)?;
     // Independent taps must never attach to another recording's input ports.
     let recorder = format!("smoke_recorder_{}", std::process::id());
-    let mut child = start_pcm_recorder(&recorder, output, "10")?;
+    let mut child = start_pcm_recorder(&recorder, output, "10", label)?;
     let outcome = (|| -> Result {
         wait_for("measurement stereo links", || {
             link_fixture(source, &recorder)
         })?;
-        thread::sleep(Duration::from_secs(5));
+        let measurement_ready = Instant::now() + Duration::from_secs(5);
+        check_client(&recorder)?;
+        thread::sleep(measurement_ready.saturating_duration_since(Instant::now()));
         let bytes = fs::read(file)?;
         let samples: Vec<f32> = bytes
             .chunks_exact(4)

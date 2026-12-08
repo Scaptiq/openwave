@@ -273,6 +273,7 @@ impl Rig {
                 mix_identities: Default::default(),
                 observed_at: std::time::Instant::now(),
                 mix_publications: Default::default(),
+                recording_clients: Default::default(),
                 source_inputs: Default::default(),
                 silent_sources: Default::default(),
                 errors: vec![],

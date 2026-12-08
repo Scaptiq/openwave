@@ -182,7 +182,7 @@ impl Recorder {
             .open(&path)?;
         let file = File::open(path)?;
         let name = format!("smoke_recorder_{}", std::process::id());
-        let child = start_pcm_recorder(&name, output, "120")?;
+        let child = start_pcm_recorder(&name, output, "120", None)?;
         Ok(Self { child, file, name })
     }
 

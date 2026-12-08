@@ -69,6 +69,10 @@ audio-flow-inputs = Eingänge
 audio-flow-channels = Kanäle
 audio-flow-mixes = Mixe
 audio-flow-outputs = Ausgänge
+audio-flow-recording-output = Aufnahmeausgang
+audio-flow-recording-no-clients = Keine verbundenen Apps
+audio-flow-recording-clients = Verbundene Apps
+    { $clients }
 audio-flow-no-inputs = Keine Eingänge zur Anzeige.
 audio-flow-input-assigned = Zugewiesen an { $channel }
 audio-flow-input-pending = Verbindung zu { $channel } ausstehend

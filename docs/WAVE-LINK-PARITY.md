@@ -882,7 +882,7 @@ adds capabilities beyond the initial baseline:
 |---|---|
 | Soundboard | Installed Linux acceptance covers import, trim/fades, playback modes, categories/order, shuffle, progress, foreground shortcuts, waveform/drag, thumbnails and undo/redo. Schema-2 media/artwork backup now also passes actual installed native-dialog export, cancelled preview, confirmed restore, restart and cold playback after original/cache removal. Background shortcuts use the XDG GlobalShortcuts portal; private-bus tests pass, while actual desktop/backend acceptance remains required. Stream Deck and MyInstants remain incomplete. See `SOUNDBOARD.md` for scoped evidence. |
 | Smart Switch | User-ordered output preference with automatic disconnect/reconnect selection. Explicit output lists alone do not satisfy this. |
-| Audio Flow | Four stages trace capture devices, app streams, Soundboard and Wave Cast inputs through channels and mixes to monitored outputs. The Potential issues list jumps to affected cards. Tracing recording clients attached to published mix captures and broader physical-device topology validation remain open. |
+| Audio Flow | Four stages trace capture devices, app streams, Soundboard and Wave Cast inputs through channels and mixes to monitor outputs and verified recording publications. The Potential issues list jumps to affected cards. Recording cards identify directly connected apps. Broader physical-device topology validation remains open. |
 | Wave Cast | Two OpenWave peers exchange share codes, assign send and receive mixes, and control the session from the GTK dialog. QUIC carries up to five stereo mixes in both directions. The private two-server PCM test checks all 20 receive channels at once. The remote mixer supports session-scoped permission, level and mute edits, and adding app channels and mixes. Live connection details show network round-trip time, recent transport loss and audio buffer activity. Cross-host validation and official protocol interoperability remain open. |
 | Backup/restore | Automatic and manual complete configuration snapshots, including upgrade recovery. Scenes alone are insufficient. |
 | OBS integration | Audio backup, preview and verified restoration through OBS WebSocket cover existing audio sources and PulseAudio device relinking. Opt-in keyring startup and private automatic history are implemented. Source recreation, pre-update hooks and wider scene/filter audio restoration remain open. See the latest acceptance section for validation scope. |
@@ -2089,6 +2089,23 @@ selected a playing PipeWire stream and traced it through Music and Personal
 to both outputs. Stereo PCM passed on both branches, on the primary alone
 during secondary disconnect, and on the secondary after it returned. Seven
 Core Audio Flow tests and the isolated GTK selection and focus regression passed.
+
+Audio Flow also shows verified recording publications as independent outputs.
+Each card lists applications with direct PipeWire recording links. The card
+remains selectable when an application disconnects while the published source
+is still present. A mix can expose a recording output while its monitor output
+is disabled. Names of connected apps come from the local graph.
+
+The installed CachyOS `--case audio-flow-recording` run at
+`target/evidence/audio-flow-recording-installed.vqSybU` measured continuous
+stereo PCM at 0.002000 peak on both channels with monitoring disabled. The
+keyboard-selected Record output displayed Fixture Recorder while its two direct
+PipeWire links were present. The name cleared when the recorder stopped, and
+the source identity, output card and route selection stayed unchanged. The
+combined `--case audio-flow` run at `target/evidence/audio-flow-installed.8haYeK`
+also passed output fanout, unplug, replug and recording. Eight core Audio Flow
+tests, 67 routing tests, and an isolated GTK interaction test passed. Both
+installed cases retain native PipeWire statistics alongside strict PCM checks.
 
 ## Independent compact mixer windows
 

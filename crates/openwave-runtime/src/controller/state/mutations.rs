@@ -1451,6 +1451,7 @@ impl Controller {
         self.view.lifecycle = Lifecycle::Frozen;
         self.view.soundboard_output = None;
         self.view.wavecast_routes = None;
+        self.view.recording_clients = Arc::default();
         self.held_captures.clear();
         self.handovers.clear();
         self.cancel_pending(|_| true);

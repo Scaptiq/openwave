@@ -126,6 +126,11 @@ pub struct NodeIdentity {
     pub server_cookie: u32,
     pub object_serial: String,
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordingClient {
+    pub identity: NodeIdentity,
+    pub name: String,
+}
 #[derive(Debug, Clone, PartialEq)]
 pub enum Observation<T> {
     Known(T),
@@ -1037,6 +1042,8 @@ pub struct AppSnapshot {
     pub soundboard_output: Option<NodeIdentity>,
     /// Internal local-device witnesses; omitted from remote action snapshots.
     pub wavecast_routes: Option<Arc<WaveCastRoutes>>,
+    /// Recording applications linked to verified local mix publications.
+    pub recording_clients: Arc<IndexMap<MixId, Vec<RecordingClient>>>,
     pub revision: u64,
     pub desired: Arc<DesiredState>,
     pub units: Arc<Vec<UnitSnapshot>>,
@@ -1084,6 +1091,7 @@ impl Default for AppSnapshot {
             soundboard_can_redo: false,
             soundboard_output: None,
             wavecast_routes: None,
+            recording_clients: Arc::default(),
             soundboard: Observation::Unknown(OperationError::unavailable(
                 "Soundboard library has not been loaded",
             )),

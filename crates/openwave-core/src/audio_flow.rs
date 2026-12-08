@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use crate::{
     effects::FxSettings,
     model::{
-        AppSnapshot, CaptureSnapshot, LevelState, MixId, NodeIdentity, OutputSnapshot, Source,
-        SourceId, SourceKind, UnitId, UnitSnapshot,
+        AppSnapshot, CaptureSnapshot, LevelState, MixId, NodeIdentity, OutputSnapshot,
+        RecordingClient, Source, SourceId, SourceKind, UnitId, UnitSnapshot,
     },
     protocol::{ConnectedIdentity, device_for_capture},
     routing::{
@@ -146,9 +146,16 @@ pub struct OutputFlow {
     pub choice: String,
     pub resolved_node: Option<String>,
     pub label: String,
+    pub kind: OutputKind,
     pub double_monitoring: bool,
     pub status: FlowStatus,
     pub explanation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputKind {
+    Monitor,
+    Recording { clients: Vec<RecordingClient> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -712,11 +719,18 @@ impl AudioFlowGraph {
                 issues: mix_issues,
             });
 
+            let publication = snapshot
+                .wavecast_routes
+                .as_ref()
+                .and_then(|routes| routes.publications.get(mix_id));
             let entries = mix_resolved_outputs
                 .get(mix_id)
                 .cloned()
                 .unwrap_or_default();
             for (choice, assigned) in entries {
+                if choice == "none" && publication.is_some() {
+                    continue;
+                }
                 let is_double = output_double_monitored.contains(&(mix_id.clone(), choice.clone()));
                 let (resolved_node, label, mut status, mut explanation) = if let Some(output) =
                     assigned
@@ -783,8 +797,7 @@ impl AudioFlowGraph {
                             None,
                             "Not monitored".into(),
                             FlowStatus::Idle,
-                            "Mix monitoring is set to Not monitored (capture node still publishes)."
-                                .into(),
+                            "Mix monitoring is set to Not monitored.".into(),
                         ),
                         Ok(OutputDecision::Silent(SilentOutput::MissingExplicit)) => (
                             None,
@@ -837,9 +850,50 @@ impl AudioFlowGraph {
                     choice,
                     resolved_node,
                     label,
+                    kind: OutputKind::Monitor,
                     double_monitoring: is_double,
                     status,
                     explanation,
+                });
+            }
+            if let Some(publication) = publication {
+                let clients = snapshot
+                    .recording_clients
+                    .get(mix_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let capture_node = mix_capture_name(mix_id);
+                let recording = if clients.is_empty() {
+                    "No connected apps".to_owned()
+                } else {
+                    format!(
+                        "Connected apps: {}",
+                        clients
+                            .iter()
+                            .map(|client| client.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
+                let status = if mix_status == FlowStatus::Muted {
+                    FlowStatus::Muted
+                } else if clients.is_empty() {
+                    FlowStatus::Idle
+                } else {
+                    mix_status
+                };
+                outputs.push(OutputFlow {
+                    mix: mix_id.clone(),
+                    choice: format!(
+                        "openwave_recording:{}:{}",
+                        publication.server_cookie, publication.object_serial
+                    ),
+                    resolved_node: Some(capture_node.clone()),
+                    label: "Recording output".into(),
+                    kind: OutputKind::Recording { clients },
+                    double_monitoring: false,
+                    status,
+                    explanation: format!("{capture_node} · {recording}"),
                 });
             }
         }

@@ -138,6 +138,7 @@ impl Fixture {
                 mix_identities: Default::default(),
                 observed_at: std::time::Instant::now(),
                 mix_publications: Default::default(),
+                recording_clients: Default::default(),
                 silent_sources: Default::default(),
                 revision: self.handle.snapshot().revision,
             }))

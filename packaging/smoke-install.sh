@@ -10,7 +10,7 @@ Usage: smoke-install.sh --stage DIR [--output-dir DIR] [--driver FILE]
                         [--gtk-tests FILE] [--source-archive FILE --sha256 HEX]
                         [--plugin-worker FILE --plugin-fixture FILE]
                         [--wavecast-peer FILE]
-                        [--case full|audio-flow|compact-mixer|microphone-fx|soundboard-backup|plugin-editor|wavecast-ui]
+                        [--case full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|soundboard-backup|plugin-editor|wavecast-ui]
 
 DIR is either an installed prefix or a DESTDIR containing usr/bin/openwave.
 Build the external driver beforehand (not during a concurrent source edit):
@@ -23,7 +23,9 @@ private state and logs remain in --output-dir (must be empty). The optional
 archive/digest pair ties installed supplied artwork/CSS/VERSION to the single
 prepared release source archive. No package publication or build occurs here.
 The audio-flow case traces a real PipeWire playback stream in the installed UI,
-and checks output PCM through an unplug and replug cycle.
+checks output PCM through an unplug and replug cycle, and follows a real client
+recording the independently published Record mix.
+The audio-flow-recording case runs just the recording-output portion.
 The compact-mixer case checks that both compact windows open alongside the
 matrix and reopen at their saved sizes. It also requires xprop.
 The microphone-fx case requires the worker and native gain fixture. It measures
@@ -58,7 +60,7 @@ if [[ ${1-} != --inside && ${1-} != --session ]]; then
             *) echo "Unknown smoke argument: $1" >&2; usage >&2; exit 2;;
         esac
     done
-    case $smoke_case in full|audio-flow|compact-mixer|microphone-fx|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
+    case $smoke_case in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Unknown installed smoke case.' >&2; exit 2;; esac
     # SSH/job launchers can propagate SCHED_IDLE into every audio child. A
     # continuity failure under that policy is not a valid native-session test.
     while read -r field separator value rest; do
@@ -203,7 +205,7 @@ fi
 
 # The internal entry points are not a user-selectable host execution mode.
 [[ ${OPENWAVE_SMOKE_SANDBOX-} == 1 && $HOME == /work/home && $XDG_RUNTIME_DIR == /work/run && ! -e /dev/snd && ! -e /dev/bus/usb ]] || { echo 'Private sandbox guard failed.' >&2; exit 1; }
-case ${OPENWAVE_SMOKE_CASE-} in full|audio-flow|compact-mixer|microphone-fx|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
+case ${OPENWAVE_SMOKE_CASE-} in full|audio-flow|audio-flow-recording|compact-mixer|microphone-fx|soundboard-backup|plugin-editor|wavecast-ui) ;; *) echo 'Private smoke case guard failed.' >&2; exit 1;; esac
 if [[ $1 == --inside ]]; then
     # Activate only the accessibility bus required by the GTK checks. Importing
     # host service directories advertises unrelated services, including a
@@ -851,22 +853,36 @@ assert_state '.sources[] | select(.id == "music") | .level == 0.625'
 /smoke-control action adjust-source-level "('music', -0.125)"
 /smoke-control action set-cell-level "('music', 'personal', 0.4)"
 assert_state '.sources[] | select(.id == "music") | .level == 0.5'
-if [[ $OPENWAVE_SMOKE_CASE == audio-flow ]]; then
+if [[ $OPENWAVE_SMOKE_CASE == audio-flow || $OPENWAVE_SMOKE_CASE == audio-flow-recording ]]; then
+    start flow_stats_pid audio-flow-pipewire-stats.log stdbuf -oL pw-top --batch-mode --iterations=60
     start_tone
     /smoke-control assert-routes
-    /smoke-control ui set 'Personal master volume' 0.5
-    assert_state '.volumes.personal.volume == 0.5'
-    exercise_output_fanout
+    if [[ $OPENWAVE_SMOKE_CASE == audio-flow ]]; then
+        /smoke-control ui set 'Personal master volume' 0.5
+        assert_state '.volumes.personal.volume == 0.5'
+        exercise_output_fanout
+    else
+        /smoke-control audio-flow open
+    fi
+    /smoke-control action set-cell-level "('music', 'record', 0.4)"
+    assert_state '.outputs.record == "none" and .cells["music.record"].volume == 0.4 and (.cells["music.record"].muted | not)'
+    /smoke-control audio-flow recording
     /smoke-control tray /work/tray-item.json quit
     wait_command bash -c '! /smoke-control state snapshot >/dev/null 2>&1'
     finish app_pid
     stop tone_pid
-    cat > /work/evidence/result.txt <<'RESULT'
+    if [[ $OPENWAVE_SMOKE_CASE == audio-flow ]]; then
+        cat > /work/evidence/result.txt <<'RESULT'
 PASS: installed Audio Flow traces the playing Fixture Music stream through its
 bound channel and the Personal mix to both output branches. The issue selects
 the unavailable output on disconnect and disappears when it returns.
 Continuous PCM passes on both outputs, on the primary alone during the
 disconnect, and on the recovered secondary.
+RESULT
+    fi
+    cat >> /work/evidence/result.txt <<'RESULT'
+PASS: Record stays unmonitored while its published output delivers stereo PCM. The
+same Audio Flow output card detects the recording client joining and leaving.
 Scope: private device-free PipeWire and X11.
 RESULT
     printf '%s\n' OPENWAVE_SMOKE_AUDIO_FLOW_PASSED

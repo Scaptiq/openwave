@@ -1,7 +1,9 @@
 use std::{collections::HashSet, sync::Arc, time::Instant};
 
 use openwave_core::{
-    audio_flow::{AudioFlowGraph, FlowIssueKind, FlowSelection, FlowStatus, InputId, InputKind},
+    audio_flow::{
+        AudioFlowGraph, FlowIssueKind, FlowSelection, FlowStatus, InputId, InputKind, OutputKind,
+    },
     effects::FxSettings,
     model::*,
     profiles::ProfileId,
@@ -726,4 +728,108 @@ fn generated_inputs_require_current_soundboard_and_wavecast_routing_witnesses() 
     snapshot.wavecast_routes = None;
     let graph = AudioFlowGraph::analyze(&snapshot);
     assert!(graph.trace(&mix).highlighted_inputs.is_empty());
+}
+
+#[test]
+fn recording_output_traces_the_mix_without_monitoring_and_keeps_its_identity() {
+    let mut snapshot = AppSnapshot::default();
+    let music = SourceId::new("music").unwrap();
+    let record = MixId::new("record").unwrap();
+    let desired = Arc::make_mut(&mut snapshot.desired);
+    desired.mixes = default_mixes();
+    let mut source = Source::new("Music".into(), SourceKind::App);
+    source.id = music.clone();
+    source.match_app_names = vec!["Player".into()];
+    desired.sources.insert(music.clone(), source);
+    desired.matrix.outputs.insert(record.clone(), "none".into());
+    send_at_unity(desired, &music, &record);
+    snapshot.streams = Arc::new(vec![app_stream(
+        30,
+        "Player",
+        Some(source_sink_name(&music)),
+    )]);
+    let client = RecordingClient {
+        identity: NodeIdentity {
+            server_cookie: 1,
+            object_serial: "42".into(),
+        },
+        name: "Recorder".into(),
+    };
+    Arc::make_mut(&mut snapshot.recording_clients).insert(record.clone(), vec![client.clone()]);
+    let analyze = |snapshot: &AppSnapshot| AudioFlowGraph::analyze(snapshot);
+    assert!(
+        !analyze(&snapshot)
+            .outputs
+            .iter()
+            .any(|out| matches!(out.kind, OutputKind::Recording { .. }))
+    );
+
+    snapshot.wavecast_routes = Some(Arc::new(WaveCastRoutes {
+        observed_at: Instant::now(),
+        publications: [(
+            record.clone(),
+            NodeIdentity {
+                server_cookie: 1,
+                object_serial: "41".into(),
+            },
+        )]
+        .into_iter()
+        .collect(),
+        inputs: Default::default(),
+    }));
+    let graph = analyze(&snapshot);
+    let outputs = graph
+        .outputs
+        .iter()
+        .filter(|output| output.mix == record)
+        .collect::<Vec<_>>();
+    assert_eq!(outputs.len(), 1);
+    let recording = outputs[0];
+    assert_eq!(
+        recording.kind,
+        OutputKind::Recording {
+            clients: vec![client]
+        }
+    );
+    assert_eq!(recording.status, FlowStatus::Active);
+    let selection = FlowSelection::Output(record.clone(), recording.choice.clone());
+    let trace = graph.trace(&selection);
+    assert_eq!(trace.highlighted_sources, HashSet::from([music]));
+    assert_eq!(
+        trace.highlighted_inputs,
+        HashSet::from([InputId::Application(snapshot.streams[0].identity.clone())])
+    );
+    assert!(
+        trace
+            .steps
+            .iter()
+            .any(|step| step.contains("Connected apps: Recorder"))
+    );
+
+    snapshot.recording_clients = Arc::default();
+    let graph = analyze(&snapshot);
+    let recording = graph
+        .outputs
+        .iter()
+        .find(|output| output.mix == record)
+        .unwrap();
+    assert_eq!(recording.kind, OutputKind::Recording { clients: vec![] });
+    assert!(
+        graph
+            .trace(&selection)
+            .steps
+            .iter()
+            .any(|step| step.contains("No connected apps"))
+    );
+    Arc::make_mut(snapshot.wavecast_routes.as_mut().unwrap())
+        .publications
+        .get_mut(&record)
+        .unwrap()
+        .server_cookie += 1;
+    assert!(
+        analyze(&snapshot)
+            .trace(&selection)
+            .highlighted_outputs
+            .is_empty()
+    );
 }
