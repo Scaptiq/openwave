@@ -202,6 +202,9 @@ pub enum AppCommand {
     SetListeningMix {
         mix: MixId,
     },
+    ListenToMix {
+        mix: MixId,
+    },
     SetListeningOutput {
         choice: String,
     },

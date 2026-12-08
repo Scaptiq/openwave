@@ -1405,6 +1405,15 @@ fn smart_switch_hotplug_uses_current_graph_and_manual_scene_recall_stops_it() {
 
 #[test]
 fn listening_mix_and_output_selection_tracks_smart_switch_and_persists() {
+    check_smart_switch_listening_selection(|mix| AppCommand::SetListeningMix { mix });
+}
+
+#[test]
+fn direct_listening_tracks_the_smart_switch_selected_device() {
+    check_smart_switch_listening_selection(|mix| AppCommand::ListenToMix { mix });
+}
+
+fn check_smart_switch_listening_selection(select: impl FnOnce(MixId) -> AppCommand) {
     use openwave_core::smart_switch::SmartSwitch;
     let mut f = Fixture::new(json!({"name":"Recall","outputs":{"personal":"none"}}), None);
     let personal = MixId::new("personal").unwrap();
@@ -1477,9 +1486,7 @@ fn listening_mix_and_output_selection_tracks_smart_switch_and_persists() {
     f.wait_snapshot(|snapshot| snapshot.default_output.as_deref() == Some("headset"));
 
     // Switching the listening mix moves Smart Switch's active target to Record Mix.
-    let switch = f.submit(AppCommand::SetListeningMix {
-        mix: record.clone(),
-    });
+    let switch = f.submit(select(record));
     assert!(matches!(f.outcome(switch), CommandOutcome::Applied { .. }));
     assert_eq!(
         f.read("mixes.json")["smart_switch"]["listening_mix"],
@@ -1499,6 +1506,91 @@ fn listening_mix_and_output_selection_tracks_smart_switch_and_persists() {
         "record"
     );
     assert_eq!(f.read("mixes.json")["outputs"]["record"], "speakers");
+}
+
+#[test]
+fn direct_listening_transfers_only_the_needed_manual_output_in_one_commit() {
+    let personal = MixId::new("personal").unwrap();
+    let record = MixId::new("record").unwrap();
+    for (name, initial, expected) in [
+        (
+            "fanout",
+            json!({"personal":["headset","speakers"],"chat":"chat_dac","record":"none"}),
+            json!({"personal":"speakers","chat":"chat_dac","record":"headset"}),
+        ),
+        (
+            "configured target",
+            json!({"personal":["headset","speakers"],"record":["rec_dac","meter_dac"]}),
+            json!({"personal":["headset","speakers"],"record":["rec_dac","meter_dac"]}),
+        ),
+        (
+            "explicit automatic output",
+            json!({"personal":"auto","record":"none"}),
+            json!({"personal":"none","record":"auto"}),
+        ),
+        (
+            "legacy automatic output",
+            json!({"record":"none"}),
+            json!({"personal":"none","record":"auto"}),
+        ),
+        (
+            "no monitored outputs",
+            json!({"personal":"none"}),
+            json!({"personal":"none"}),
+        ),
+    ] {
+        let send = json!({"volume":0.4,"muted":true});
+        let settings = json!({"outputs":initial,"a.record":send}).to_string();
+        let mut f = Fixture::new(json!({"name":"Recall"}), Some(("mixes.json", &settings)));
+
+        if name == "fanout" {
+            let toolbar = f.submit(AppCommand::SetListeningMix {
+                mix: record.clone(),
+            });
+            assert!(matches!(f.outcome(toolbar), CommandOutcome::Applied { .. }));
+            assert_eq!(f.read("mixes.json")["outputs"], initial);
+            let back = f.submit(AppCommand::SetListeningMix {
+                mix: personal.clone(),
+            });
+            assert!(matches!(f.outcome(back), CommandOutcome::Applied { .. }));
+        }
+        f.outgoing.try_iter().for_each(drop);
+        let listen = f.submit(AppCommand::ListenToMix {
+            mix: record.clone(),
+        });
+        assert!(
+            matches!(f.outcome(listen), CommandOutcome::Applied { .. }),
+            "{name}"
+        );
+        let persisted = f.read("mixes.json");
+        assert_eq!(persisted["smart_switch"]["enabled"], false, "{name}");
+        assert_eq!(
+            persisted["smart_switch"]["listening_mix"], "record",
+            "{name}"
+        );
+        assert_eq!(persisted["outputs"], expected, "{name}");
+        assert_eq!(persisted["a.record"], send, "{name}");
+
+        let published: Vec<_> = f
+            .outgoing
+            .try_iter()
+            .filter_map(|command| match command {
+                BackendCommand::Routing { desired, .. } => Some(desired),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(published.len(), 1, "{name}");
+        assert_eq!(
+            published[0].matrix.smart_switch().unwrap().listening_mix,
+            record,
+            "{name}"
+        );
+        assert_eq!(
+            serde_json::to_value(&published[0].matrix.outputs).unwrap(),
+            expected,
+            "{name}"
+        );
+    }
 }
 
 #[test]

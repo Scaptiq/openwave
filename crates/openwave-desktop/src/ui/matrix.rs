@@ -76,6 +76,7 @@ struct CompactMasterStrip {
     icon: gtk::Box,
     title: gtk::Label,
     output: gtk::Label,
+    listen: gtk::Button,
     fader: Fader,
     meter: gtk::LevelBar,
     meter_key: String,
@@ -107,6 +108,7 @@ struct MixHeader {
     output_entries: RefCell<Vec<(String, String)>>,
     output_selected: Rc<RefCell<Vec<String>>>,
     add_source: gtk::MenuButton,
+    listen: gtk::Button,
     menu: gtk::MenuButton,
     remove: gtk::Button,
     delete_hint: gtk::Label,
@@ -859,15 +861,17 @@ impl MatrixState {
             return;
         }
         let scope = self.render_compact_scope(snapshot);
+        let listening_mix = snapshot
+            .desired
+            .matrix
+            .smart_switch()
+            .ok()
+            .map(|policy| policy.listening_mix);
         let editing_mix = match scope {
             CompactMixerView::AllChannels => None,
             CompactMixerView::Mix(id) => Some(id),
-            CompactMixerView::FollowListening => snapshot
-                .desired
-                .matrix
-                .smart_switch()
-                .ok()
-                .map(|policy| policy.listening_mix)
+            CompactMixerView::FollowListening => listening_mix
+                .clone()
                 .filter(|id| snapshot.desired.mixes.contains_key(id))
                 .or_else(|| snapshot.desired.mixes.keys().next().cloned()),
         };
@@ -945,6 +949,7 @@ impl MatrixState {
             if let Some(mix) = snapshot.desired.mixes.get(id) {
                 master.title.set_label(&mix.name);
                 master.title.set_tooltip_text(Some(&mix.name));
+                render_listen_button(&master.listen, mix, listening_mix.as_ref());
                 if previous
                     .desired
                     .mixes
@@ -1226,6 +1231,7 @@ impl MatrixState {
         if horizontal {
             output.set_xalign(0.5);
         }
+        let listen = self.build_listen_button(mix);
 
         let fader_orientation = if horizontal {
             gtk::Orientation::Vertical
@@ -1278,7 +1284,11 @@ impl MatrixState {
             let badge = gtk::Label::new(Some(&tr("matrix-compact-master")));
             badge.add_css_class("caption");
             badge.add_css_class("dim-label");
-            widget.append(&badge);
+            let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            actions.set_halign(gtk::Align::Center);
+            actions.append(&badge);
+            actions.append(&listen);
+            widget.append(&actions);
         } else {
             let info = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             info.set_size_request(180, -1);
@@ -1292,6 +1302,7 @@ impl MatrixState {
             fader.widget.set_hexpand(true);
             widget.append(&fader.widget);
             widget.append(&meter);
+            widget.append(&listen);
         }
 
         (
@@ -1300,6 +1311,7 @@ impl MatrixState {
                 icon,
                 title,
                 output,
+                listen,
                 fader,
                 meter,
                 meter_key: format!("mix:{}", mix.id),
@@ -1637,7 +1649,12 @@ impl MatrixState {
         let meter = meter(-1, 6);
         column.append(&meter);
         let add_source = self.build_mix_source_picker(&mix.id);
-        column.append(&add_source);
+        add_source.set_hexpand(true);
+        let listen = self.build_listen_button(mix);
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        actions.append(&add_source);
+        actions.append(&listen);
+        column.append(&actions);
         let menu = gtk::MenuButton::builder()
             .icon_name("view-more-symbolic")
             .valign(gtk::Align::Center)
@@ -1760,12 +1777,40 @@ impl MatrixState {
                 output_entries: RefCell::new(Vec::new()),
                 output_selected: Rc::new(RefCell::new(Vec::new())),
                 add_source,
+                listen,
                 menu,
                 remove,
                 delete_hint,
                 meter_key: format!("mix:{}", mix.id),
             },
         )
+    }
+
+    fn build_listen_button(self: &Rc<Self>, mix: &Mix) -> gtk::Button {
+        let tooltip = tr_args("matrix-listen-to-mix", &[("mix", &mix.name)]);
+        let button = button(&self.icons, "audio-headphones-symbolic", &tooltip);
+        button.set_widget_name(&format!("mix-{}-listen", mix.id));
+        let (mix_id, weak_state) = (mix.id.clone(), Rc::downgrade(self));
+        button.connect_clicked(move |button| {
+            let Some(state) = weak_state.upgrade() else {
+                return;
+            };
+            if !button.is_mapped() {
+                return;
+            }
+            let available = {
+                let snapshot = state.latest.borrow();
+                matches!(snapshot.lifecycle, Lifecycle::Starting | Lifecycle::Running)
+                    && snapshot.desired.mixes.contains_key(&mix_id)
+                    && snapshot.desired.matrix.smart_switch().is_ok()
+            };
+            if available {
+                (state.submit)(AppCommand::ListenToMix {
+                    mix: mix_id.clone(),
+                });
+            }
+        });
+        button
     }
 
     fn build_mix_source_picker(self: &Rc<Self>, mix: &MixId) -> gtk::MenuButton {
@@ -1893,6 +1938,12 @@ impl MatrixState {
 
     fn render_data(&self, snapshot: &AppSnapshot, previous: &AppSnapshot) {
         let claims = claim_streams(&snapshot.desired.sources, &snapshot.streams);
+        let listening_mix = snapshot
+            .desired
+            .matrix
+            .smart_switch()
+            .ok()
+            .map(|policy| policy.listening_mix);
         let output_assignments = resolve_mix_outputs(
             &snapshot.desired.mixes,
             &snapshot.desired.matrix,
@@ -1972,6 +2023,7 @@ impl MatrixState {
                 header
                     .add_source
                     .update_property(&[gtk::accessible::Property::Label(&add_source)]);
+                render_listen_button(&header.listen, mix, listening_mix.as_ref());
                 let master_label = format!("{} master volume", mix.name);
                 header.fader.scale.set_tooltip_text(Some(&master_label));
                 header
@@ -2259,6 +2311,25 @@ fn clear_drop(widget: &gtk::Box) {
     widget.remove_css_class("openwave-drop-group");
     widget.remove_css_class("openwave-drop-target");
 }
+fn render_listen_button(button: &gtk::Button, mix: &Mix, listening_mix: Option<&MixId>) {
+    let active = listening_mix == Some(&mix.id);
+    let label = tr_args("matrix-listen-to-mix", &[("mix", &mix.name)]);
+    let tooltip = if active {
+        tr_args("matrix-selected-listening-mix", &[("mix", &mix.name)])
+    } else {
+        label.clone()
+    };
+    button.set_tooltip_text(Some(&tooltip));
+    button.set_sensitive(listening_mix.is_some());
+    css(button, "flat", !active);
+    css(button, "suggested-action", active);
+    button.update_property(&[gtk::accessible::Property::Label(&label)]);
+    button.update_state(&[gtk::accessible::State::Pressed(if active {
+        gtk::AccessibleTristate::True
+    } else {
+        gtk::AccessibleTristate::False
+    })]);
+}
 fn source_can_be_added(snapshot: &AppSnapshot, source: &SourceId, mix: &MixId) -> bool {
     let key = format!("{source}.{mix}");
     matches!(snapshot.lifecycle, Lifecycle::Starting | Lifecycle::Running)
@@ -2335,6 +2406,113 @@ fn mix_output_summary(
 mod tests {
     use super::*;
     use crate::ui::test_support::{Rig, descendants, icons};
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn mix_listen_buttons_share_selection_with_toolbar_and_detached_mixer() {
+        adw::init().expect("private GTK display");
+        let rig = Rig::new(serde_json::json!({}), vec![]);
+        let submitted = Rc::new(RefCell::new(Vec::new()));
+        let commands = submitted.clone();
+        let submit: Submit = Rc::new(move |command| commands.borrow_mut().push(command));
+        let view = MatrixView::new(icons(), submit.clone());
+        let compact = MatrixView::new_compact(icons(), submit, MixerLayout::CompactVertical);
+        let personal = MixId::new("personal").unwrap();
+        let record = MixId::new("record").unwrap();
+        let chat = MixId::new("chat").unwrap();
+        let mut snapshot = (*rig.snapshot()).clone();
+        Arc::make_mut(&mut snapshot.preferences).compact_view =
+            CompactMixerView::Mix(record.clone());
+        let render = |snapshot: &AppSnapshot| {
+            let snapshot = Arc::new(snapshot.clone());
+            view.render(snapshot.clone());
+            compact.render(snapshot);
+        };
+        let window = adw::Window::builder()
+            .default_width(1180)
+            .default_height(640)
+            .build();
+        window.set_content(Some(&view.widget));
+        let detached = adw::Window::builder()
+            .default_width(540)
+            .default_height(400)
+            .build();
+        detached.set_content(Some(&compact.widget));
+        render(&snapshot);
+        window.present();
+        detached.present();
+        let compact_record = compact
+            .state
+            .compact_master
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .listen
+            .clone();
+        let main_chat = view.state.headers.borrow()[&chat].listen.clone();
+        let context = glib::MainContext::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !compact_record.is_mapped() || !main_chat.is_mapped() {
+            while context.pending() {
+                context.iteration(false);
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "listening controls did not map"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+
+        let expect_only_selected = |id: &MixId| {
+            for (mix, header) in view.state.headers.borrow().iter() {
+                assert_eq!(header.listen.has_css_class("suggested-action"), mix == id);
+            }
+            let index = view.state.listening_mix.selected() as usize;
+            assert_eq!(&view.state.listening_mix_entries.borrow()[index].0, id);
+        };
+        let select = |snapshot: &mut AppSnapshot, mix: &MixId| {
+            let matrix = &mut Arc::make_mut(&mut snapshot.desired).matrix;
+            let mut policy = matrix.smart_switch().unwrap();
+            policy.listening_mix = mix.clone();
+            matrix.set_smart_switch(&policy).unwrap();
+            render(snapshot);
+        };
+        expect_only_selected(&personal);
+        assert!(!compact_record.has_css_class("suggested-action"));
+        assert!(submitted.borrow().is_empty());
+
+        compact_record.emit_clicked();
+        assert!(
+            matches!(submitted.borrow().as_slice(), [AppCommand::ListenToMix { mix }] if mix == &record)
+        );
+        expect_only_selected(&personal);
+        select(&mut snapshot, &record);
+        expect_only_selected(&record);
+        assert!(compact_record.has_css_class("suggested-action"));
+
+        main_chat.emit_clicked();
+        assert!(
+            matches!(submitted.borrow().last(), Some(AppCommand::ListenToMix { mix }) if mix == &chat)
+        );
+        select(&mut snapshot, &chat);
+        expect_only_selected(&chat);
+        assert!(!compact_record.has_css_class("suggested-action"));
+        assert_eq!(
+            compact.state.compact_scope_entries.borrow()
+                [compact.state.compact_scope.selected() as usize]
+                .0,
+            CompactMixerView::Mix(record.clone())
+        );
+
+        Arc::make_mut(&mut snapshot.desired)
+            .mixes
+            .shift_remove(&record);
+        render(&snapshot);
+        compact_record.emit_clicked();
+        assert_eq!(submitted.borrow().len(), 2);
+        detached.destroy();
+        window.destroy();
+    }
 
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]

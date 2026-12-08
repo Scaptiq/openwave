@@ -689,17 +689,10 @@ impl Controller {
                 self.commit_matrix(matrix)?;
             }
             AppCommand::SetListeningMix { mix } => {
-                self.require_mix(&mix)?;
-                let mut matrix = self.store.matrix.value().clone();
-                let mut policy = matrix.smart_switch()?;
-                if policy.listening_mix != mix {
-                    policy.listening_mix = mix;
-                    matrix.set_smart_switch(&policy)?;
-                    if policy.enabled && self.graph_revision == Some(self.routing_revision) {
-                        policy.reconcile_observation(&mut matrix, Some(&self.view.outputs))?;
-                    }
-                    self.commit_matrix(matrix)?;
-                }
+                self.set_listening_mix(mix, false)?;
+            }
+            AppCommand::ListenToMix { mix } => {
+                self.set_listening_mix(mix, true)?;
             }
             AppCommand::SetListeningOutput { choice } => {
                 routing::validate_output_choice(&choice)?;
@@ -1068,6 +1061,37 @@ impl Controller {
         }
         Ok(())
     }
+
+    fn set_listening_mix(&mut self, mix: MixId, transfer_output: bool) -> Result<()> {
+        self.require_mix(&mix)?;
+        let mut matrix = self.store.matrix.value().clone();
+        let mut policy = matrix.smart_switch()?;
+        let previous = &policy.listening_mix;
+        if previous == &mix {
+            return Ok(());
+        }
+        if transfer_output
+            && !policy.enabled
+            && matrix.output(&mix) == "none"
+            && self.store.mixes.value().contains_key(previous)
+        {
+            let primary = matrix.output(previous).to_owned();
+            if primary == "auto" {
+                // Automatic selection has no exclusive device claim to transfer.
+                matrix.assign_outputs(previous.clone(), "none".into())?;
+            }
+            if primary != "none" {
+                matrix.assign_outputs(mix.clone(), primary.into())?;
+            }
+        }
+        policy.listening_mix = mix;
+        matrix.set_smart_switch(&policy)?;
+        if policy.enabled && self.graph_revision == Some(self.routing_revision) {
+            policy.reconcile_observation(&mut matrix, Some(&self.view.outputs))?;
+        }
+        self.commit_matrix(matrix)
+    }
+
     pub(super) fn require_mix(&self, mix: &MixId) -> Result<()> {
         self.store.mixes.require_writable()?;
         self.store.matrix.require_writable()?;

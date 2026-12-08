@@ -2532,6 +2532,28 @@ In the installed smoke at
 Record's menu published continuous stereo PCM at the expected level.
 Personal kept its existing 40% send and Record stayed unmonitored.
 
+## Monitor directly from a mix
+
+The headphones button on each matrix card selects that mix for listening. The
+same action is on the mix master in compact and detached mixers. The highlight
+follows the listening selection, and a compact mixer keeps its editing scope.
+With a manual output, choosing an unmonitored mix moves the previous mix's
+primary listening output and leaves its additional outputs in place. A mix
+with its own output keeps that assignment. Smart Switch continues to use its
+preferred device. [Wave Link 3 monitoring workflow](https://help.elgato.com/hc/en-us/articles/46941178829585-Wave-Link-3-0-Software-Initial-Setup)
+
+The CachyOS controller tests cover explicit fan-out, automatic output,
+preserving a configured destination and a single routing publication. The
+GTK test uses a matrix and detached compact mixer to verify the shared selected
+state and rejects clicks on controls for removed mixes.
+
+The installed CachyOS run at
+`target/evidence/listening-and-probe.biOBty/listen-installed` opened Record
+from its matrix card and transferred the same playback device back to Personal.
+PCM was silent for the empty Record mix and matched the original stereo level
+for Personal. The checks passed both with a manual output and with Smart Switch.
+The installed compact-window case also passed in the same staged build.
+
 ## MK.2 control change probe
 
 `openwave-probe watch --mk2-controls` takes a read-only sample of the settings,
@@ -2607,3 +2629,31 @@ The rebuilt installed recording smoke at
 `target/evidence/source-and-shutdown.Fw8ZuQ/audio-flow-recording` delivered
 stereo PCM, detected the client joining and leaving, and closed OpenWave with
 the fixture sender still playing.
+
+## Direct PipeWire playback comparison
+
+The private CachyOS fixture compared the existing `pw-cat` playback against a
+direct, nonblocking PipeWire stream. Both arms kept the existing Wave Cast
+binary, pipe lead, 48 kHz stereo format, latency request and verified target
+serials. The wrapper accepted only fixture playback commands and the graph
+confirmed both channel links for all ten playback streams.
+
+The first pair failed 4 strict receive-channel checks with `pw-cat` and 8 with
+the direct stream. Reversing the order yielded 8 failures for each arm.
+The first pair recorded more stale-witness holds on the native arm. The
+direct helper also generated underrun zeros of its own. Two of its short zero
+tails matched the source-monitor PCM by length and appeared one PipeWire
+quantum later at the published mix. The evidence is in
+`target/evidence/wavecast-native-playback-ab.ztdu7lqy` and
+`target/evidence/wavecast-native-playback-ab.mke58_1o`.
+
+A second fixture kept the audio session on CPU 1 and assigned only the two
+mixer observation threads to CPU 2
+(`target/evidence/wavecast-native-playback-separated-control.whcasq3w`). That
+run with `pw-cat` failed 10 checks with zero withheld blocks. The corresponding
+direct run failed 8, with holds on one peer. This reproduced continuity failures
+during a run with fresh routes throughout. The direct playback helper remains
+an experiment.
+[PipeWire's raw playback code](https://raw.githubusercontent.com/PipeWire/pipewire/1.6.12/src/tools/pw-cat.c)
+uses buffered reads. The fixture used nonblocking reads directly into the
+stream buffer to compare that boundary.
