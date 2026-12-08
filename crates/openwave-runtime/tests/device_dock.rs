@@ -1015,6 +1015,7 @@ mod device {
         fail_write: Option<u16>,
         ignore_write: bool,
         short_write: bool,
+        after_write: Option<(u16, usize, u8)>,
     }
     struct DockTransport(Arc<Mutex<DockMemory>>);
     impl Transport for DockTransport {
@@ -1040,6 +1041,9 @@ mod device {
                 .get_mut(&selector)
                 .unwrap()
                 .copy_from_slice(bytes);
+            if let Some((block, offset, value)) = memory.after_write.take() {
+                memory.blocks.get_mut(&block).unwrap()[offset] = value;
+            }
             Ok(bytes.len() - usize::from(memory.short_write))
         }
         fn unresponsive(&self) -> bool {
@@ -1069,6 +1073,7 @@ mod device {
             fail_write: None,
             ignore_write: false,
             short_write: false,
+            after_write: None,
         }));
         let vendor = VendorDevice {
             unit: UnitId {
@@ -1248,6 +1253,43 @@ mod device {
         assert_eq!(memory.blocks[&4][1] & 0x10, 0);
         assert_eq!(memory.blocks[&5][0], 80);
         assert_eq!(memory.blocks[&1][0], 150);
+    }
+
+    #[test]
+    fn mk2_settings_report_an_acknowledged_but_ignored_write() {
+        let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+        fixture_lock(&memory).ignore_write = true;
+        let error = backend.apply(&[DeviceSetting::GainRaw(31)]).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert!(error.to_string().contains("readback differs"));
+
+        let memory = fixture_lock(&memory);
+        assert_eq!(memory.blocks[&4][0], 30);
+        assert_eq!(memory.reads, [4, 5, 1, 4, 5, 1]);
+        assert_eq!(memory.writes, [4], "no retry or rollback");
+    }
+
+    #[test]
+    fn mk2_settings_verify_final_batch_values_and_return_unrelated_physical_changes() {
+        let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
+        // After the Low Cut write, the device's mute button sets an unrelated
+        // flag in the same byte before readback.
+        fixture_lock(&memory).after_write = Some((4, 1, 0xab));
+        let state = backend
+            .apply(&[
+                DeviceSetting::LowCut(true),
+                DeviceSetting::LowCut(false),
+                DeviceSetting::HeadphoneDb(-12.375),
+            ])
+            .unwrap();
+        assert_eq!(state.low_cut, Some(false));
+        assert!(state.muted);
+        assert_eq!(state.hp_volume_db, -12.5);
+
+        let memory = fixture_lock(&memory);
+        assert_eq!(memory.blocks[&4][1], 0xab);
+        assert_eq!(memory.reads, [4, 5, 1, 4, 5, 1]);
+        assert_eq!(memory.writes, [4, 5]);
     }
 
     #[test]

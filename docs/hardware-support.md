@@ -38,6 +38,7 @@ Voice Tune strength (0–100), Hardware Clipguard, compressor/expander parameter
 ## Multiple units and hotplug
 
 - Discovery distinguishes connected units by profile and USB bus/address. The selector displays serial where available, otherwise the runtime USB location. Bus/address can change after replugging and is not a durable serial substitute.
+- Wave XLR MK.2 reads its serial from vendor identity block 0. After an ordinary settings write, OpenWave reads back the configuration and verifies the final requested settings. It reports a mismatch without retrying the write or changing other settings to restore the previous snapshot.
 - `DeviceManager` gives each connection incarnation an independent serialized worker for connection, polling, read-modify-write controls and disconnect. An operation captures its `UnitId`; changing the selection cancels unsent debounced device edits but does not transfer queued work to another unit. Retirement drains that unit's queue before disconnect.
 - ALSA pairing uses exact USB VID:PID and bus/device identity, with exact serial evidence where available. Ambiguity must not become “first Elgato card wins”. If identity cannot be established safely, hardware/ALSA synchronization is unavailable rather than aimed at an arbitrary card.
 - Known unrelated USB products are filtered before requiring their ALSA bus metadata; damaged unrelated hotplug records do not select or block a valid exact target. Ambiguous or incomplete possible targets still fail closed.

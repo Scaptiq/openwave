@@ -740,23 +740,25 @@ impl VendorDevice {
         let count = self.read_raw(p.wvalue_meter, &mut bytes[..p.meter_len])?;
         protocol::decode_meters(self.unit.profile, &bytes[..count])
     }
-    fn write_changes(&mut self, before: &ConfigBuffer, after: &ConfigBuffer) -> Result<()> {
+    fn write_changes(&mut self, before: &ConfigBuffer, after: &ConfigBuffer) -> Result<bool> {
         if before.profile() != self.unit.profile || after.profile() != self.unit.profile {
             return Err(OperationError::new(
                 ErrorCode::Identity,
                 "Config belongs to another profile",
             ));
         }
+        let mut wrote = false;
         for ((_, previous), (selector, bytes)) in before.blocks().zip(after.blocks()) {
-            // Dock controls must not rewrite unrelated blocks.
+            // Vendor controls must not rewrite unrelated blocks.
             if previous != bytes {
                 let count = self.transport.write(selector, bytes)?;
                 if count != bytes.len() {
                     return Err(short_transfer(count, bytes.len()));
                 }
+                wrote = true;
             }
         }
-        Ok(())
+        Ok(wrote)
     }
 }
 fn usb_error(error: rusb::Error) -> OperationError {
@@ -1245,7 +1247,27 @@ impl UnitBackend for SyncedDevice {
             config.apply(*setting)?;
         }
         if let Some(before) = before {
-            self.vendor.write_changes(&before, &config)?;
+            let wrote = self.vendor.write_changes(&before, &config)?;
+            if wrote && self.vendor.unit.profile == ProfileId::WaveXlrMk2 {
+                let verification_error = |error| {
+                    OperationError::unavailable(format!(
+                        "Could not verify MK.2 settings write: {error}"
+                    ))
+                };
+                let observed = self.vendor.read_config().map_err(verification_error)?;
+                // Applying the ordered batch in memory verifies its final values
+                // while leaving unrelated physical changes in the readback intact.
+                let mut expected = observed.clone();
+                for setting in settings {
+                    expected.apply(*setting).map_err(verification_error)?;
+                }
+                if observed.blocks().ne(expected.blocks()) {
+                    return Err(OperationError::unavailable(
+                        "MK.2 settings readback differs from requested settings",
+                    ));
+                }
+                config = observed;
+            }
         } else {
             self.vendor.write_config_raw(config.as_bytes())?;
         }
