@@ -17,6 +17,16 @@ const LOW_PIPE_BYTES: u64 = (2 * FRAMES_PER_PACKET * 2 * size_of::<f32>()) as u6
 const CAPTURE_BOUNDARY: &str = "capture";
 const PLAYOUT_BOUNDARY: &str = "playout";
 
+pub(super) fn monotonic_anchor() -> (Instant, i128) {
+    // Match relative event timestamps to PipeWire's monotonic clock.
+    let before = Instant::now();
+    let monotonic = clock_gettime(ClockId::Monotonic);
+    (
+        before + before.elapsed() / 2,
+        i128::from(monotonic.tv_sec) * 1_000_000_000 + i128::from(monotonic.tv_nsec),
+    )
+}
+
 pub(super) struct PcmDiagnostics {
     started: Instant,
     started_monotonic_ns: i128,
@@ -278,14 +288,10 @@ impl PlaybackLane {
 impl PcmDiagnostics {
     pub(super) fn from_env(capture_mode: CaptureMode) -> Option<Self> {
         (std::env::var("OPENWAVE_WAVECAST_PCM_DIAGNOSTICS").as_deref() == Ok("1")).then(|| {
-            // Match the relative event timestamps to PipeWire's monotonic clock.
-            let before = Instant::now();
-            let monotonic = clock_gettime(ClockId::Monotonic);
-            let started = before + before.elapsed() / 2;
+            let (started, started_monotonic_ns) = monotonic_anchor();
             Self {
                 started,
-                started_monotonic_ns: i128::from(monotonic.tv_sec) * 1_000_000_000
-                    + i128::from(monotonic.tv_nsec),
+                started_monotonic_ns,
                 started_unix_us: SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()

@@ -1,6 +1,7 @@
 //! Network audio between explicitly configured OpenWave peers.
 mod diagnostics;
 pub mod identity;
+mod packet_trace;
 mod pcm;
 pub mod remote;
 pub mod session;
@@ -15,6 +16,7 @@ use openwave_core::{
         SAMPLE_RATE,
     },
 };
+use packet_trace::{PacketTrace, ReceivePath};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
@@ -324,6 +326,7 @@ async fn run_audio_inner(
     let raw = crate::audio::pw_cat_raw_supported()?;
     let capture_mode = pcm::CaptureMode::detect(raw && !ports.outbound.is_empty());
     let mut diagnostics = diagnostics::PcmDiagnostics::from_env(capture_mode);
+    let mut packet_trace = PacketTrace::from_env();
     let mut capture = ports
         .outbound
         .iter()
@@ -412,7 +415,14 @@ async fn run_audio_inner(
                         if let Some(diagnostics) = &mut diagnostics {
                             diagnostics.capture(slot, number, &samples);
                         }
+                        let mut traced = packet_trace.as_mut().and_then(|trace| trace.packet(slot, number));
+                        if let Some(packet) = &mut traced {
+                            packet.captured();
+                        }
                         if unobserved_since.is_some() {
+                            if let Some(packet) = &mut traced {
+                                packet.route_discarded();
+                            }
                             if let Some(diagnostics) = &mut diagnostics {
                                 diagnostics.route_gate_discarded(slot, number);
                             }
@@ -420,7 +430,12 @@ async fn run_audio_inner(
                         }
                         let packet = MediaPacket { stream: slot as u8, sequence: number, samples };
                         let bytes = packet.encode().map_err(|error| OperationError::invalid(error.to_string()))?;
-                        peer.send_datagram(&bytes).map_err(transport_error)?;
+                        let free_bytes = traced.as_ref().map(|_| peer.datagram_send_buffer_space());
+                        let offered = peer.send_datagram(&bytes);
+                        if let Some((mut packet, free_bytes)) = traced.zip(free_bytes) {
+                            packet.offered(free_bytes, offered.is_ok());
+                        }
+                        offered.map_err(transport_error)?;
                         stats.sent += 1;
                     }
                     if let (Some(diagnostics), Some(wake_lag)) = (&mut diagnostics, wake_lag) {
@@ -429,15 +444,17 @@ async fn run_audio_inner(
                         );
                     }
                 }
+                let mut drained = DatagramRead::Idle;
                 if unobserved_since.is_none() && !playback.is_empty() && let Some(wake_lag) = wake_lag {
-                    let read = drain_ready_datagrams(
+                    drained = drain_ready_datagrams(
                         wake_lag,
                         || peer.try_read_datagram(),
                         &mut recv,
                         playback.len(),
                         &mut stats,
+                        packet_trace.as_mut(),
                     )?;
-                    if matches!(read, DatagramRead::PeerClosed) {
+                    if matches!(drained, DatagramRead::PeerClosed) {
                         return Ok(stats);
                     }
                 }
@@ -456,9 +473,13 @@ async fn run_audio_inner(
                                 break;
                             }
                         }
-                        let playout_position = diagnostics
-                            .as_ref()
-                            .and_then(|_| recv.playout_position(slot as u8).ok());
+                        let playout_position = if diagnostics.is_some()
+                            || packet_trace.as_ref().is_some_and(|trace| trace.traces_lane(slot))
+                        {
+                            recv.playout_position(slot as u8).ok()
+                        } else {
+                            None
+                        };
                         let state = recv.playout(slot as u8).map_err(|error| OperationError::invalid(error.to_string()))?;
                         if !observing {
                             break;
@@ -467,6 +488,14 @@ async fn run_audio_inner(
                             Playout::Audio(samples) => samples,
                             Playout::Waiting => &silence,
                             Playout::Concealed => {
+                                if let (Some((Some(sequence), buffered)), Some(wake_lag)) =
+                                    (playout_position, wake_lag)
+                                    && let Some(mut packet) = packet_trace
+                                        .as_mut()
+                                        .and_then(|trace| trace.packet(slot, sequence))
+                                {
+                                    packet.concealed(buffered, wake_lag, &drained);
+                                }
                                 stats.record_concealment(slot);
                                 &silence
                             }
@@ -490,7 +519,13 @@ async fn run_audio_inner(
             }
             result = peer.read_datagram() => {
                 if matches!(
-                    receive_datagram(result, &mut recv, playback.len(), &mut stats)?,
+                    receive_datagram(
+                        result,
+                        &mut recv,
+                        playback.len(),
+                        &mut stats,
+                        packet_trace.as_mut().map(|trace| (trace, ReceivePath::Async)),
+                    )?,
                     DatagramRead::PeerClosed
                 ) {
                     if let Some(diagnostics) = &mut diagnostics {
@@ -515,6 +550,7 @@ fn drain_ready_datagrams(
     receiver: &mut Receiver,
     lanes: usize,
     stats: &mut AudioStats,
+    mut trace: Option<&mut PacketTrace>,
 ) -> Result<DatagramRead> {
     if wake_lag < 2 * BLOCK_INTERVAL {
         return Ok(DatagramRead::Idle);
@@ -523,7 +559,15 @@ fn drain_ready_datagrams(
     // The biased timer branch can run before the datagram branch after a
     // delayed wake. Admit ready packets before those sequences can expire.
     for _ in 0..READY_DATAGRAM_LIMIT {
-        match receive_datagram(read(), receiver, lanes, stats)? {
+        match receive_datagram(
+            read(),
+            receiver,
+            lanes,
+            stats,
+            trace
+                .as_deref_mut()
+                .map(|trace| (trace, ReceivePath::Timer)),
+        )? {
             DatagramRead::Packet => {}
             other => return Ok(other),
         }
@@ -536,6 +580,7 @@ fn receive_datagram(
     receiver: &mut Receiver,
     lanes: usize,
     stats: &mut AudioStats,
+    trace: Option<(&mut PacketTrace, ReceivePath)>,
 ) -> Result<DatagramRead> {
     let bytes = match result {
         Ok(Some(bytes)) => bytes,
@@ -546,12 +591,18 @@ fn receive_datagram(
     match MediaPacket::decode(&bytes) {
         Ok(packet) if usize::from(packet.stream) < lanes => {
             let stream = packet.stream;
+            let sequence = packet.sequence;
             match receiver.enqueue(packet) {
                 Ok(outcome) => {
                     let buffered = receiver
                         .buffered_packets(stream)
                         .map_err(|error| OperationError::invalid(error.to_string()))?;
                     stats.record_enqueue(stream, outcome, buffered);
+                    if let Some((trace, path)) = trace
+                        && let Some(mut packet) = trace.packet(usize::from(stream), sequence)
+                    {
+                        packet.received(path, outcome, buffered);
+                    }
                 }
                 Err(_) => {
                     stats.malformed_datagrams += 1;
@@ -610,7 +661,14 @@ mod tests {
         };
         let next = PRE_ROLL_PACKETS as u32;
         for sequence in 0..next {
-            receive_datagram(Ok(Some(bytes(sequence))), &mut receiver, 1, &mut stats).unwrap();
+            receive_datagram(
+                Ok(Some(bytes(sequence))),
+                &mut receiver,
+                1,
+                &mut stats,
+                None,
+            )
+            .unwrap();
         }
         for _ in 0..next {
             assert_eq!(receiver.playout(0), Ok(Playout::Waiting));
@@ -626,6 +684,7 @@ mod tests {
                 &mut receiver,
                 1,
                 &mut stats,
+                None,
             ),
             Ok(DatagramRead::Idle)
         ));
@@ -637,6 +696,7 @@ mod tests {
                 &mut receiver,
                 1,
                 &mut stats,
+                None,
             ),
             Ok(DatagramRead::Idle)
         ));

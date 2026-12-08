@@ -243,6 +243,10 @@ impl Peer {
             .map(|limit| limit.min(MAX_DATAGRAM_BYTES))
     }
 
+    pub(super) fn datagram_send_buffer_space(&self) -> usize {
+        self.0.datagram_send_buffer_space()
+    }
+
     /// Old audio datagrams may be dropped by QUIC when its bounded queue fills.
     pub fn send_datagram(&self, data: &[u8]) -> Result<()> {
         if data.is_empty()
