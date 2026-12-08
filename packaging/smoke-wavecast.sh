@@ -170,10 +170,6 @@ for side in a b; do
     start "$side" policy wireplumber "${policy_args[@]}"
     instance "$side" pactl load-module module-null-sink sink_name=fixture_output channels=2 channel_map=front-left,front-right
     instance "$side" pactl set-default-sink fixture_output
-    if [[ ${OPENWAVE_WAVECAST_PCM_DIAGNOSTICS-} == 1 ]]; then
-        # JSON samples go to stdout, which start stores in profiler.log.
-        start "$side" profiler pw-profiler -J -n 6000
-    fi
 done
 
 cat >/work/signals.py <<'PY'
@@ -260,6 +256,19 @@ timeout --signal=INT --kill-after=2 6 pw-cat "${raw[@]}" --record \
     --format=f32 --rate=48000 --channels=2 --target="$1" - > "$2" || code=$?
 [[ $code == 124 ]]
 BASH
+profilers=()
+if [[ ${OPENWAVE_WAVECAST_PCM_DIAGNOSTICS-} == 1 ]]; then
+    # The five-lane graphs peak around 2,400 profiler samples/s per side.
+    # Start on the ready graph and leave headroom for the full six-second capture
+    # even with additional drivers active. Bound both wall time and sample count.
+    for side in a b; do
+        start "$side" profiler timeout --signal=INT --kill-after=2 12 pw-profiler -J -n 40000
+        profilers+=("$recent")
+    done
+    for side in a b; do
+        wait_for grep -q '"type": "clock"' "/work/$side/profiler.log"
+    done
+fi
 recorders=()
 for side in a b; do
     for ((lane=0;lane<lanes;lane++)); do
@@ -269,6 +278,15 @@ for side in a b; do
 done
 status=0
 for recorder in "${recorders[@]}"; do wait "$recorder" || status=1; done
+if (("${#profilers[@]}")); then
+    for profiler in "${profilers[@]}"; do
+        if ! kill -INT "$profiler" 2>/dev/null; then
+            echo 'PipeWire profiling stopped before the PCM recorders finished.' >&2
+            status=1
+        fi
+    done
+    for profiler in "${profilers[@]}"; do wait "$profiler" || true; done
+fi
 # Remove the synthetic senders before mixer shutdown restores app streams.
 # This avoids racing the private Pulse policy with each example's teardown.
 kill -TERM "${tones[@]}" || status=1

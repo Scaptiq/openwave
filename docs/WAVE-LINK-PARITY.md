@@ -2161,6 +2161,11 @@ failure in `audio-flow-installed.vcsqM7` inserted 256 silent frames and delayed
 the intact tone by the same duration. The shared block length is insufficient
 to attribute both cases to one cause.
 
+Profiling now starts on the ready graph just before recording. The instrumented
+run at `target/evidence/wavecast-diagnostics.TtT00s` retained 12,054 clock
+records per peer across 6.43 seconds and passed all 20 channel checks. The
+correlated failing profile remains outstanding.
+
 ## Independent compact mixer windows
 
 The application menu opens separate vertical and horizontal compact mixers.
