@@ -624,6 +624,7 @@ impl Controller {
             } => {
                 self.require_cell(&source, &mix)?;
                 let level = send_level(level)?;
+                self.check_wavecast_loop(&source, &mix, level)?;
                 let key = PendingKey::Cell(source.clone(), mix.clone());
                 if timing == EditTiming::Debounced {
                     self.defer(
@@ -650,6 +651,7 @@ impl Controller {
             AppCommand::SetCellLevel { source, mix, level } => {
                 self.require_cell(&source, &mix)?;
                 let level = send_level(level)?;
+                self.check_wavecast_loop(&source, &mix, level)?;
                 self.cancel_pending(
                     |key| matches!(key, PendingKey::Cell(s, m) if *s == source && *m == mix),
                 );
@@ -663,6 +665,7 @@ impl Controller {
             }
             AppCommand::AddMixSend { source, mix } => {
                 self.require_cell(&source, &mix)?;
+                self.check_wavecast_loop(&source, &mix, 1.0)?;
                 let key = format!("{source}.{mix}");
                 let absent = !self.store.matrix.value().cells.contains_key(&key)
                     && !self
@@ -1021,13 +1024,21 @@ impl Controller {
                         preferences.compact_horizontal = layout == MixerLayout::CompactHorizontal;
                     }
                 }
-                if let Some(view) = changes.compact_view {
-                    if let CompactMixerView::Mix(mix) = &view
+                for view in [&changes.compact_view, &changes.compact_view_horizontal]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let CompactMixerView::Mix(mix) = view
                         && !self.view.desired.mixes.contains_key(mix)
                     {
                         return Err(OperationError::invalid("Unknown compact mixer mix"));
                     }
+                }
+                if let Some(view) = changes.compact_view {
                     preferences.compact_view = view;
+                }
+                if let Some(view) = changes.compact_view_horizontal {
+                    preferences.compact_view_horizontal = Some(view);
                 }
                 if let Some((mix, hidden)) = changes.matrix_hide_faders {
                     self.require_mix(&mix)?;
@@ -1210,6 +1221,28 @@ impl Controller {
         self.store.matrix.require_writable()?;
         if !self.store.mixes.value().contains_key(mix) {
             return Err(OperationError::invalid("Unknown mix"));
+        }
+        Ok(())
+    }
+    /// Like Wave Link's blocked "+": a channel received over Wave Cast must not
+    /// be routed into a mix sent to the same peer, or the link would end.
+    fn check_wavecast_loop(&self, source: &SourceId, mix: &MixId, level: f64) -> Result<()> {
+        if level <= 0.0 {
+            return Ok(());
+        }
+        let guards = self
+            .shared
+            .loop_guards
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if guards
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .any(|guard| guard.receives.contains(source) && guard.sends.contains(mix))
+        {
+            return Err(OperationError::invalid(
+                "A received Wave Cast channel cannot be routed back to the same peer",
+            ));
         }
         Ok(())
     }

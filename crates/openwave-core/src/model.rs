@@ -733,6 +733,10 @@ pub struct Preferences {
     pub layout: MixerLayout,
     #[serde(default)]
     pub compact_view: CompactMixerView,
+    /// Like Wave Link, the horizontal compact mixer keeps its own mix choice.
+    /// Without one it follows `compact_view`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact_view_horizontal: Option<CompactMixerView>,
     #[serde(default)]
     pub matrix_hidden_faders: BTreeSet<MixId>,
     #[serde(default)]
@@ -750,6 +754,15 @@ pub struct Preferences {
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
+impl Preferences {
+    /// The channel scope a compact mixer of this orientation shows.
+    pub fn compact_view_for(&self, layout: MixerLayout) -> &CompactMixerView {
+        match (&self.compact_view_horizontal, layout) {
+            (Some(view), MixerLayout::CompactHorizontal) => view,
+            _ => &self.compact_view,
+        }
+    }
+}
 impl Default for Preferences {
     fn default() -> Self {
         Self {
@@ -761,6 +774,7 @@ impl Default for Preferences {
             tray_icon_color: "white".into(),
             layout: MixerLayout::Matrix,
             compact_view: CompactMixerView::FollowListening,
+            compact_view_horizontal: None,
             matrix_hidden_faders: BTreeSet::new(),
             compact_horizontal: false,
             compact_vertical_window: CompactWindowPreferences::vertical(),
@@ -806,6 +820,9 @@ impl Preferences {
         if let Some(value) = map.remove("compact_view") {
             prefs.compact_view = serde_json::from_value(value)?;
         }
+        if let Some(value) = map.remove("compact_view_horizontal") {
+            prefs.compact_view_horizontal = serde_json::from_value(value)?;
+        }
         if let Some(value) = map.remove("matrix_hidden_faders") {
             prefs.matrix_hidden_faders = serde_json::from_value(value)?;
         }
@@ -845,6 +862,7 @@ pub struct PreferencesEdit {
     pub tray_icon_color: Option<String>,
     pub layout: Option<MixerLayout>,
     pub compact_view: Option<CompactMixerView>,
+    pub compact_view_horizontal: Option<CompactMixerView>,
     pub matrix_hide_faders: Option<(MixId, bool)>,
     pub compact_vertical_window: Option<CompactWindowPreferences>,
     pub compact_horizontal_window: Option<CompactWindowPreferences>,

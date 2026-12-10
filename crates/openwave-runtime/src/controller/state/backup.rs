@@ -608,6 +608,7 @@ mod tests {
                     stopped: false,
                 }),
                 worker: Mutex::new(None),
+                loop_guards: Mutex::new(Vec::new()),
             });
             let (snapshots, _) = async_channel::bounded(1);
             let (send, completions) = async_channel::unbounded();

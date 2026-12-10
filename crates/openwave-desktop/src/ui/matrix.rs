@@ -611,15 +611,24 @@ impl MatrixView {
                         .borrow()
                         .get(selector.selected() as usize)
                         .map(|(view, _)| view.clone());
+                    let layout = state
+                        .fixed_layout
+                        .unwrap_or(state.latest.borrow().preferences.layout);
                     if let Some(view) = view
-                        && state.latest.borrow().preferences.compact_view != view
+                        && *state.latest.borrow().preferences.compact_view_for(layout) != view
                     {
-                        (state.submit)(AppCommand::SetPreferences {
-                            changes: PreferencesEdit {
+                        let changes = if layout == MixerLayout::CompactHorizontal {
+                            PreferencesEdit {
+                                compact_view_horizontal: Some(view),
+                                ..PreferencesEdit::default()
+                            }
+                        } else {
+                            PreferencesEdit {
                                 compact_view: Some(view),
                                 ..PreferencesEdit::default()
-                            },
-                        });
+                            }
+                        };
+                        (state.submit)(AppCommand::SetPreferences { changes });
                     }
                 });
         }
@@ -702,7 +711,8 @@ impl MatrixView {
             .unwrap_or(snapshot.preferences.layout);
         let layout_changed = (self.state.fixed_layout.is_none()
             && previous.preferences.layout != snapshot.preferences.layout)
-            || previous.preferences.compact_view != snapshot.preferences.compact_view;
+            || previous.preferences.compact_view_for(layout)
+                != snapshot.preferences.compact_view_for(layout);
         let data_changed = desired_changed
             || layout_changed
             || !Arc::ptr_eq(&previous.pending_cells, &snapshot.pending_cells)
@@ -985,7 +995,7 @@ impl MatrixState {
             }
             return;
         }
-        let scope = self.render_compact_scope(snapshot);
+        let scope = self.render_compact_scope(snapshot, layout);
         let listening_mix = snapshot
             .desired
             .matrix
@@ -1101,7 +1111,11 @@ impl MatrixState {
         }
     }
 
-    fn render_compact_scope(&self, snapshot: &AppSnapshot) -> CompactMixerView {
+    fn render_compact_scope(
+        &self,
+        snapshot: &AppSnapshot,
+        layout: MixerLayout,
+    ) -> CompactMixerView {
         let mut entries = vec![(CompactMixerView::AllChannels, tr("matrix-compact-all"))];
         if !snapshot.desired.mixes.is_empty() {
             entries.push((
@@ -1116,7 +1130,7 @@ impl MatrixState {
                     .map(|(id, mix)| (CompactMixerView::Mix(id.clone()), mix.name.clone())),
             );
         }
-        let view = &snapshot.preferences.compact_view;
+        let view = snapshot.preferences.compact_view_for(layout);
         let selected = entries
             .iter()
             .position(|(item, _)| item == view)

@@ -3526,3 +3526,32 @@ fn zero_sends_can_be_removed_and_re_adding_restores_the_previous_level() {
         (1.0, false)
     );
 }
+
+#[test]
+fn a_running_wavecast_session_blocks_routing_its_receive_channel_back() {
+    use openwave_runtime::wavecast::remote::WaveCastLoopProtection;
+    let mut f = Rig::new(json!({"peer":{}, "music":{}}), json!({}), None);
+    let guard = std::sync::Arc::new(WaveCastLoopProtection {
+        sends: vec![mid("record")],
+        receives: vec![sid("peer")],
+    });
+    f.handle.guard_wavecast_loop(&guard);
+    let blocked = f.submit(AppCommand::AddMixSend {
+        source: sid("peer"),
+        mix: mid("record"),
+    });
+    assert!(matches!(f.result(blocked), CommandOutcome::Rejected(_)));
+    f.apply(AppCommand::AddMixSend {
+        source: sid("peer"),
+        mix: mid("personal"),
+    });
+    f.apply(AppCommand::AddMixSend {
+        source: sid("music"),
+        mix: mid("record"),
+    });
+    drop(guard);
+    f.apply(AppCommand::AddMixSend {
+        source: sid("peer"),
+        mix: mid("record"),
+    });
+}

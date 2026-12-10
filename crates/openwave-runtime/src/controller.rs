@@ -408,6 +408,8 @@ struct HandleState {
     snapshot: RwLock<Arc<AppSnapshot>>,
     admission: Mutex<Admission>,
     worker: Mutex<Option<JoinHandle<()>>>,
+    /// Running Wave Cast sessions; a received channel must never feed a sent mix.
+    loop_guards: Mutex<Vec<std::sync::Weak<WaveCastLoopProtection>>>,
 }
 struct Admission {
     next_command: u64,
@@ -497,6 +499,18 @@ impl RuntimeHandle {
             OperationError::new(code, error.to_string())
         })?;
         Ok(result)
+    }
+
+    /// Keep local edits from routing a received Wave Cast channel back to the
+    /// peer while `protection` stays alive.
+    pub fn guard_wavecast_loop(&self, protection: &Arc<WaveCastLoopProtection>) {
+        let mut guards = self
+            .inner
+            .loop_guards
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guards.retain(|guard| guard.strong_count() > 0);
+        guards.push(Arc::downgrade(protection));
     }
 
     fn enqueue(&self, action: CommandAction) -> std::result::Result<CommandId, SubmitError> {

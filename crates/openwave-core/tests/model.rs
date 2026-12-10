@@ -367,3 +367,25 @@ fn public_snapshot_omits_private_bindings_and_keeps_silent_cells() {
     assert_eq!(value["outputs"]["chat"], "none");
     assert_eq!(value["volumes"], json!({}));
 }
+
+#[test]
+fn horizontal_compact_mixer_keeps_its_own_mix_choice() {
+    use openwave_core::model::{CompactMixerView, MixId, MixerLayout, Preferences};
+    let record = CompactMixerView::Mix(MixId::new("record").unwrap());
+    let mut preferences = Preferences::from_value(json!({"compact_view":"all_channels"})).unwrap();
+    assert_eq!(
+        preferences.compact_view_for(MixerLayout::CompactHorizontal),
+        &CompactMixerView::AllChannels
+    );
+    preferences.compact_view_horizontal = Some(record.clone());
+    assert_eq!(
+        preferences.compact_view_for(MixerLayout::CompactHorizontal),
+        &record
+    );
+    assert_eq!(
+        preferences.compact_view_for(MixerLayout::CompactVertical),
+        &CompactMixerView::AllChannels
+    );
+    let restored = Preferences::from_value(serde_json::to_value(&preferences).unwrap()).unwrap();
+    assert_eq!(restored.compact_view_horizontal, Some(record));
+}

@@ -198,6 +198,7 @@ pub(super) fn start(
             stopped: false,
         }),
         worker: Mutex::new(None),
+        loop_guards: Mutex::new(Vec::new()),
     });
     let shared = Arc::clone(&inner);
     let worker = std::thread::Builder::new()

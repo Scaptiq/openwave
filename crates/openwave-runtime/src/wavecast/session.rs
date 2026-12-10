@@ -216,11 +216,25 @@ impl Session {
             cancel: AtomicBool::new(false),
             stop: Notify::new(),
         });
+        let loop_guard = Arc::new(WaveCastLoopProtection {
+            sends: config.audio.send.clone(),
+            receives: config
+                .audio
+                .receive
+                .iter()
+                .map(|lane| lane.input.clone())
+                .collect(),
+        });
+        if let Some(handle) = &handle {
+            handle.guard_wavecast_loop(&loop_guard);
+        }
         let worker_shared = shared.clone();
         let (mixer, queue) = mpsc::channel(1);
         let worker = thread::Builder::new()
             .name("openwave-wavecast".into())
             .spawn(move || {
+                // The local loop guard lives exactly as long as the session.
+                let _loop_guard = loop_guard;
                 let result = panic::catch_unwind(AssertUnwindSafe(|| {
                     if worker_shared.cancelled() {
                         return Ok(());
