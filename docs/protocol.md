@@ -174,6 +174,38 @@ Wave Link labels the Wave XLR MK.2 headphone option **High Power Mode**. Its 3.0
 
 For MK.2 firmware 1.0.15 and later in the 1.x family, settings byte 2 bits `0x18` select the limiter mode: enabling Hardware Clipguard clears both bits, disabling sets `0x10` and clears `0x08`. All other bits, including gain lock (`0x04`), are preserved. The mapping comes from the pinned OpenXLR source above. Firmware is read from identity block 0 (117 bytes), version bytes 5–7, and cached for the connection. Older, unknown, malformed or different-major firmware does not expose this control. This encoding has software tests but has not yet been written or acoustically verified on the local unit.
 
+#### Settings-word schema in Wave Link 3.5 (unconfirmed conflict)
+
+Static inspection of `waveapi.dll` from the Wave Link 3.5.0.5259 x64 package
+recovered the field descriptors its device layer registers. They describe
+bytes 1–2 of the 38-byte input settings block as one little-endian 16-bit word.
+For the schema that includes `/mic/phantom_enabled`, the bits are:
+
+| Bit | Mask | Wave Link field |
+|---|---|---|
+| 0 | byte 1 `0x01` | `mute` |
+| 1 | byte 1 `0x02` | `phantom_enabled` |
+| 2 | byte 1 `0x04` | `sample_recorder_enabled` |
+| 3 | byte 1 `0x08` | `vst_enabled` |
+| 4 | byte 1 `0x10` | `lowcut_enabled` |
+| 5 | byte 1 `0x20` | `expander_enabled` |
+| 6 | byte 1 `0x40` | `bettermaker_enabled` (Voice Tune) |
+| 7 | byte 1 `0x80` | `compressor_enabled` |
+| 8 | byte 2 `0x01` | `equalizer_enabled` |
+| 9–10 | byte 2 `0x06` | `limiter_mode`: `ENABLED`, `BYPASSED` or `HARDCLIP` |
+| 11 | byte 2 `0x08` | `gain_lock` |
+
+A second schema without phantom power uses bit 1 for structure-borne low cut,
+bit 9 for `gain_lock` and bits 10–11 for `limiter_mode`. Byte 1 agrees with
+OpenWave in both schemas. Byte 2 disagrees: OpenWave reads gain lock from
+`0x04` and Clipguard from `0x18`. The local unit reported byte 2 as `0x05`.
+Both Wave Link schemas read that value as gain lock off, while OpenWave reads it
+as on. Neither schema has a dial-mode field. The `/volume_select` field
+(`kSessionFieldVolumeSelect`) appears only in another device family's schema.
+OpenWave keeps its current byte-2 mapping until a physical check on the unit
+settles the conflict. These are field positions only; no vendor code is
+included.
+
 Wave XLR MK.2 firmware and serial are decoded from its identity block. The Dock serial comes from the USB string descriptor; its firmware/API versions and vendor meter layouts are not mapped. USB `bcdDevice` is not presented as a firmware version. UI metering still uses PCM. Unexposed onboard DSP flags remain unchanged by ordinary controls, and scenes never request phantom power.
 
 OpenWave's native implementation has passed device-free protocol, transport and GTK checks; it has not been physically exercised on a `00c7` unit here. Upstream records hardware verification at `0x0103`, with `0x0203` compatibility owner-reported.
