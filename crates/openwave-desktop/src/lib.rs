@@ -1,8 +1,8 @@
 pub mod actions;
 pub mod app;
 mod global_shortcuts;
-pub mod icons;
 pub mod i18n;
+pub mod icons;
 mod logging;
 mod sound_shortcuts;
 pub mod tray;

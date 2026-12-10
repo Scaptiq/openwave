@@ -1295,11 +1295,16 @@ fn remote_mk2_gain_accumulates_turns_and_respects_both_gain_locks() {
     assert!(matches!(f.result(command), CommandOutcome::Applied { .. }));
     assert_eq!(published()["devices"][1]["mic_gain_db"], 71);
 
-    for hardware_lock in [Some(true), None] {
+    for (label, hardware_lock) in [
+        ("microphone gain locked observation", Some(true)),
+        ("microphone gain unknown lock observation", None),
+    ] {
         state.hardware_gain_lock = hardware_lock;
         b.state = Observation::Known(state.clone());
         f.incoming.send(BackendEvent::Unit(b.clone())).unwrap();
-        f.barrier("microphone gain lock observation");
+        // Each barrier needs a distinct label, or the second wait returns
+        // before the controller has observed the new unit state.
+        f.barrier(label);
         let rejected = f.submit(adjust(&b, -1));
         assert!(matches!(f.result(rejected), CommandOutcome::Rejected(_)));
     }
