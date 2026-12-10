@@ -2,6 +2,7 @@ use super::{
     components::{
         fader::{Fader, FaderChange, LevelMute},
         fx::FxControls,
+        level_meter::LevelMeter,
     },
     dialogs,
     smart_switch::SmartSwitchControls,
@@ -69,7 +70,7 @@ struct CompactChannelStrip {
     title: gtk::Label,
     status: gtk::Label,
     fader: Fader,
-    meter: gtk::LevelBar,
+    meter: LevelMeter,
     fx: FxControls,
     meter_key: String,
 }
@@ -79,7 +80,7 @@ struct CompactMasterStrip {
     output: gtk::Label,
     listen: gtk::Button,
     fader: Fader,
-    meter: gtk::LevelBar,
+    meter: LevelMeter,
     meter_key: String,
 }
 struct SourceRow {
@@ -92,7 +93,7 @@ struct SourceRow {
     remove: gtk::Button,
     leave: gtk::Button,
     fader: Fader,
-    meter: gtk::LevelBar,
+    meter: LevelMeter,
     fx: Option<FxControls>,
     meter_key: String,
 }
@@ -158,7 +159,7 @@ struct MixHeader {
     subtitle: gtk::Label,
     output: gtk::Label,
     fader: Fader,
-    meter: gtk::LevelBar,
+    meter: LevelMeter,
     output_list: gtk::ListBox,
     output_names: Rc<RefCell<Vec<String>>>,
     output_entries: RefCell<Vec<(String, String)>>,
@@ -242,15 +243,8 @@ fn reserve(widget: &impl IsA<gtk::Widget>, visible: bool) {
     widget.set_sensitive(visible);
     widget.set_can_target(visible);
 }
-fn meter(width: i32, height: i32) -> gtk::LevelBar {
-    let meter = gtk::LevelBar::for_interval(0.0, 1.0);
-    meter.set_size_request(width, height);
-    meter.set_valign(gtk::Align::Center);
-    meter.add_css_class("openwave-level");
-    meter.add_offset_value("low", 0.70);
-    meter.add_offset_value("high", 0.90);
-    meter.add_offset_value("full", 1.0);
-    meter
+fn meter(width: i32, height: i32) -> LevelMeter {
+    LevelMeter::new(gtk::Orientation::Horizontal, width, height)
 }
 fn label(text: &str, width: i32, class: &str) -> gtk::Label {
     let label = gtk::Label::builder()
@@ -756,7 +750,7 @@ impl MatrixView {
         if self.widget.is_mapped() {
             if layout == MixerLayout::Matrix {
                 for row in self.state.rows.borrow().values() {
-                    row.meter.set_value(
+                    row.meter.push(
                         snapshot
                             .meters
                             .get(&row.meter_key)
@@ -771,15 +765,12 @@ impl MatrixView {
                         .get(&header.meter_key)
                         .copied()
                         .unwrap_or(0.0)
-                        .clamp(0.0, 1.0)
-                        .cbrt();
-                    header
-                        .meter
-                        .set_value(peak.max(header.meter.value() * 0.72));
+                        .clamp(0.0, 1.0);
+                    header.meter.push(peak);
                 }
             } else {
                 for strip in self.state.compact_rows.borrow().values() {
-                    strip.meter.set_value(
+                    strip.meter.push(
                         snapshot
                             .meters
                             .get(&strip.meter_key)
@@ -794,11 +785,8 @@ impl MatrixView {
                         .get(&master.meter_key)
                         .copied()
                         .unwrap_or(0.0)
-                        .clamp(0.0, 1.0)
-                        .cbrt();
-                    master
-                        .meter
-                        .set_value(peak.max(master.meter.value() * 0.72));
+                        .clamp(0.0, 1.0);
+                    master.meter.push(peak);
                 }
             }
         }
@@ -1043,7 +1031,7 @@ impl MatrixState {
                     while let Some(child) = strip.icon.first_child() {
                         strip.icon.remove(&child);
                     }
-                    strip.icon.append(&self.icons.image(&source.icon_name, 22));
+                    strip.icon.append(&self.icons.source_image(source, 22));
                 }
                 let (status_text, available, waiting) = source_status(source, snapshot, &claims);
                 let display_status = if !status_text.is_empty() {
@@ -1229,7 +1217,7 @@ impl MatrixState {
 
         let icon = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         icon.set_halign(gtk::Align::Center);
-        icon.append(&self.icons.image(&source.icon_name, 22));
+        icon.append(&self.icons.source_image(source, 22));
 
         let title = label(&source.name, if horizontal { 12 } else { 16 }, "heading");
         if horizontal {
@@ -1287,10 +1275,7 @@ impl MatrixState {
         }
 
         let meter = if horizontal {
-            let bar = meter(8, 130);
-            bar.set_orientation(gtk::Orientation::Vertical);
-            bar.set_inverted(true);
-            bar
+            LevelMeter::new(gtk::Orientation::Vertical, 8, 130)
         } else {
             meter(56, 8)
         };
@@ -1307,7 +1292,7 @@ impl MatrixState {
             strip.set_halign(gtk::Align::Center);
             strip.set_vexpand(true);
             strip.append(&fader.widget);
-            strip.append(&meter);
+            strip.append(meter.widget());
             widget.append(&strip);
             widget.append(&fx_button);
         } else {
@@ -1322,7 +1307,7 @@ impl MatrixState {
             widget.append(&info);
             fader.widget.set_hexpand(true);
             widget.append(&fader.widget);
-            widget.append(&meter);
+            widget.append(meter.widget());
             widget.append(&fx_button);
         }
 
@@ -1399,10 +1384,7 @@ impl MatrixState {
         });
 
         let meter = if horizontal {
-            let bar = meter(8, 130);
-            bar.set_orientation(gtk::Orientation::Vertical);
-            bar.set_inverted(true);
-            bar
+            LevelMeter::new(gtk::Orientation::Vertical, 8, 130)
         } else {
             meter(56, 8)
         };
@@ -1418,7 +1400,7 @@ impl MatrixState {
             strip.set_halign(gtk::Align::Center);
             strip.set_vexpand(true);
             strip.append(&fader.widget);
-            strip.append(&meter);
+            strip.append(meter.widget());
             widget.append(&strip);
             let badge = gtk::Label::new(Some(&tr("matrix-compact-master")));
             badge.add_css_class("caption");
@@ -1440,7 +1422,7 @@ impl MatrixState {
             widget.append(&info);
             fader.widget.set_hexpand(true);
             widget.append(&fader.widget);
-            widget.append(&meter);
+            widget.append(meter.widget());
             widget.append(&listen);
         }
 
@@ -1653,7 +1635,7 @@ impl MatrixState {
         handle.set_tooltip_text(Some("Drag middle to group; edges to reorder"));
         inner.append(&handle);
         let icon = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        icon.append(&self.icons.image(&source.icon_name, 26));
+        icon.append(&self.icons.source_image(source, 26));
         inner.append(&icon);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 0);
         text.set_valign(gtk::Align::Center);
@@ -1707,7 +1689,7 @@ impl MatrixState {
         controls.append(&fader.widget);
         self.bind_source_fader(&fader, source.id.clone());
         let meter = meter(56, 8);
-        controls.append(&meter);
+        controls.append(meter.widget());
         let (fx_button, fx) = self.build_fx_button(source, &title);
         controls.append(&fx_button);
         let fx = Some(fx);
@@ -1860,7 +1842,7 @@ impl MatrixState {
             }
         });
         let meter = meter(-1, 6);
-        column.append(&meter);
+        column.append(meter.widget());
         let add_source = self.build_mix_source_picker(&mix.id, MixSourcePicker::Add);
         add_source.set_hexpand(true);
         let listen = self.build_listen_button(mix);
@@ -2135,7 +2117,7 @@ impl MatrixState {
                     continue;
                 };
                 let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-                content.append(&state.icons.image(&source.icon_name, 16));
+                content.append(&state.icons.source_image(source, 16));
                 let name = label(&source.name, 22, "");
                 name.set_hexpand(true);
                 content.append(&name);
@@ -2229,7 +2211,7 @@ impl MatrixState {
                     while let Some(child) = row.icon.first_child() {
                         row.icon.remove(&child);
                     }
-                    row.icon.append(&self.icons.image(&source.icon_name, 26));
+                    row.icon.append(&self.icons.source_image(source, 26));
                 }
                 row.group.set_label(&source.group);
                 row.group.set_visible(!source.group.is_empty());

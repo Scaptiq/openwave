@@ -3054,3 +3054,16 @@ Under the same contention, 20 of 20 runs passed with both changes. With the
 trim alone, 9 of 10 passed. Ten uncontended runs also passed and no longer
 showed concealment. Evidence is under `target/evidence/wavecast-load-trim.*`,
 `wavecast-load-final.*`, `wavecast-load-noprio.*` and `wavecast-idle-trim.*`.
+
+## dBFS meters and application icons — 2026-12-10
+
+Mixer meters now draw on a logarithmic −60..0 dBFS scale instead of linear
+peak magnitude, where ordinary speech filled only a few percent of the bar.
+The bar rises instantly, falls at 24 dB/s and keeps a peak marker for 1.2 s
+before it falls at 36 dB/s. Green, yellow and red zones change at −18 and
+−6 dBFS. Matrix rows, mix headers, compact strips and the compact master share
+one widget, which only animates while a level is still decaying. App sources
+whose stored icon is a generic symbolic placeholder show the installed desktop
+application's own icon, found by desktop id, executable or name; a chosen
+non-symbolic icon is kept. Ballistics and scaling have unit tests; the
+ignored GTK matrix tests pass, except the two that need private X11 tooling.

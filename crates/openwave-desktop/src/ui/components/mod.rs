@@ -4,6 +4,7 @@ pub(crate) mod device_slider;
 pub(crate) mod editor;
 pub(crate) mod fader;
 pub(crate) mod fx;
+pub(crate) mod level_meter;
 pub(crate) mod scale;
 
 pub(crate) fn value_row(title: &str, width: i32) -> (adw::ActionRow, gtk::Label) {
