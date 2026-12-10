@@ -759,6 +759,13 @@ pub struct Preferences {
     pub language: LanguagePreference,
     #[serde(default)]
     pub obs: ObsPreferences,
+    /// Wave Link's "lock default output device": the node name the system
+    /// default output is kept on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_default_output: Option<String>,
+    /// Wave Link's "lock default input device".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_default_input: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -790,6 +797,8 @@ impl Default for Preferences {
             appearance: AppearancePreference::Dark,
             language: LanguagePreference::System,
             obs: ObsPreferences::default(),
+            locked_default_output: None,
+            locked_default_input: None,
             extra: Map::new(),
         }
     }
@@ -857,6 +866,12 @@ impl Preferences {
             prefs.obs = serde_json::from_value(value)?;
             prefs.obs.validate()?;
         }
+        if let Some(value) = map.remove("locked_default_output") {
+            prefs.locked_default_output = serde_json::from_value(value)?;
+        }
+        if let Some(value) = map.remove("locked_default_input") {
+            prefs.locked_default_input = serde_json::from_value(value)?;
+        }
         prefs.extra = map;
         Ok(prefs)
     }
@@ -877,6 +892,10 @@ pub struct PreferencesEdit {
     pub appearance: Option<AppearancePreference>,
     pub language: Option<LanguagePreference>,
     pub obs: Option<ObsPreferences>,
+    /// `Some(None)` unlocks the default output.
+    pub locked_default_output: Option<Option<String>>,
+    /// `Some(None)` unlocks the default input.
+    pub locked_default_input: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

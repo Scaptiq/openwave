@@ -334,6 +334,7 @@ pub(super) struct NativeBackend {
     host: Option<HostWorker>,
     queued: VecDeque<BackendEvent>,
     desired: Option<(u64, Arc<DesiredState>, IndexMap<String, CaptureBinding>)>,
+    default_lock: crate::default_lock::DefaultDeviceLock,
     stopping: bool,
     stopped: bool,
 }
@@ -375,6 +376,7 @@ impl NativeBackend {
             host: Some(host),
             queued,
             desired: None,
+            default_lock: Default::default(),
             stopping: false,
             stopped: false,
         };
@@ -497,6 +499,7 @@ impl Backend for NativeBackend {
                 .send(HostCommand::Setup { job, mixes })?,
             BackendCommand::Rescan => self.active()?.devices.rescan()?,
             BackendCommand::Activate => self.activate()?,
+            BackendCommand::DefaultLocks(locks) => self.default_lock.set(locks),
         }
         Ok(())
     }
@@ -544,6 +547,7 @@ impl Backend for NativeBackend {
                 issues,
             });
         }
+        self.default_lock.stop();
         self.host.take();
         self.active.take();
         self.vendor_lease.take();
@@ -836,6 +840,7 @@ mod tests {
                 host: Some(host),
                 queued: VecDeque::new(),
                 desired: None,
+                default_lock: Default::default(),
                 stopping: false,
                 stopped: false,
             };
@@ -1148,6 +1153,7 @@ mod tests {
                 host: None,
                 queued: VecDeque::new(),
                 desired: None,
+                default_lock: Default::default(),
                 stopping: false,
                 stopped: false,
             };

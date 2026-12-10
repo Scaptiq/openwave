@@ -2,6 +2,7 @@ pub mod audio;
 pub mod backup;
 pub mod calibration;
 pub mod controller;
+pub mod default_lock;
 pub mod desktop;
 pub mod device;
 pub mod diag;

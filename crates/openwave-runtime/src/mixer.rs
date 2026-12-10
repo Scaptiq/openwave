@@ -167,6 +167,35 @@ fn remember_owner(owner: &str) -> Result<()> {
     content.push('\n');
     crate::service::atomic_write(&path, &content)
 }
+/// Media class of application channels. pipewire-pulse lists only
+/// `Audio/Sink` nodes, so other programs never offer these as outputs, while
+/// OpenWave still links their ports and WirePlumber still targets them.
+pub const HIDDEN_SINK_CLASS: &str = "Audio/Sink/Internal";
+
+fn is_hidden_sink(node: &GraphNode) -> bool {
+    node.properties.get("media.class").and_then(Value::as_str) == Some(HIDDEN_SINK_CLASS)
+}
+
+/// The hidden channel a stream node's output ports are linked to.
+fn hidden_peer(graph: &GraphSnapshot, stream: u32) -> Option<String> {
+    let outputs: HashSet<u32> = graph
+        .ports
+        .iter()
+        .filter(|port| port.node == stream && port.output)
+        .map(|port| port.id)
+        .collect();
+    let mut peers = graph
+        .links
+        .iter()
+        .filter(|(output, _)| outputs.contains(output))
+        .filter_map(|(_, input)| graph.ports.iter().find(|port| port.id == *input))
+        .filter_map(|port| graph.nodes.iter().find(|node| node.id == port.node))
+        .filter(|node| is_hidden_sink(node))
+        .map(|node| node.name.clone());
+    let peer = peers.next()?;
+    peers.all(|other| other == peer).then_some(peer)
+}
+
 fn number(value: Option<&Value>) -> Option<u32> {
     value.and_then(|v| {
         v.as_u64()
@@ -331,6 +360,11 @@ impl GraphSnapshot {
     }
     pub fn identity(&self, id: &NodeIdentity) -> Option<&GraphNode> {
         self.identities.get(id).and_then(|i| self.nodes.get(*i))
+    }
+    /// A routable intake: a Pulse sink, or an application channel hidden
+    /// from Pulse clients (see [`HIDDEN_SINK_CLASS`]).
+    fn intake_available(&self, name: &str) -> bool {
+        self.sinks.contains_key(name) || self.node(name).is_some_and(is_hidden_sink)
     }
     fn owned(&self, name: &str, owner: &str) -> Option<&GraphNode> {
         self.node(name).filter(|node| {
@@ -693,15 +727,20 @@ impl GraphSnapshot {
                 let pulse_index = pulse
                     .map(|p| required_number(p.get("index"), "sink input index"))
                     .transpose()?;
-                let sink =
-                    if let Some(pulse) = pulse {
-                        let index = required_number(pulse.get("sink"), "stream destination")?;
-                        Some(sink_indices.get(&index).cloned().ok_or_else(|| {
-                            unavailable("Partial graph: stream destination absent")
-                        })?)
-                    } else {
-                        None
-                    };
+                let sink = if let Some(pulse) = pulse {
+                    let index = required_number(pulse.get("sink"), "stream destination")?;
+                    match sink_indices.get(&index) {
+                        Some(name) => Some(name.clone()),
+                        // Pulse has no index for a channel hidden from its
+                        // clients; the links show where the stream plays.
+                        None if index == u32::MAX => hidden_peer(&graph, node.id),
+                        None => {
+                            return Err(unavailable("Partial graph: stream destination absent"));
+                        }
+                    }
+                } else {
+                    None
+                };
                 graph.streams.push(StreamSnapshot {
                     identity: node.identity.clone(),
                     node_id: node.id,
@@ -803,6 +842,19 @@ pub trait GraphBackend: Send {
     fn unload_module(&mut self, module: u32) -> Result<()>;
     fn destroy_node(&mut self, node: u32) -> Result<()>;
     fn move_stream(&mut self, stream: &StreamSnapshot, sink: &str) -> Result<()>;
+    /// Whether application channels are created hidden from Pulse clients,
+    /// so other programs cannot pick them as an output device.
+    fn hides_channels(&self) -> bool {
+        false
+    }
+    /// Create an application channel that only OpenWave can route to.
+    fn create_hidden_sink(&mut self, name: &str, description: &str, owner: &str) -> Result<u32> {
+        self.create_sink(name, description, owner)
+    }
+    /// Send a stream to a hidden channel through the session manager.
+    fn target_stream(&mut self, stream: &StreamSnapshot, sink: &str) -> Result<()> {
+        self.move_stream(stream, sink)
+    }
     fn link(&mut self, source: u32, target: u32) -> Result<()>;
     fn set_level(&mut self, node: u32, level: f64, muted: bool) -> Result<()>;
     /// Volume alone, for a node whose mute already matches the request.
@@ -978,25 +1030,25 @@ impl GraphBackend for SubprocessPipeWire {
             .is_ok_and(|ledger| ledger.lines().any(|line| line == owner))
     }
     fn create_sink(&mut self, name: &str, description: &str, owner: &str) -> Result<u32> {
-        // Record the token before the sink exists, so a crash right after
-        // creation still leaves the successor proof of ownership.
-        remember_owner(owner)?;
-        let props = routing::pulse_properties(json!({"node.description":description,"media.name":name,"openwave.owner":owner,"priority.session":0,"monitor.channel-volumes":true,"state.restore-props":false}).as_object().expect("object"))?;
-        let output = self.run(
-            "pactl",
+        self.load_null_sink(name, description, owner, false)
+    }
+    fn hides_channels(&self) -> bool {
+        true
+    }
+    fn create_hidden_sink(&mut self, name: &str, description: &str, owner: &str) -> Result<u32> {
+        self.load_null_sink(name, description, owner, true)
+    }
+    fn target_stream(&mut self, stream: &StreamSnapshot, sink: &str) -> Result<()> {
+        // pipewire-pulse cannot move a stream to a node it does not list;
+        // WirePlumber follows the stream's target.object metadata instead.
+        self.command(
+            "pw-metadata",
             &[
-                "load-module".into(),
-                "module-null-sink".into(),
-                format!("sink_name={name}"),
-                "channels=2".into(),
-                "channel_map=front-left,front-right".into(),
-                format!("sink_properties={props}"),
+                stream.node_id.to_string(),
+                "target.object".into(),
+                sink.into(),
             ],
-        )?;
-        std::str::from_utf8(&output)
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .ok_or_else(|| unavailable("Invalid Pulse module handle"))
+        )
     }
     fn unload_module(&mut self, module: u32) -> Result<()> {
         self.command("pactl", &["unload-module".into(), module.to_string()])
@@ -1119,6 +1171,41 @@ impl GraphBackend for SubprocessPipeWire {
             child_socket,
         )?;
         Ok((Box::new(child), Some(supervisor)))
+    }
+}
+impl SubprocessPipeWire {
+    fn load_null_sink(
+        &mut self,
+        name: &str,
+        description: &str,
+        owner: &str,
+        hidden: bool,
+    ) -> Result<u32> {
+        // Record the token before the sink exists, so a crash right after
+        // creation still leaves the successor proof of ownership.
+        remember_owner(owner)?;
+        let mut props = json!({"node.description":description,"media.name":name,"openwave.owner":owner,"priority.session":0,"monitor.channel-volumes":true,"state.restore-props":false});
+        if hidden {
+            // pipewire-pulse lists only Audio/Sink nodes, so this channel is
+            // invisible to other programs while its ports stay routable.
+            props["media.class"] = json!(HIDDEN_SINK_CLASS);
+        }
+        let props = routing::pulse_properties(props.as_object().expect("object"))?;
+        let output = self.run(
+            "pactl",
+            &[
+                "load-module".into(),
+                "module-null-sink".into(),
+                format!("sink_name={name}"),
+                "channels=2".into(),
+                "channel_map=front-left,front-right".into(),
+                format!("sink_properties={props}"),
+            ],
+        )?;
+        std::str::from_utf8(&output)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .ok_or_else(|| unavailable("Invalid Pulse module handle"))
     }
 }
 
@@ -1818,7 +1905,7 @@ impl Reconciler {
                     let node = graph.owned(&name, &handle.owner)?;
                     (handle.cookie == graph.cookie
                         && number(node.properties.get("pulse.module.id")) == Some(handle.module)
-                        && graph.sinks.contains_key(&name))
+                        && graph.intake_available(&name))
                     .then(|| (id.clone(), node.identity.clone()))
                 })
                 .collect()
@@ -1980,9 +2067,35 @@ impl Reconciler {
         name: &str,
         description: &str,
         mix: Option<&Mix>,
+        hidden: bool,
     ) -> Result<bool> {
         if let Some(node) = graph.node(name) {
-            if !graph.sinks.contains_key(name) {
+            if hidden != is_hidden_sink(node) {
+                // A channel from an earlier version was visible to every
+                // program (or the reverse). Replace an owned one; a foreign
+                // node of that name stays untouched below.
+                let owned = self
+                    .sinks
+                    .get(name)
+                    .map(|handle| handle.owner.clone())
+                    .or_else(|| {
+                        node.properties
+                            .get("openwave.owner")
+                            .and_then(Value::as_str)
+                            .filter(|owner| !owner.is_empty() && self.backend.created_owner(owner))
+                            .map(str::to_owned)
+                    })
+                    .filter(|owner| graph.owned(name, owner).is_some());
+                if let (Some(_), Some(module)) =
+                    (owned, number(node.properties.get("pulse.module.id")))
+                {
+                    log::info!("Recreating channel {name} with hidden={hidden}");
+                    self.backend.unload_module(module)?;
+                    self.sinks.remove(name);
+                    return Ok(false);
+                }
+            }
+            if !hidden && !graph.sinks.contains_key(name) {
                 return Err(unavailable(format!(
                     "Sink {name} is not available to Pulse"
                 )));
@@ -2058,7 +2171,11 @@ impl Reconciler {
             self.sinks.remove(name);
         }
         let owner = uuid::Uuid::new_v4().simple().to_string();
-        let module = self.backend.create_sink(name, description, &owner)?;
+        let module = if hidden {
+            self.backend.create_hidden_sink(name, description, &owner)?
+        } else {
+            self.backend.create_sink(name, description, &owner)?
+        };
         self.sinks.insert(
             name.into(),
             OwnedSink {
@@ -2498,7 +2615,7 @@ impl Reconciler {
                 let Some(node) = graph.owned(&name, &handle.owner).filter(|node| {
                     handle.cookie == graph.cookie
                         && number(node.properties.get("pulse.module.id")) == Some(handle.module)
-                        && graph.sinks.contains_key(&name)
+                        && graph.intake_available(&name)
                 }) else {
                     continue;
                 };
@@ -2675,7 +2792,7 @@ impl Reconciler {
             desired.mixes.values().map(|m| m.sink.clone()).collect();
         let mut available = HashSet::new();
         for (id, mix) in &desired.mixes {
-            match self.ensure_sink(graph, &mix.sink, &mix.description, Some(mix)) {
+            match self.ensure_sink(graph, &mix.sink, &mix.description, Some(mix), false) {
                 Ok(true) => {
                     available.insert(id.clone());
                 }
@@ -2813,7 +2930,8 @@ impl Reconciler {
                 for stream_id in &claims[id] {
                     wanted_moves.insert(stream_id.clone(), name.clone());
                 }
-                match self.ensure_sink(graph, &name, &source.name, None) {
+                let hidden = self.backend.hides_channels();
+                match self.ensure_sink(graph, &name, &source.name, None, hidden) {
                     Ok(true) => {}
                     Ok(false) => continue,
                     Err(error) => {
@@ -2827,7 +2945,12 @@ impl Reconciler {
                         continue;
                     };
                     if stream.sink.as_deref() != Some(&name) {
-                        match self.backend.move_stream(stream, &name) {
+                        let moved = if hidden {
+                            self.backend.target_stream(stream, &name)
+                        } else {
+                            self.backend.move_stream(stream, &name)
+                        };
+                        match moved {
                             Ok(()) => {
                                 let moved = self
                                     .moved

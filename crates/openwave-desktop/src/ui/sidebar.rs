@@ -62,6 +62,8 @@ pub struct Sidebar {
     autostart: adw::SwitchRow,
     hidden_autostart: adw::SwitchRow,
     tray_color: adw::ComboRow,
+    lock_output: Rc<DefaultLockRow>,
+    lock_input: Rc<DefaultLockRow>,
     language: adw::ComboRow,
     appearance: adw::ComboRow,
     info: adw::ExpanderRow,
@@ -76,6 +78,70 @@ pub struct Sidebar {
     firmware: gtk::Label,
     api: gtk::Label,
     serial: gtk::Label,
+}
+
+/// Wave Link's "lock default device" choice for one direction: the first
+/// entry unlocks, the rest are hardware node names.
+struct DefaultLockRow {
+    row: adw::ComboRow,
+    model: gtk::StringList,
+    entries: RefCell<Vec<Option<String>>>,
+}
+
+impl DefaultLockRow {
+    fn new(title: &str, subtitle: &str) -> Rc<Self> {
+        let model = gtk::StringList::new(&[&tr("settings-default-lock-off")]);
+        let row = adw::ComboRow::builder()
+            .title(title)
+            .subtitle(subtitle)
+            .model(&model)
+            .build();
+        Rc::new(Self {
+            row,
+            model,
+            entries: RefCell::new(vec![None]),
+        })
+    }
+
+    fn selected_entry(&self) -> Option<Option<String>> {
+        let index = usize::try_from(self.row.selected()).ok()?;
+        self.entries.borrow().get(index).cloned()
+    }
+
+    /// Lists `devices` (node name, label) and selects `locked`, keeping a
+    /// locked device that is currently disconnected in the list.
+    fn render(&self, devices: Vec<(String, String)>, locked: Option<&str>) {
+        let mut entries = vec![None];
+        let mut labels = vec![tr("settings-default-lock-off")];
+        for (node, label) in devices {
+            if entries.iter().flatten().any(|known| *known == node) {
+                continue;
+            }
+            entries.push(Some(node));
+            labels.push(label);
+        }
+        if let Some(locked) = locked
+            && !entries.iter().flatten().any(|known| known == locked)
+        {
+            entries.push(Some(locked.to_owned()));
+            labels.push(tr_args(
+                "settings-default-lock-missing",
+                &[("device", locked)],
+            ));
+        }
+        if *self.entries.borrow() != entries {
+            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+            self.model.splice(0, self.model.n_items(), &labels);
+            *self.entries.borrow_mut() = entries;
+        }
+        let selected = self
+            .entries
+            .borrow()
+            .iter()
+            .position(|entry| entry.as_deref() == locked)
+            .unwrap_or(0);
+        self.row.set_selected(selected as u32);
+    }
 }
 
 struct Interaction {
@@ -485,6 +551,38 @@ impl Sidebar {
             .model(&colors)
             .build();
         settings.add(&tray_color);
+        let lock_output = DefaultLockRow::new(
+            &tr("settings-default-lock-output"),
+            &tr("settings-default-lock-output-description"),
+        );
+        lock_output.row.set_widget_name("default-output-lock");
+        settings.add(&lock_output.row);
+        let lock_input = DefaultLockRow::new(
+            &tr("settings-default-lock-input"),
+            &tr("settings-default-lock-input-description"),
+        );
+        lock_input.row.set_widget_name("default-input-lock");
+        settings.add(&lock_input.row);
+        for (lock, output) in [(&lock_output, true), (&lock_input, false)] {
+            let interaction = interaction.clone();
+            let submit = submit.clone();
+            let weak = Rc::downgrade(lock);
+            lock.row.connect_selected_notify(move |_| {
+                if !interaction.accepting() {
+                    return;
+                }
+                let Some(choice) = weak.upgrade().and_then(|lock| lock.selected_entry()) else {
+                    return;
+                };
+                let mut changes = PreferencesEdit::default();
+                if output {
+                    changes.locked_default_output = Some(choice);
+                } else {
+                    changes.locked_default_input = Some(choice);
+                }
+                submit(AppCommand::SetPreferences { changes });
+            });
+        }
         let language_names =
             gtk::StringList::new(&[&tr("settings-language-system"), "English", "Deutsch"]);
         let language = adw::ComboRow::builder()
@@ -777,6 +875,8 @@ impl Sidebar {
             autostart,
             hidden_autostart,
             tray_color,
+            lock_output,
+            lock_input,
             language,
             appearance,
             info,
@@ -940,6 +1040,27 @@ impl Sidebar {
         self.hidden_autostart
             .set_sensitive(accepting && snapshot.autostart);
         self.tray_color.set_sensitive(accepting);
+        let owned = |node: &str| node.starts_with("openwave_") || node.starts_with("openwave.");
+        self.lock_output.render(
+            snapshot
+                .outputs
+                .iter()
+                .filter(|output| !owned(&output.node_name))
+                .map(|output| (output.node_name.clone(), output.name.clone()))
+                .collect(),
+            snapshot.preferences.locked_default_output.as_deref(),
+        );
+        self.lock_input.render(
+            snapshot
+                .captures
+                .iter()
+                .filter(|capture| !owned(&capture.node_name))
+                .map(|capture| (capture.node_name.clone(), capture.name.clone()))
+                .collect(),
+            snapshot.preferences.locked_default_input.as_deref(),
+        );
+        self.lock_output.row.set_sensitive(accepting);
+        self.lock_input.row.set_sensitive(accepting);
         self.language.set_sensitive(accepting);
         self.appearance.set_sensitive(accepting);
         self.appearance

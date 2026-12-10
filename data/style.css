@@ -129,3 +129,21 @@ menubutton.openwave-fx-active > button {
   color: @accent_color;
   background-color: alpha(@accent_bg_color, 0.14);
 }
+
+/* Faders with a level meter in their track: the meter draws the track,
+   the fader fill stays faint so the signal shows through. */
+.openwave-mix-slider.openwave-metered trough {
+    background-color: transparent;
+}
+
+.openwave-mix-slider.openwave-metered highlight {
+    background-color: alpha(@accent_bg_color, 0.30);
+}
+
+.openwave-mix-slider.openwave-metered:disabled highlight {
+    background-color: alpha(@accent_bg_color, 0.12);
+}
+
+.openwave-mix-slider.vertical trough {
+    min-width: 8px;
+}

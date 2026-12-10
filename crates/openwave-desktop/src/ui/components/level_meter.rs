@@ -82,6 +82,8 @@ impl Ballistics {
 struct Inner {
     area: gtk::DrawingArea,
     vertical: bool,
+    /// When set, the meter draws inside this scale's trough (a fader track).
+    track: gtk::glib::WeakRef<gtk::Scale>,
     state: Cell<Ballistics>,
     last_frame: Cell<Option<i64>>,
     ticking: Cell<bool>,
@@ -109,6 +111,7 @@ impl LevelMeter {
         let inner = Rc::new(Inner {
             area,
             vertical,
+            track: gtk::glib::WeakRef::new(),
             state: Cell::new(Ballistics::default()),
             last_frame: Cell::new(None),
             ticking: Cell::new(false),
@@ -116,10 +119,38 @@ impl LevelMeter {
         let weak = Rc::downgrade(&inner);
         inner.area.set_draw_func(move |area, cr, width, height| {
             if let Some(inner) = weak.upgrade() {
-                draw(area, cr, width, height, inner.vertical, inner.state.get());
+                let (mut width, mut height) = (width, height);
+                if let Some(bounds) = inner
+                    .track
+                    .upgrade()
+                    .and_then(|scale| trough(&scale))
+                    .and_then(|trough| trough.compute_bounds(area))
+                {
+                    cr.translate(f64::from(bounds.x()), f64::from(bounds.y()));
+                    width = bounds.width().round() as i32;
+                    height = bounds.height().round() as i32;
+                }
+                if width > 0 && height > 0 {
+                    draw(area, cr, width, height, inner.vertical, inner.state.get());
+                }
             }
         });
         Self { inner }
+    }
+
+    /// A meter that draws inside `scale`'s track. Place its widget under the
+    /// scale (same allocation) so the level shows in the fader itself.
+    pub fn in_track(scale: &gtk::Scale) -> Self {
+        let vertical = scale.orientation() == gtk::Orientation::Vertical;
+        let meter = Self::new(scale.orientation(), -1, -1);
+        meter.inner.track.set(Some(scale));
+        let area = meter.widget();
+        area.set_halign(gtk::Align::Fill);
+        area.set_valign(gtk::Align::Fill);
+        area.set_hexpand(!vertical);
+        area.set_vexpand(vertical);
+        area.add_css_class("openwave-track-level");
+        meter
     }
 
     pub fn widget(&self) -> &gtk::DrawingArea {
@@ -171,6 +202,17 @@ impl LevelMeter {
     }
 }
 
+fn trough(scale: &gtk::Scale) -> Option<gtk::Widget> {
+    let mut child = scale.first_child();
+    while let Some(widget) = child {
+        if widget.css_name() == "trough" {
+            return Some(widget);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
 fn zone_color(db: f64) -> (f64, f64, f64) {
     if db >= CLIP_DB {
         (0.93, 0.27, 0.27)
@@ -203,11 +245,13 @@ fn draw(
         }
     };
     rounded(cr, 0.0, 0.0, w, h, radius);
+    // A meter inside a fader track also draws the track itself.
+    let track = area.has_css_class("openwave-track-level");
     cr.set_source_rgba(
         f64::from(fg.red()),
         f64::from(fg.green()),
         f64::from(fg.blue()),
-        0.10,
+        if track { 0.16 } else { 0.10 },
     );
     let _ = cr.fill_preserve();
     cr.clip();

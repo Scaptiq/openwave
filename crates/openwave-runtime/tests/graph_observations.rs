@@ -159,7 +159,7 @@ impl GraphRig {
                     .mixer
                     .set_capture_mute(node_name, binding, muted)
                     .unwrap(),
-                BackendCommand::MeterTargets(_) => {}
+                BackendCommand::MeterTargets(_) | BackendCommand::DefaultLocks(_) => {}
                 _ => panic!("unexpected controller operation"),
             }
         }

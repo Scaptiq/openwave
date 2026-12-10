@@ -102,6 +102,8 @@ struct MixCell {
     add: gtk::Button,
     fader: Fader,
     meter: LevelMeter,
+    /// The fader track holding the scale over its level meter.
+    track: gtk::Widget,
     level_menu: gtk::MenuButton,
     level_popup: gtk::Box,
 }
@@ -116,17 +118,17 @@ impl MixCell {
             self.level_menu.popdown();
             self.level_menu.set_child(gtk::Widget::NONE);
             self.level_menu.set_visible(false);
-            self.level_popup.remove(&self.fader.scale);
+            self.level_popup.remove(&self.track);
             self.fader
                 .widget
-                .insert_child_after(&self.fader.scale, Some(&self.fader.mute));
+                .insert_child_after(&self.track, Some(&self.fader.mute));
             self.fader
                 .widget
-                .insert_child_after(&self.fader.percent, Some(&self.fader.scale));
+                .insert_child_after(&self.fader.percent, Some(&self.track));
         } else {
-            self.fader.widget.remove(&self.fader.scale);
+            self.fader.widget.remove(&self.track);
             self.fader.widget.remove(&self.fader.percent);
-            self.level_popup.append(&self.fader.scale);
+            self.level_popup.append(&self.track);
             self.level_menu.set_child(Some(&self.fader.percent));
             self.level_menu.set_visible(true);
         }
@@ -243,9 +245,6 @@ fn reserve(widget: &impl IsA<gtk::Widget>, visible: bool) {
     widget.set_opacity(if visible { 1.0 } else { 0.0 });
     widget.set_sensitive(visible);
     widget.set_can_target(visible);
-}
-fn meter(width: i32, height: i32) -> LevelMeter {
-    LevelMeter::new(gtk::Orientation::Horizontal, width, height)
 }
 fn label(text: &str, width: i32, class: &str) -> gtk::Label {
     let label = gtk::Label::builder()
@@ -1302,11 +1301,7 @@ impl MatrixState {
             self.bind_source_fader(&fader, source.id.clone());
         }
 
-        let meter = if horizontal {
-            LevelMeter::new(gtk::Orientation::Vertical, 8, 130)
-        } else {
-            meter(56, 8)
-        };
+        let meter = fader.embed_meter();
         let (fx_button, fx) = self.build_fx_button(source, &title);
 
         if horizontal {
@@ -1320,7 +1315,6 @@ impl MatrixState {
             strip.set_halign(gtk::Align::Center);
             strip.set_vexpand(true);
             strip.append(&fader.widget);
-            strip.append(meter.widget());
             widget.append(&strip);
             widget.append(&fx_button);
         } else {
@@ -1335,7 +1329,6 @@ impl MatrixState {
             widget.append(&info);
             fader.widget.set_hexpand(true);
             widget.append(&fader.widget);
-            widget.append(meter.widget());
             widget.append(&fx_button);
         }
 
@@ -1411,11 +1404,7 @@ impl MatrixState {
             }
         });
 
-        let meter = if horizontal {
-            LevelMeter::new(gtk::Orientation::Vertical, 8, 130)
-        } else {
-            meter(56, 8)
-        };
+        let meter = fader.embed_meter();
 
         if horizontal {
             let header = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -1428,7 +1417,6 @@ impl MatrixState {
             strip.set_halign(gtk::Align::Center);
             strip.set_vexpand(true);
             strip.append(&fader.widget);
-            strip.append(meter.widget());
             widget.append(&strip);
             let badge = gtk::Label::new(Some(&tr("matrix-compact-master")));
             badge.add_css_class("caption");
@@ -1450,7 +1438,6 @@ impl MatrixState {
             widget.append(&info);
             fader.widget.set_hexpand(true);
             widget.append(&fader.widget);
-            widget.append(meter.widget());
             widget.append(&listen);
         }
 
@@ -1623,10 +1610,8 @@ impl MatrixState {
         let popover = gtk::Popover::builder().child(&level_popup).build();
         level_menu.set_popover(Some(&popover));
         fader.widget.append(&level_menu);
-        // Like Wave Link, each send shows its own post-fader level.
-        let meter = LevelMeter::new(gtk::Orientation::Vertical, 5, 34);
-        meter.widget().set_valign(gtk::Align::Center);
-        fader.widget.append(meter.widget());
+        // Like Wave Link, each send shows its own post-fader level in its fader.
+        let meter = fader.embed_meter();
         let (sid, mid, weak) = (source.clone(), mix.clone(), Rc::downgrade(self));
         fader.connect_changed(LevelMute::FollowLevel, move |change| {
             if let Some(state) = weak.upgrade() {
@@ -1643,11 +1628,92 @@ impl MatrixState {
                 });
             }
         });
+        // Like Wave Link, a right click on a send offers to remove it from the mix.
+        let context = gtk::Popover::new();
+        context.set_has_arrow(false);
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        padding(&body, 6, 6);
+        context.set_child(Some(&body));
+        // A popover parented to the Stack itself breaks the Stack's page
+        // mapping, so it hangs off the fader that the menu is about.
+        context.set_parent(&fader.widget);
+        let remove_label = gtk::Label::new(None);
+        let remove = menu_button(&context, &body, "", {
+            let (sid, mid, weak) = (source.clone(), mix.clone(), Rc::downgrade(self));
+            move || {
+                if let Some(state) = weak.upgrade() {
+                    let choice = mix_source_choice(
+                        &state.latest.borrow(),
+                        &sid,
+                        &mid,
+                        MixSourcePicker::Remove,
+                    );
+                    if let Some(choice) = choice {
+                        (state.submit)(choice.command(sid.clone(), mid.clone()));
+                    }
+                }
+            }
+        });
+        remove.set_child(Some(&remove_label));
+        remove.set_widget_name(&format!("remove-send-{source}-{mix}"));
+        let context_click = gtk::GestureClick::builder()
+            .button(gdk::BUTTON_SECONDARY)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let (sid, mid, weak, pop, anchor) = (
+            source.clone(),
+            mix.clone(),
+            Rc::downgrade(self),
+            context.downgrade(),
+            fader.widget.downgrade(),
+        );
+        context_click.connect_pressed(move |gesture, count, x, y| {
+            let (Some(state), Some(pop)) = (weak.upgrade(), pop.upgrade()) else {
+                return;
+            };
+            let snapshot = state.latest.borrow();
+            if count != 1
+                || mix_source_choice(&snapshot, &sid, &mid, MixSourcePicker::Remove).is_none()
+            {
+                return;
+            }
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            let (Some(source), Some(mix)) = (
+                snapshot.desired.sources.get(&sid),
+                snapshot.desired.mixes.get(&mid),
+            ) else {
+                return;
+            };
+            remove_label.set_label(&tr_args(
+                "matrix-remove-from-mix-source",
+                &[("source", &source.name), ("mix", &mix.name)],
+            ));
+            let point = anchor.upgrade().and_then(|anchor| {
+                gesture
+                    .widget()?
+                    .compute_point(&anchor, &gtk::graphene::Point::new(x as f32, y as f32))
+            });
+            let (x, y) = point.map_or((x, y), |point| (f64::from(point.x()), f64::from(point.y())));
+            pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+            pop.popup();
+        });
+        widget.add_controller(context_click);
+        let weak_context = context.downgrade();
+        widget.connect_destroy(move |_| {
+            if let Some(context) = weak_context.upgrade() {
+                context.unparent();
+            }
+        });
+        let track = meter
+            .widget()
+            .parent()
+            .expect("an embedded meter sits in the fader track");
         MixCell {
             widget,
             add,
             fader,
             meter,
+            track,
             level_menu,
             level_popup,
         }
@@ -1721,8 +1787,7 @@ impl MatrixState {
         fader.widget.set_hexpand(true);
         controls.append(&fader.widget);
         self.bind_source_fader(&fader, source.id.clone());
-        let meter = meter(56, 8);
-        controls.append(meter.widget());
+        let meter = fader.embed_meter();
         let (fx_button, fx) = self.build_fx_button(source, &title);
         controls.append(&fx_button);
         let fx = Some(fx);
@@ -1878,8 +1943,7 @@ impl MatrixState {
                 });
             }
         });
-        let meter = meter(-1, 6);
-        column.append(meter.widget());
+        let meter = fader.embed_meter();
         let add_source = self.build_mix_source_picker(&mix.id, MixSourcePicker::Add);
         add_source.set_hexpand(true);
         let listen = self.build_listen_button(mix);

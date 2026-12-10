@@ -3189,3 +3189,32 @@ drop on the middle of a row could previously group an app channel with a
 microphone, so unmuting one muted the other. App channels lose such a group
 on the next change, and the channel dialog offers the group field only for
 microphones.
+
+### Default device lock, hidden channels and in-fader meters — 2026-12-10
+
+**Default device lock.** Wave Link's `AudioDeviceManager` keeps
+`LockDefaultOutputDevice`/`LockDefaultInputDevice` with a preferred device for
+each direction. When the system default changes while a lock is on and the
+preferred device is present, it switches the default back. OpenWave stores the
+locked node names as `locked_default_output`/`locked_default_input` in the
+preferences and offers them in the settings group. While a lock is set, a
+runtime worker compares `pactl get-default-sink/source` every 700 ms and
+restores the locked device when it is present. A disconnected locked device
+stays selected and takes effect again when it returns. OpenWave's own nodes
+cannot be locked.
+
+**Hidden application channels.** On Windows, Wave Link's channels are
+ordinary output endpoints that every program lists. OpenWave now creates
+application channels with the media class `Audio/Sink/Internal`. pipewire-pulse
+lists only `Audio/Sink` nodes, so desktop volume panels and the output pickers
+of other programs no longer show the channels. Their ports, monitor ports and
+volume stay available to OpenWave. Because Pulse cannot move a stream to a
+node it does not list, OpenWave sets the stream's `target.object` metadata and
+WirePlumber links it. Pulse reports such a stream with the invalid sink index;
+the graph observation reads the channel from the stream's links instead.
+Channels created visible by an earlier version are recreated hidden. Mix sinks
+stay visible.
+
+**Meters in the faders.** Like Wave Link, the source, send and mix faders now
+draw the level inside the fader track instead of in a separate bar. Right-click
+on a send offers "Remove from mix" directly.

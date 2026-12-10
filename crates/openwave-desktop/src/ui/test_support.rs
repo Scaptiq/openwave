@@ -113,6 +113,8 @@ impl Backend for FixtureBackend {
                 Ok(())
             }
             BackendCommand::MeterTargets(targets) if targets.is_empty() => Ok(()),
+            // The fixture never touches the system defaults.
+            BackendCommand::DefaultLocks(_) => Ok(()),
             BackendCommand::Device {
                 job,
                 unit,

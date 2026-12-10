@@ -651,6 +651,8 @@ pub enum BackendCommand {
     },
     Rescan,
     Activate,
+    /// Keep the system default output/input on these devices.
+    DefaultLocks(crate::default_lock::DefaultLocks),
 }
 
 pub enum BackendEvent {

@@ -1090,7 +1090,30 @@ impl Controller {
                     obs.validate()?;
                     preferences.obs = obs;
                 }
+                for (change, slot) in [
+                    (
+                        changes.locked_default_output,
+                        &mut preferences.locked_default_output,
+                    ),
+                    (
+                        changes.locked_default_input,
+                        &mut preferences.locked_default_input,
+                    ),
+                ] {
+                    if let Some(lock) = change {
+                        if lock
+                            .as_deref()
+                            .is_some_and(|name| name.is_empty() || name.starts_with("openwave_"))
+                        {
+                            return Err(OperationError::invalid(
+                                "Only a hardware device can be locked as the default",
+                            ));
+                        }
+                        *slot = lock;
+                    }
+                }
                 self.store.preferences.replace(preferences)?;
+                self.sync_default_lock();
                 self.view.preferences = Arc::new(self.store.preferences.value().clone());
                 self.dirty = true;
             }

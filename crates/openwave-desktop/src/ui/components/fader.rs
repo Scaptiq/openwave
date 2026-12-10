@@ -88,6 +88,22 @@ impl Fader {
         }
     }
 
+    /// Shows a level meter inside the fader's track, like Wave Link.
+    pub(crate) fn embed_meter(&self) -> super::level_meter::LevelMeter {
+        let meter = super::level_meter::LevelMeter::in_track(&self.scale);
+        let previous = self.scale.prev_sibling();
+        self.widget.remove(&self.scale);
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(meter.widget()));
+        overlay.add_overlay(&self.scale);
+        overlay.set_measure_overlay(&self.scale, true);
+        overlay.set_hexpand(self.scale.hexpands());
+        overlay.set_vexpand(self.scale.vexpands());
+        self.scale.add_css_class("openwave-metered");
+        self.widget.insert_child_after(&overlay, previous.as_ref());
+        meter
+    }
+
     pub(crate) fn render(&self, level: f64, muted: bool) {
         self.updating.set(true);
         if self.level.render(Some(((), level))) {

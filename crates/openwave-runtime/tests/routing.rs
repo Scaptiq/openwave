@@ -3415,3 +3415,28 @@ fn hardware_microphone_fx_keeps_capture_identity_and_switches_exclusive_feeds() 
     assert_publication(&world);
     assert_ne!(ready_worker(&world, false), Some(failed_worker));
 }
+
+#[test]
+fn stream_on_a_hidden_channel_reports_that_channel_from_its_links() {
+    let mut w = World::new();
+    let channel = w.node(
+        "openwave_src_chat",
+        props(json!({"media.class": openwave_runtime::mixer::HIDDEN_SINK_CLASS})),
+    );
+    let stream = w.stream("Discord", "Discord", "headphones");
+    // pipewire-pulse lists no sink for a hidden channel and reports the
+    // invalid index for a stream playing into one.
+    w.inputs.get_mut(&stream).unwrap()["sink"] = json!(u32::MAX);
+    let graph = w.snapshot().unwrap();
+    assert!(!graph.sinks.contains_key("openwave_src_chat"));
+    assert_eq!(graph.streams[0].sink, None);
+
+    w.links.insert((stream + 2, channel + 1));
+    let graph = w.snapshot().unwrap();
+    assert_eq!(graph.streams[0].sink.as_deref(), Some("openwave_src_chat"));
+
+    // A stream whose Pulse destination is a real but absent index is still a
+    // partial observation.
+    w.inputs.get_mut(&stream).unwrap()["sink"] = json!(4242);
+    assert!(w.snapshot().is_err());
+}

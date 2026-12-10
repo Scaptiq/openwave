@@ -152,6 +152,8 @@ struct Controller {
     meter_specs: Vec<MeterTarget>,
     observed_mixes: IndexMap<MixId, NodeIdentity>,
     routing_revision: u64,
+    /// Default device locks last sent to the backend.
+    default_locks: Option<crate::default_lock::DefaultLocks>,
     meters: IndexMap<String, f64>,
     errors: Vec<OperationIssue>,
     errors_dirty: bool,
@@ -344,6 +346,7 @@ impl Controller {
             meter_specs: Vec::new(),
             observed_mixes: IndexMap::new(),
             routing_revision: 0,
+            default_locks: None,
             meters: IndexMap::new(),
             errors,
             errors_dirty: true,
@@ -575,7 +578,29 @@ impl Controller {
         self.view.preferences = Arc::new(self.store.preferences.value().clone());
         self.dirty = true;
     }
+    /// Sends Wave Link's default device locks when they changed.
+    fn sync_default_lock(&mut self) {
+        if self.frozen {
+            return;
+        }
+        let preferences = self.store.preferences.value();
+        let locks = crate::default_lock::DefaultLocks {
+            output: preferences.locked_default_output.clone(),
+            input: preferences.locked_default_input.clone(),
+        };
+        if self.default_locks.as_ref() == Some(&locks) {
+            return;
+        }
+        match self
+            .backend
+            .dispatch(BackendCommand::DefaultLocks(locks.clone()))
+        {
+            Ok(()) => self.default_locks = Some(locks),
+            Err(error) => self.issue("default-lock", error),
+        }
+    }
     fn route(&mut self) {
+        self.sync_default_lock();
         if self.frozen || !self.store.routing_available() {
             return;
         }

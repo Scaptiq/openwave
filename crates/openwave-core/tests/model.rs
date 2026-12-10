@@ -389,3 +389,29 @@ fn horizontal_compact_mixer_keeps_its_own_mix_choice() {
     let restored = Preferences::from_value(serde_json::to_value(&preferences).unwrap()).unwrap();
     assert_eq!(restored.compact_view_horizontal, Some(record));
 }
+
+#[test]
+fn default_device_locks_round_trip_and_stay_out_of_unlocked_preferences() {
+    let unlocked = Preferences::from_value(json!({})).unwrap();
+    assert_eq!(unlocked.locked_default_output, None);
+    let saved = serde_json::to_value(&unlocked).unwrap();
+    assert!(saved.get("locked_default_output").is_none());
+    assert!(saved.get("locked_default_input").is_none());
+
+    let locked = Preferences::from_value(json!({
+        "locked_default_output": "alsa_output.usb-headset",
+        "locked_default_input": "alsa_input.usb-wave"
+    }))
+    .unwrap();
+    assert_eq!(
+        locked.locked_default_output.as_deref(),
+        Some("alsa_output.usb-headset")
+    );
+    assert_eq!(
+        locked.locked_default_input.as_deref(),
+        Some("alsa_input.usb-wave")
+    );
+    assert!(locked.extra.is_empty());
+    let saved = serde_json::to_value(&locked).unwrap();
+    assert_eq!(Preferences::from_value(saved).unwrap(), locked);
+}
