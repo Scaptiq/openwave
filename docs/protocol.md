@@ -136,7 +136,7 @@ No phantom or low-impedance offset is defined for Wave:3. All unlisted bytes rem
 
 ### Wave XLR MK.2 / XLR Dock MK.2: `0fd9:00b6` / `0fd9:00c7`
 
-The Wave XLR MK.2 device gain lock uses settings byte 2 bit `0x04`, exposed only
+The Wave XLR MK.2 device gain lock uses settings byte 2 bit `0x08`, exposed only
 with the verified 1.0.15-or-newer 1.x layout. Its setter changes only this bit;
 older firmware used it for Clipguard and is refused. This follows the pinned
 OpenXLR wire observations linked below, which describe blocking USB volume gain
@@ -172,9 +172,9 @@ For Wave XLR MK.2 only, settings byte 1 additionally exposes Low Cut (`0x10`), E
 
 Wave Link labels the Wave XLR MK.2 headphone option **High Power Mode**. Its 3.0.0 release notes explicitly record a fix for the toggle being inverted. OpenWave therefore presents the inverse of its shared `low_impedance` wire-state boolean for the MK.2 only; the XLR Dock keeps its existing label until its product-specific semantics are validated. This is a UI mapping from Wave Link's documented behavior, not a local acoustic measurement. See [Wave Link 3.0.0 release notes](https://help.elgato.com/hc/en-us/articles/44408325264017-Elgato-Wave-Link-3-0-0-Windows-Release-Notes).
 
-For MK.2 firmware 1.0.15 and later in the 1.x family, settings byte 2 bits `0x18` select the limiter mode: enabling Hardware Clipguard clears both bits, disabling sets `0x10` and clears `0x08`. All other bits, including gain lock (`0x04`), are preserved. The mapping comes from the pinned OpenXLR source above. Firmware is read from identity block 0 (117 bytes), version bytes 5–7, and cached for the connection. Older, unknown, malformed or different-major firmware does not expose this control. This encoding has software tests but has not yet been written or acoustically verified on the local unit.
+For MK.2 firmware 1.0.15 and later in the 1.x family, settings byte 2 bits `0x06` hold the limiter mode. Enabling Hardware Clipguard writes mode 0. Disabling it writes mode 2 (hard clip). All other bits, including gain lock (`0x08`), are preserved. An earlier mapping from the pinned OpenXLR source used `0x18` and `0x04`. The Wave Link schema and a physical check below replaced it. Firmware is read from identity block 0 (117 bytes), version bytes 5–7, and cached for the connection. Older, unknown, malformed or different-major firmware does not expose this control. On the local unit, this encoding has passed write, readback and restoration. Its acoustic behavior remains unverified.
 
-#### Settings-word schema in Wave Link 3.5 (unconfirmed conflict)
+#### Settings-word schema in Wave Link 3.5
 
 Static inspection of `waveapi.dll` from the Wave Link 3.5.0.5259 x64 package
 recovered the field descriptors its device layer registers. They describe
@@ -197,14 +197,17 @@ For the schema that includes `/mic/phantom_enabled`, the bits are:
 
 A second schema without phantom power uses bit 1 for structure-borne low cut,
 bit 9 for `gain_lock` and bits 10–11 for `limiter_mode`. Byte 1 agrees with
-OpenWave in both schemas. Byte 2 disagrees: OpenWave reads gain lock from
+OpenWave in both schemas. Byte 2 disagreed: OpenWave read gain lock from
 `0x04` and Clipguard from `0x18`. The local unit reported byte 2 as `0x05`.
-Both Wave Link schemas read that value as gain lock off, while OpenWave reads it
+Both Wave Link schemas read that value as gain lock off, while OpenWave read it
 as on. Neither schema has a dial-mode field. The `/volume_select` field
 (`kSessionFieldVolumeSelect`) appears only in another device family's schema.
-OpenWave keeps its current byte-2 mapping until a physical check on the unit
-settles the conflict. These are field positions only; no vendor code is
-included.
+A physical check settled the conflict. With byte 2 at `0x05`, turning the
+unit's dial changed its gain from 28 to 30 dB, so `0x04` is not a gain lock.
+OpenWave now reads and writes gain lock at `0x08`. Hardware Clipguard maps to
+limiter mode 0 (`ENABLED`) when on, and mode 2 (`HARDCLIP`) when off. These
+values are the mode numbers in Wave Link's limiter enum. Any nonzero mode reads
+as Clipguard off. These are field positions only; no vendor code is included.
 
 Wave XLR MK.2 firmware and serial are decoded from its identity block. The Dock serial comes from the USB string descriptor; its firmware/API versions and vendor meter layouts are not mapped. USB `bcdDevice` is not presented as a firmware version. UI metering still uses PCM. Unexposed onboard DSP flags remain unchanged by ordinary controls, and scenes never request phantom power.
 

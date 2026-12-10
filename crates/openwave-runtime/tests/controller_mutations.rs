@@ -985,7 +985,8 @@ fn remote_clipguard_targets_the_current_supported_mk2_and_publishes_only_readbac
     let readback = |enabled: bool, firmware: &str| {
         let mut flags = [0; 38];
         if !enabled {
-            flags[2] = 0x10;
+            // Limiter mode 2 (hard clip) in byte 2 bits 0x06.
+            flags[2] = 0x04;
         }
         ConfigBuffer::decode_vendor(ProfileId::WaveXlrMk2, &flags, &[48, 0], &[0; 6])
             .unwrap()

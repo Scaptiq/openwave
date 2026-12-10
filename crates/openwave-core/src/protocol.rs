@@ -50,6 +50,17 @@ pub struct DeviceInfo {
     pub serial: String,
 }
 
+/// Wave XLR MK.2 settings byte 2 (firmware 1.0.15+). Bytes 1–2 form one
+/// 16-bit word in the vendor's field schema: limiter mode occupies bits 9–10
+/// and gain lock bit 11. Earlier third-party notes placed these at `0x18` and
+/// `0x04`; a physical unit turned its gain with `0x04` set and `0x08` clear.
+const MK2_LIMITER_MODE_MASK: u8 = 0x06;
+/// Limiter mode 0: the hardware Clipguard limiter is active.
+const MK2_LIMITER_ENABLED: u8 = 0;
+/// Limiter mode 2 (hard clip), written when Clipguard is turned off.
+const MK2_LIMITER_HARDCLIP: u8 = 2 << 1;
+const MK2_GAIN_LOCK: u8 = 0x08;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceState {
     /// Independent read-only telemetry; unavailable reads never invalidate controls.
@@ -196,7 +207,9 @@ impl ConfigBuffer {
                 expander: profile.has_wave_fx().then(|| self.bytes[1] & 0x20 != 0),
                 voice_tune: profile.has_wave_fx().then(|| self.bytes[1] & 0x40 != 0),
                 voice_tune_strength: profile.has_wave_fx().then(|| u16::from(self.bytes[10])),
-                hardware_clipguard: self.mk2_limiter_layout.then(|| self.bytes[2] & 0x10 == 0),
+                hardware_clipguard: self
+                    .mk2_limiter_layout
+                    .then(|| self.bytes[2] & MK2_LIMITER_MODE_MASK == MK2_LIMITER_ENABLED),
                 hardware_gain_lock: self.hardware_gain_lock(),
                 hardware_eq: self
                     .mk2_limiter_layout
@@ -341,7 +354,12 @@ impl ConfigBuffer {
                             "Hardware Clipguard requires verified MK.2 firmware 1.0.15 or newer in the 1.x family",
                         ));
                     }
-                    self.bytes[2] = (self.bytes[2] & !0x18) | if value { 0 } else { 0x10 };
+                    let mode = if value {
+                        MK2_LIMITER_ENABLED
+                    } else {
+                        MK2_LIMITER_HARDCLIP
+                    };
+                    self.bytes[2] = (self.bytes[2] & !MK2_LIMITER_MODE_MASK) | mode;
                 }
                 DeviceSetting::HardwareGainLock(value) => {
                     if !self.mk2_limiter_layout {
@@ -350,7 +368,8 @@ impl ConfigBuffer {
                             "Device gain lock requires verified MK.2 firmware 1.0.15 or newer in the 1.x family",
                         ));
                     }
-                    self.bytes[2] = (self.bytes[2] & !0x04) | if value { 0x04 } else { 0 };
+                    self.bytes[2] =
+                        (self.bytes[2] & !MK2_GAIN_LOCK) | if value { MK2_GAIN_LOCK } else { 0 };
                 }
                 DeviceSetting::Compressor(value) => {
                     self.bytes[1] = (self.bytes[1] & !0x80) | (u8::from(value) << 7);
@@ -404,7 +423,8 @@ impl ConfigBuffer {
     }
 
     fn hardware_gain_lock(&self) -> Option<bool> {
-        self.mk2_limiter_layout.then(|| self.bytes[2] & 0x04 != 0)
+        self.mk2_limiter_layout
+            .then(|| self.bytes[2] & MK2_GAIN_LOCK != 0)
     }
 }
 

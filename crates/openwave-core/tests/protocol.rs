@@ -359,7 +359,7 @@ fn mk2_clipguard_requires_known_firmware_and_preserves_gain_lock() {
                 .apply(DeviceSetting::HardwareClipGuard(enabled))
                 .unwrap();
             let mut expected = original;
-            expected[2] = (flags & !0x18) | if enabled { 0 } else { 0x10 };
+            expected[2] = (flags & !0x06) | if enabled { 0 } else { 0x04 };
             assert_eq!(config.as_bytes(), expected);
             assert_eq!(config.state().hardware_clipguard, Some(enabled));
         }
@@ -396,10 +396,10 @@ fn mk2_device_gain_lock_is_firmware_scoped_and_preserves_every_other_bit() {
                 .apply(DeviceSetting::HardwareGainLock(enabled))
                 .unwrap();
             let mut expected = original;
-            expected[2] = (flags & !4) | if enabled { 4 } else { 0 };
+            expected[2] = (flags & !8) | if enabled { 8 } else { 0 };
             assert_eq!(config.as_bytes(), expected);
             assert_eq!(config.state().hardware_gain_lock, Some(enabled));
-            assert_eq!(config.state().hardware_clipguard, Some(flags & 0x10 == 0));
+            assert_eq!(config.state().hardware_clipguard, Some(flags & 0x06 == 0));
             assert_eq!(
                 config
                     .blocks()
@@ -433,7 +433,7 @@ fn mk2_external_gain_requires_a_fresh_unlocked_settings_block() {
     assert_eq!(unlocked.as_bytes(), expected);
 
     let mut locked = settings;
-    locked[2] |= 0x04;
+    locked[2] |= 0x08;
     for (bytes, firmware) in [(&locked, "1.0.15"), (&settings, "1.0.14")] {
         let mut config = decode(bytes, firmware);
         assert_eq!(

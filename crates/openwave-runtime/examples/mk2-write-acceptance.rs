@@ -48,6 +48,12 @@ fn steps() -> Vec<Step> {
             differs: |a, b| a.hardware_clipguard != b.hardware_clipguard,
         },
         Step {
+            name: "hardware gain lock",
+            change: |s| s.hardware_gain_lock.map(|v| DeviceSetting::HardwareGainLock(!v)),
+            restore: |s| s.hardware_gain_lock.map(DeviceSetting::HardwareGainLock),
+            differs: |a, b| a.hardware_gain_lock != b.hardware_gain_lock,
+        },
+        Step {
             name: "low cut",
             change: |s| s.low_cut.map(|v| DeviceSetting::LowCut(!v)),
             restore: |s| s.low_cut.map(DeviceSetting::LowCut),

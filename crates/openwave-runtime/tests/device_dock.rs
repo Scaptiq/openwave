@@ -331,7 +331,7 @@ mod device {
     fn calibration_gain_backend_refuses_mixed_batches_and_uses_verified_path() {
         let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
         backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
-        fixture_lock(&memory).blocks.get_mut(&4).unwrap()[2] &= !4;
+        fixture_lock(&memory).blocks.get_mut(&4).unwrap()[2] &= !8;
         let reference = InputReference::from_state(&backend.vendor.read_config().unwrap().state());
         let gain = DeviceSetting::CalibrationGain {
             reference,
@@ -361,7 +361,7 @@ mod device {
         for failure in 0..4 {
             let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
             backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
-            fixture_lock(&memory).blocks.get_mut(&4).unwrap()[2] &= !4;
+            fixture_lock(&memory).blocks.get_mut(&4).unwrap()[2] &= !8;
             let reference =
                 InputReference::from_state(&backend.vendor.read_config().unwrap().state());
             let original = fixture_lock(&memory).blocks.clone();
@@ -428,12 +428,12 @@ mod device {
             backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
             {
                 let mut m = fixture_lock(&memory);
-                m.blocks.get_mut(&4).unwrap()[2] &= !4;
+                m.blocks.get_mut(&4).unwrap()[2] &= !8;
                 match failure {
                     0 => m.blocks.get_mut(&4).unwrap()[0] += 1,
                     1 => m.blocks.get_mut(&4).unwrap()[1] |= 1,
                     2 => m.blocks.get_mut(&4).unwrap()[1] ^= 2,
-                    3 => m.blocks.get_mut(&4).unwrap()[2] |= 4,
+                    3 => m.blocks.get_mut(&4).unwrap()[2] |= 8,
                     4 => m.short = Some(4),
                     _ => {}
                 }
@@ -1259,11 +1259,11 @@ mod device {
     fn mk2_guarded_gain_reads_the_lock_before_writing_and_verifies_only_the_gain() {
         let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
         backend.vendor.usb_info.as_mut().unwrap().firmware = "1.0.15".into();
-        let unlocked = fixture_lock(&memory).blocks[&4][2] & !0x04;
+        let unlocked = fixture_lock(&memory).blocks[&4][2] & !0x08;
         fixture_lock(&memory).blocks.get_mut(&4).unwrap()[2] = unlocked;
         assert_eq!(backend.poll().unwrap().0.hardware_gain_lock, Some(false));
 
-        let locked = unlocked | 0x04;
+        let locked = unlocked | 0x08;
         fixture_lock(&memory).blocks.get_mut(&4).unwrap()[2] = locked;
         let command = DeviceSetting::AdjustGainIfUnlocked(1);
         assert_eq!(
@@ -1339,14 +1339,14 @@ mod device {
             let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
             backend.vendor.usb_info.as_mut().unwrap().firmware = firmware.into();
             let before = fixture_lock(&memory).blocks.clone();
-            let locked = before[&4][2] & 4 == 0;
+            let locked = before[&4][2] & 8 == 0;
             let result = backend.apply(&[DeviceSetting::HardwareGainLock(locked)]);
             let m = fixture_lock(&memory);
             if firmware == "1.0.15" {
                 assert_eq!(result.unwrap().hardware_gain_lock, Some(locked));
                 assert_eq!(m.writes, [4]);
                 let mut expected = before;
-                expected.get_mut(&4).unwrap()[2] ^= 4;
+                expected.get_mut(&4).unwrap()[2] ^= 8;
                 assert_eq!(m.blocks, expected);
             } else {
                 assert!(result.is_err());
@@ -1362,13 +1362,16 @@ mod device {
             let (mut backend, memory) = fixture_for(ProfileId::WaveXlrMk2);
             backend.vendor.usb_info.as_mut().unwrap().firmware = firmware.into();
             let before = fixture_lock(&memory).blocks.clone();
-            let result = backend.apply(&[DeviceSetting::HardwareClipGuard(false)]);
+            // Request the opposite of the fixture's limiter mode so a write occurs.
+            let enable = before[&4][2] & 0x06 != 0;
+            let result = backend.apply(&[DeviceSetting::HardwareClipGuard(enable)]);
             let m = fixture_lock(&memory);
             if firmware == "1.0.15" {
-                assert_eq!(result.unwrap().hardware_clipguard, Some(false));
+                assert_eq!(result.unwrap().hardware_clipguard, Some(enable));
                 assert_eq!(m.writes, [4]);
                 let mut expected = before;
-                expected.get_mut(&4).unwrap()[2] = (expected[&4][2] & !0x18) | 0x10;
+                let mode = if enable { 0 } else { 0x04 };
+                expected.get_mut(&4).unwrap()[2] = (expected[&4][2] & !0x06) | mode;
                 assert_eq!(m.blocks, expected);
             } else {
                 assert!(result.is_err());
