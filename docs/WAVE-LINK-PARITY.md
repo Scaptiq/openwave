@@ -935,7 +935,7 @@ Soundboard import also needs undo/redo. Earlier macOS releases and Windows
 | Multiple playback devices for one mix | Output lists, scenes, independent routes and checkbox selection implemented. Explicit assignments transfer outputs between mixes; routing claims each physical identity once and retires old assignments first. | Pass current Linux/GTK tests and new PCM checks on both outputs, unplug and replug; validate with physical outputs. |
 | Effects on every input | Built-in PipeWire DSP now accepts capture and app sources. Apps are processed from their owned stereo intake bus before mix sends; scenes include both source kinds. | Run current routing/controller/GTK checks and installed PCM test proving a 6 dB app EQ cut and bypass restoration; validate grouped app streams, stereo separation and failure recovery. |
 | Third-party effects | Native VST3 scanner, ordered live worker, mixer/scene integration and draft chain/parameter dialogs implemented. Enabled effects can open X11/Xwayland editors on their running instance. Closing the window captures plugin state for recall. | Verify other third-party plugins, Wayland-only native windows, and plugins that change their audio format or latency. |
-| MK.2 base controls | VID/PID and vendor interface supported. Settings-block transport and four DSP switch bits were read back/restored on firmware 1.0.15 under Windows. The sidebar identifies the physical dial as device-controlled; its selected mode is not reported. The headphone-mode switch now uses Wave Link's High Power Mode label and inverse UI mapping over the shared low-impedance wire boolean. | Linux reads/writes, gain/mute/phantom/headphones/crossfade, physical controls and reconnect verified on the actual device. Confirm headphone-mode readback/acoustics and determine whether dial-mode state can be read from a documented interface. |
+| MK.2 base controls | VID/PID and vendor interface supported. Settings-block transport and four DSP switch bits were read back/restored on firmware 1.0.15 under Windows. The sidebar identifies the physical dial as device-controlled; its selected mode is not reported. The headphone-mode switch uses Wave Link's High Power Mode label and shows the `hiz_enabled` bit directly, as Wave Link 3.5 does. A headphone output mute switch uses byte 1 bit 0. | Linux reads/writes, gain/mute/phantom/headphones/crossfade, physical controls and reconnect verified on the actual device. Confirm headphone-mode readback/acoustics and determine whether dial-mode state can be read from a documented interface. |
 | MK.2 onboard DSP and Clipguard | Low cut, expander, Voice Tune strength, compressor parameters, four-band EQ and Clipguard controls implemented with firmware/layout guards. | Current Linux/GTK tests pass; controlled hardware readback and acoustic comparisons for each effect, bypass, band type and parameter range. |
 | Auto Gain | Host PCM calibration can propose gain and source DSP with explicit acceptance. | Verify MK.2 raw measurement tap, gain mapping and the resulting hardware DSP proposal against the intended Auto Gain workflow. Current software proposal is not full Wave FX initialization. |
 | VST Insert | Hardware-input VST3 chains publish an additional PipeWire recording source called `OpenWave MicrophoneFX`. Its identity and client links persist across VST bypass and reactivation. Applications select this source to record the host-processed signal. | Measure latency on physical hardware and verify the MK.2 hardware return path and raw, post-DSP and post-VST monitor points. Elgato's [VST Insert description](https://www.elgato.com/ca/en/explorer/products/wave/what-is-vst-insert/) describes the return to the physical signal path. |
@@ -3157,6 +3157,18 @@ Intentional differences that remain:
 - Ducking and Channel Boost are XLR Pro features in Wave Link and are not
   offered for the Wave XLR MK.2. Voice Focus is proprietary.
 
-Open items need a USB capture of Wave Link on Windows: the MK.2 High Power
-mapping, headphone output mute, Inline Boost Compatibility, phantom-power
-state, LED mute colour, and the direction of the monitor mix.
+Static reading of Wave Link 3.5's `waveapi.dll` and its key table settled
+two MK.2 items (details in `docs/protocol.md`):
+
+- High Power Mode is the headphone block's `hiz_enabled` bit, shown without
+  inversion. OpenWave's earlier inverse mapping was wrong and is removed.
+- Headphone output mute is headphone block byte 1 bit 0. The device sidebar
+  now has a switch for it.
+- The monitor crossfade stores the microphone's self-monitoring share: raw 0
+  is PC only. The Mic/PC label and the double-monitoring check now follow
+  this direction.
+
+Still open: Inline Boost Compatibility (its field exists only in a schema that
+conflicts with the verified MK.2 layout), phantom-power mute state, LED mute
+colour, mixer mode (linear self-monitoring) and the post-VST monitoring
+source.

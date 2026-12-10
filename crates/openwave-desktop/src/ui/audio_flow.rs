@@ -1261,6 +1261,7 @@ mod tests {
                 gain_raw: 25,
                 muted: false,
                 hp_volume_db: -10.0,
+                headphone_muted: Some(false),
                 phantom: Some(false),
                 low_impedance: Some(false),
                 low_cut: Some(false),
@@ -1364,7 +1365,8 @@ mod tests {
         let Observation::Known(state) = &mut unit.state else {
             unreachable!("fixture provides the hardware monitor state");
         };
-        state.monitor_mix = Some(unit.id.profile.profile().mix_max);
+        // Raw 0 is PC only on vendor-block devices, so nothing is self-monitored.
+        state.monitor_mix = Some(0);
         view.render(Arc::new(snapshot.clone()));
         assert!(!view.banner.is_visible());
         assert!(

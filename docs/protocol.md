@@ -161,8 +161,8 @@ this does not establish physical MK.2 write/readback or acoustic behavior.
 | Block | Selector | Exact length | Implemented fields |
 |---|---|---|---|
 | Input settings | `0x0004` | 38 bytes | Byte 0: integer gain, 0–80 dB. Byte 1: mute bit 0, phantom bit 1 |
-| Headphones | `0x0005` | 2 bytes | Byte 0: attenuation in quarter-dB steps, 0–240 (0 to −60 dB). Byte 1: headphone-mode bit 1; OpenWave's protocol state names this `low_impedance` |
-| Hardware monitor mix | `0x0001` | 6 bytes | Byte 0: 0–200, microphone-only to PC-only |
+| Headphones | `0x0005` | 2 bytes | Byte 0: attenuation in quarter-dB steps, 0–240 (0 to −60 dB). Byte 1: output mute bit 0, high-impedance mode bit 1 (OpenWave's protocol state names this `low_impedance`) |
+| Hardware monitor mix | `0x0001` | 6 bytes | Byte 0: 0–200, PC-only to microphone-only (the microphone's self-monitoring share) |
 
 Connection reads all three blocks at `0x0103`, trying `0x0203` only after a stall or incomplete block. Each bank must answer every exact length; otherwise the handle closes and no writes are enabled. Other errors propagate rather than authorizing another bank. A USB I/O read error gets one retry on the same bank, based on upstream observations during streaming. Writes are never automatically retried. The chosen bank is fixed for the connection and detected afresh after reconnect. Complete-length reads are a necessary admission check, not independent proof of an unknown firmware layout.
 
@@ -170,9 +170,37 @@ Production controls read all three blocks, preserve every unmodified byte/bit, a
 
 For Wave XLR MK.2 only, settings byte 1 additionally exposes Low Cut (`0x10`), Expander (`0x20`), Voice Tune (`0x40`) and Compressor (`0x80`). Byte 10 holds Voice Tune strength; writes are limited to 0–100 without changing its enable bit. This wire-field mapping is recorded in [OpenXLR's MK.2 implementation at revision 7f2f512](https://github.com/emaspa/openxlr/blob/7f2f512b312851a044bd08b6da607b4c218a64bf/src/OpenXLR.Core/Devices/WaveXlrMk2Device.cs). OpenWave independently implements the field and tests preservation of the rest of the block. Strength has not yet been tested on the local physical unit; the four enable bits have passed write/read-back/restoration checks, not acoustic validation.
 
-Wave Link labels the Wave XLR MK.2 headphone option **High Power Mode**. Its 3.0.0 release notes explicitly record a fix for the toggle being inverted. OpenWave therefore presents the inverse of its shared `low_impedance` wire-state boolean for the MK.2 only; the XLR Dock keeps its existing label until its product-specific semantics are validated. This is a UI mapping from Wave Link's documented behavior, not a local acoustic measurement. See [Wave Link 3.0.0 release notes](https://help.elgato.com/hc/en-us/articles/44408325264017-Elgato-Wave-Link-3-0-0-Windows-Release-Notes).
+Wave Link labels the Wave XLR MK.2 headphone option **High Power Mode**. Wave Link 3.5 maps that toggle directly to the device field `/output/headphone1/hiz_enabled`, without inversion: High Power on sets byte 1 bit 1. OpenWave earlier showed the inverse, based on the 3.0.0 release note about an inverted toggle. The 3.5 code supersedes that inference, so OpenWave now shows the bit as stored. The release note describes a fixed Wave Link UI bug, not the wire polarity. This is a mapping from Wave Link's code, not an acoustic measurement.
 
 For MK.2 firmware 1.0.15 and later in the 1.x family, settings byte 2 bits `0x06` hold the limiter mode. Enabling Hardware Clipguard writes mode 0. Disabling it writes mode 2 (hard clip). All other bits, including gain lock (`0x08`), are preserved. An earlier mapping from the pinned OpenXLR source used `0x18` and `0x04`. The Wave Link schema and a physical check below replaced it. Firmware is read from identity block 0 (117 bytes), version bytes 5–7, and cached for the connection. Older, unknown, malformed or different-major firmware does not expose this control. On the local unit, this encoding has passed write, readback and restoration. Its acoustic behavior remains unverified.
+
+#### Headphone and routing blocks in Wave Link 3.5
+
+The same `waveapi.dll` field descriptors give the layout of the 2-byte headphone block (`/output`):
+
+| Byte | Bits | Wave Link field |
+|---|---|---|
+| 0 | all | `headphone1/volume` |
+| 1 | 0 | `headphone1/mute` |
+| 1 | 1 | `headphone1/hiz_enabled` (High Power Mode on the MK.2) |
+| 1 | 2 | `headphone1/limiter_bypassed` |
+
+Both device schemas that carry a headphone output agree on these bits. OpenWave exposes the output mute for the vendor-block profiles. It preserves the other bits. The limiter bypass bit is documented only.
+
+The 6-byte monitor block `0x0001` is Wave Link's `/routing` block, one byte per field:
+
+| Byte | Wave Link field | Notes |
+|---|---|---|
+| 0 | `mixer/crossfade` | Microphone/PC monitor balance, 0–200 (`DirectMonitorVolume`). 0 is PC only |
+| 1 | `mixer/mode` | `MixerMode` |
+| 2 | `mixer_inputs/source_select` | 1 = post-DSP, 2 = post-VST ("include VST effects in direct monitoring") |
+| 3 | `hw_outputs/source_select` | Hardware output source |
+| 4 | `usb_outputs/source_select` | USB capture tap; bit 2 also carries `usb_outputs/limiter_bypassed` |
+| 5 | `ui_mic_meter/source_select` | Microphone meter source |
+
+Wave Link marks the Wave XLR MK.2, XLR Dock MK.2 and Wave:3 MK.2 with `IsMicPcMixInverted`. For them its self-monitoring slider equals the crossfade value, and it treats any value above 0 as active direct monitoring. Raw 0 is therefore PC only and 200 is microphone only. Earlier OpenWave labels assumed the reverse. OpenWave now labels the vendor-block slider this way and warns about double monitoring only above 0. Legacy profiles keep their previous direction. Byte 4 matches the capture-tap selector described above. OpenWave writes only byte 0 of this block. The other routing fields are documented, not exposed.
+
+Wave Link reads Inline Boost (`IsXLR1DetectionOff`) from `/input/xlr1/mic_detection_disabled`. Only the `xlr1` schema has this field. It places it at settings-word bit 13, with gain lock at bit 10 and the limiter at bits 11–12. That conflicts with the physically verified MK.2 1.x layout below, so the `xlr1` schema belongs to another firmware or device. OpenWave does not expose Inline Boost until a unit with that layout is identified.
 
 #### Settings-word schema in Wave Link 3.5
 

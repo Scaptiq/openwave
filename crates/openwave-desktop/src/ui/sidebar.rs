@@ -57,6 +57,7 @@ pub struct Sidebar {
     knob_row: adw::ActionRow,
     headphone: DeviceSlider,
     low_z: adw::SwitchRow,
+    headphone_mute: adw::SwitchRow,
     monitor: DeviceSlider,
     autostart: adw::SwitchRow,
     hidden_autostart: adw::SwitchRow,
@@ -107,16 +108,6 @@ impl Interaction {
             .iter()
             .any(|unit| unit.id == id)
             .then_some(id)
-    }
-}
-
-/// Wave XLR MK.2 exposes its High Power Mode with inverse polarity to the
-/// shared low-impedance state used by the hardware protocol model.
-fn map_headphone_mode(profile: openwave_core::profiles::ProfileId, value: bool) -> bool {
-    if profile == openwave_core::profiles::ProfileId::WaveXlrMk2 {
-        !value
-    } else {
-        value
     }
 }
 
@@ -377,17 +368,28 @@ impl Sidebar {
             .subtitle(tr("device-headphone-mode-description"))
             .build();
         headphones.add(&low_z);
+        let headphone_mute = adw::SwitchRow::builder()
+            .title(tr("device-headphone-mute"))
+            .subtitle(tr("device-headphone-mute-description"))
+            .build();
+        headphones.add(&headphone_mute);
         let monitor = DeviceSlider::new(
             &tr("device-monitor"),
             8,
             &tr("device-monitor-accessible"),
             &gtk::Adjustment::new(0.0, 0.0, 0x6400 as f64, 0x100 as f64, 0x800 as f64, 0.0),
             |unit, value| {
-                // Raw 0 is microphone only; the maximum is PC only. Naming both
-                // sides keeps the balance readable in either direction.
-                let pc = (value * 100.0 / f64::from(unit.profile.profile().mix_max))
+                // Naming both sides keeps the balance readable in either
+                // direction; vendor-block devices store the microphone share.
+                let profile = unit.profile.profile();
+                let share = (value * 100.0 / f64::from(profile.mix_max))
                     .round()
                     .clamp(0.0, 100.0);
+                let pc = if profile.monitor_raw_is_mic_share() {
+                    100.0 - share
+                } else {
+                    share
+                };
                 tr_args(
                     "device-monitor-value",
                     &[
@@ -717,13 +719,25 @@ impl Sidebar {
                     return;
                 }
                 if let Some(unit) = interaction.selected() {
-                    let profile = unit.profile;
                     submit(AppCommand::SetDeviceSetting {
                         unit,
-                        setting: DeviceSetting::LowImpedance(map_headphone_mode(
-                            profile,
-                            row.is_active(),
-                        )),
+                        setting: DeviceSetting::LowImpedance(row.is_active()),
+                        timing: EditTiming::Immediate,
+                    });
+                }
+            });
+        }
+        {
+            let interaction = interaction.clone();
+            let submit = submit.clone();
+            headphone_mute.connect_active_notify(move |row| {
+                if !row.is_sensitive() {
+                    return;
+                }
+                if let Some(unit) = interaction.selected() {
+                    submit(AppCommand::SetDeviceSetting {
+                        unit,
+                        setting: DeviceSetting::HeadphoneMute(row.is_active()),
                         timing: EditTiming::Immediate,
                     });
                 }
@@ -758,6 +772,7 @@ impl Sidebar {
             knob_row,
             headphone,
             low_z,
+            headphone_mute,
             monitor,
             autostart,
             hidden_autostart,
@@ -953,14 +968,11 @@ impl Sidebar {
     fn render_unit(&self, unit: Option<&UnitSnapshot>, snapshot: &AppSnapshot) {
         let state = unit.and_then(|unit| unit.state.known());
         let profile = unit.map(|unit| unit.id.profile.profile());
-        let profile_id = unit.map(|unit| unit.id.profile);
         let mut gain = state.map(|state| state.gain_raw);
         let mut headphone = state.map(|state| state.hp_volume_db);
         let mut phantom = state.and_then(|state| state.phantom);
-        let mut low_z = state
-            .and_then(|state| state.low_impedance)
-            .zip(profile_id)
-            .map(|(enabled, profile)| map_headphone_mode(profile, enabled));
+        let mut low_z = state.and_then(|state| state.low_impedance);
+        let mut headphone_mute = state.and_then(|state| state.headphone_muted);
         let mut low_cut = state.and_then(|state| state.low_cut);
         let mut expander = state.and_then(|state| state.expander);
         let mut voice_tune = state.and_then(|state| state.voice_tune);
@@ -984,9 +996,8 @@ impl Sidebar {
                     DeviceSetting::AdjustGainIfUnlocked(_) => {}
                     DeviceSetting::HeadphoneDb(value) => headphone = Some(value),
                     DeviceSetting::Phantom(value) => phantom = Some(value),
-                    DeviceSetting::LowImpedance(value) => {
-                        low_z = profile_id.map(|profile| map_headphone_mode(profile, value))
-                    }
+                    DeviceSetting::LowImpedance(value) => low_z = Some(value),
+                    DeviceSetting::HeadphoneMute(value) => headphone_mute = Some(value),
                     DeviceSetting::LowCut(value) => low_cut = Some(value),
                     DeviceSetting::Expander(value) => expander = Some(value),
                     DeviceSetting::VoiceTune(value) => voice_tune = Some(value),
@@ -1076,6 +1087,10 @@ impl Sidebar {
         self.phantom.set_active(phantom.unwrap_or(false));
         self.low_z.set_sensitive(low_z.is_some());
         self.low_z.set_active(low_z.unwrap_or(false));
+        self.headphone_mute.set_visible(headphone_mute.is_some());
+        self.headphone_mute.set_sensitive(headphone_mute.is_some());
+        self.headphone_mute
+            .set_active(headphone_mute.unwrap_or(false));
         self.low_cut.set_sensitive(low_cut.is_some());
         self.low_cut.set_active(low_cut.unwrap_or(false));
         self.expander.set_sensitive(expander.is_some());

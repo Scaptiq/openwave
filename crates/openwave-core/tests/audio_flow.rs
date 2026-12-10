@@ -34,6 +34,7 @@ fn mk2_unit(serial: &str, monitor_mix: u16, hw_muted: bool) -> UnitSnapshot {
             gain_raw: 30,
             muted: hw_muted,
             hp_volume_db: -12.0,
+            headphone_muted: Some(false),
             phantom: Some(false),
             low_impedance: Some(false),
             low_cut: Some(true),
@@ -187,7 +188,7 @@ fn traces_sources_mixes_outputs_and_explains_mutes_and_missing_outputs() {
         None,
         false,
     )]);
-    snapshot.units = Arc::new(vec![mk2_unit("MK2-001", 200, false)]);
+    snapshot.units = Arc::new(vec![mk2_unit("MK2-001", 0, false)]);
 
     let graph = AudioFlowGraph::analyze(&snapshot);
     assert!(graph.double_monitoring_warnings.is_empty());
@@ -280,7 +281,7 @@ fn detects_double_monitoring_only_when_hw_direct_and_sw_monitoring_coincide() {
         true,
     )]);
 
-    // Hardware monitor_mix < 200 (100 = 50% mic / 50% PC) + active send to MK.2 headphones => warns.
+    // Hardware monitor_mix > 0 (100 = 50% mic / 50% PC) + active send to MK.2 headphones => warns.
     snapshot.units = Arc::new(vec![mk2_unit("MK2-123", 100, false)]);
     let active = AudioFlowGraph::analyze(&snapshot);
     assert_eq!(active.double_monitoring_warnings.len(), 1);
@@ -300,8 +301,8 @@ fn detects_double_monitoring_only_when_hw_direct_and_sw_monitoring_coincide() {
             && issue.kind == FlowIssueKind::DoubleMonitoring
     }));
 
-    // Turning hardware Monitor Mix to 100% PC (200) clears the double-monitoring warning.
-    snapshot.units = Arc::new(vec![mk2_unit("MK2-123", 200, false)]);
+    // Turning hardware Monitor Mix to 100% PC (raw 0 on the MK.2) clears the warning.
+    snapshot.units = Arc::new(vec![mk2_unit("MK2-123", 0, false)]);
     let pc_only = AudioFlowGraph::analyze(&snapshot);
     assert!(pc_only.double_monitoring_warnings.is_empty());
 

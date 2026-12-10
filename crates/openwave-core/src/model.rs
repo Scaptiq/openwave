@@ -176,6 +176,8 @@ pub enum DeviceSetting {
     },
     Mute(bool),
     HeadphoneDb(f64),
+    /// Headphone output mute, vendor-block profiles only (block 5 byte 1 bit 0).
+    HeadphoneMute(bool),
     Phantom(bool),
     LowImpedance(bool),
     LowCut(bool),

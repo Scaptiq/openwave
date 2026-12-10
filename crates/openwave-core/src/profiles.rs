@@ -117,6 +117,13 @@ impl DeviceProfile {
             None => true,
         }
     }
+    /// Vendor-block devices (Wave XLR MK.2, XLR Dock MK.2) store the monitor
+    /// crossfade as the microphone's self-monitoring share: raw 0 is PC only and
+    /// `mix_max` is microphone only. Wave Link 3.5 marks these devices with
+    /// `IsMicPcMixInverted`. Legacy profiles keep raw 0 as microphone only.
+    pub const fn monitor_raw_is_mic_share(&self) -> bool {
+        self.legacy.is_none()
+    }
     pub const fn has_low_cut(&self) -> bool {
         matches!(self.id, ProfileId::WaveXlrMk2)
     }

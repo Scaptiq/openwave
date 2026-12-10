@@ -1118,7 +1118,13 @@ fn unit_direct_monitoring_active(unit: &UnitSnapshot) -> bool {
     unit.state
         .known()
         .and_then(|state| state.monitor_mix)
-        .is_some_and(|raw| raw < profile.mix_max)
+        .is_some_and(|raw| {
+            if profile.monitor_raw_is_mic_share() {
+                raw > 0
+            } else {
+                raw < profile.mix_max
+            }
+        })
 }
 
 fn output_matches_unit(

@@ -44,6 +44,7 @@ enum SettingField {
     LedColor(openwave_core::hardware_led::Mode),
     Compressor,
     Monitor,
+    HeadphoneMute,
 }
 fn setting_field(setting: DeviceSetting) -> SettingField {
     match setting {
@@ -54,6 +55,7 @@ fn setting_field(setting: DeviceSetting) -> SettingField {
         | DeviceSetting::CalibrationGain { .. } => SettingField::Gain,
         DeviceSetting::Mute(_) => SettingField::Mute,
         DeviceSetting::HeadphoneDb(_) => SettingField::Headphones,
+        DeviceSetting::HeadphoneMute(_) => SettingField::HeadphoneMute,
         DeviceSetting::Phantom(_) => SettingField::Phantom,
         DeviceSetting::LowImpedance(_) => SettingField::LowImpedance,
         DeviceSetting::LowCut(_) => SettingField::LowCut,

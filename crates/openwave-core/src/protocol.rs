@@ -73,6 +73,8 @@ pub struct DeviceState {
     pub gain_raw: u16,
     pub muted: bool,
     pub hp_volume_db: f64,
+    /// Headphone output mute; only vendor-block profiles expose it.
+    pub headphone_muted: Option<bool>,
     pub phantom: Option<bool>,
     pub low_impedance: Option<bool>,
     pub low_cut: Option<bool>,
@@ -201,6 +203,7 @@ impl ConfigBuffer {
                 gain_raw: u16::from(self.bytes[0]),
                 muted: self.bytes[1] & 1 != 0,
                 hp_volume_db: -f64::from(self.headphones[0]) / 4.0,
+                headphone_muted: Some(self.headphones[1] & 1 != 0),
                 phantom: Some(self.bytes[1] & 2 != 0),
                 low_impedance: Some(self.headphones[1] & 2 != 0),
                 low_cut: profile.has_low_cut().then(|| self.bytes[1] & 0x10 != 0),
@@ -238,6 +241,7 @@ impl ConfigBuffer {
             muted: self.bytes[p.off_mute] != 0,
             hp_volume_db: f64::from(read_i16(&self.bytes, p.off_hp_vol))
                 / f64::from(profile.hp_scale),
+            headphone_muted: None,
             phantom: p.off_phantom.map(|offset| self.bytes[offset] != 0),
             low_impedance: p.off_low_z.map(|offset| self.bytes[offset] != 0),
             low_cut: None,
@@ -304,6 +308,9 @@ impl ConfigBuffer {
                 }
                 DeviceSetting::HeadphoneDb(db) => {
                     self.headphones[0] = (-db * 4.0).round_ties_even() as u8;
+                }
+                DeviceSetting::HeadphoneMute(value) => {
+                    self.headphones[1] = (self.headphones[1] & !1) | u8::from(value);
                 }
                 DeviceSetting::LowImpedance(value) => {
                     self.headphones[1] = (self.headphones[1] & !2) | (u8::from(value) << 1);
@@ -402,6 +409,9 @@ impl ConfigBuffer {
                 self.put_u16(p.off_monitor_mix.expect("validated capability"), value)
             }
             DeviceSetting::LowCut(_) => unreachable!("legacy profiles have no hardware low cut"),
+            DeviceSetting::HeadphoneMute(_) => {
+                unreachable!("legacy profiles have no headphone mute")
+            }
             DeviceSetting::Expander(_)
             | DeviceSetting::AdjustGainIfUnlocked(_)
             | DeviceSetting::VoiceTune(_)
@@ -502,6 +512,9 @@ pub fn validate_setting(profile: ProfileId, setting: DeviceSetting) -> Result<De
         DeviceSetting::Phantom(_) if !p.has_phantom() => return Err(unsupported("phantom power")),
         DeviceSetting::LowImpedance(_) if !p.has_low_z() => {
             return Err(unsupported("low impedance mode"));
+        }
+        DeviceSetting::HeadphoneMute(_) if p.legacy.is_some() => {
+            return Err(unsupported("headphone mute"));
         }
         DeviceSetting::LowCut(_) if !p.has_low_cut() => return Err(unsupported("low cut")),
         DeviceSetting::Expander(_) if !p.has_wave_fx() => return Err(unsupported("expander")),

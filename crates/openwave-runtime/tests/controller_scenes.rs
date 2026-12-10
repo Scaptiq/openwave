@@ -310,6 +310,7 @@ impl Fixture {
                     DeviceSetting::Mute(value) => state.muted = *value,
                     DeviceSetting::HeadphoneDb(value) => state.hp_volume_db = *value,
                     DeviceSetting::LowImpedance(value) => state.low_impedance = Some(*value),
+                    DeviceSetting::HeadphoneMute(value) => state.headphone_muted = Some(*value),
                     DeviceSetting::LowCut(value) => state.low_cut = Some(*value),
                     DeviceSetting::Expander(value) => state.expander = Some(*value),
                     DeviceSetting::VoiceTune(value) => state.voice_tune = Some(*value),

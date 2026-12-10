@@ -498,6 +498,7 @@ fn dock_patches_preserve_reserved_bits_and_every_unrelated_block() {
         assert_eq!(original.state().muted, flags & 1 != 0);
         assert_eq!(original.state().phantom, Some(flags & 2 != 0));
         assert_eq!(original.state().low_impedance, Some(flags & 2 != 0));
+        assert_eq!(original.state().headphone_muted, Some(flags & 1 != 0));
         assert_eq!(original.state().hp_volume_db, -12.75);
         assert_eq!(original.state().gain_raw, 35);
         assert_eq!(original.state().monitor_mix, Some(100));
@@ -511,6 +512,8 @@ fn dock_patches_preserve_reserved_bits_and_every_unrelated_block() {
             DeviceSetting::HeadphoneDb(-60.0),
             DeviceSetting::LowImpedance(false),
             DeviceSetting::LowImpedance(true),
+            DeviceSetting::HeadphoneMute(false),
+            DeviceSetting::HeadphoneMute(true),
             DeviceSetting::MonitorMix(200),
         ] {
             let mut expected_settings = settings;
@@ -525,6 +528,9 @@ fn dock_patches_preserve_reserved_bits_and_every_unrelated_block() {
                 DeviceSetting::HeadphoneDb(_) => expected_headphones[0] = 240,
                 DeviceSetting::LowImpedance(on) => {
                     expected_headphones[1] = (flags & !2) | (u8::from(on) << 1)
+                }
+                DeviceSetting::HeadphoneMute(on) => {
+                    expected_headphones[1] = (flags & !1) | u8::from(on)
                 }
                 DeviceSetting::MonitorMix(_) => expected_monitor[0] = 200,
                 DeviceSetting::LowCut(_)
