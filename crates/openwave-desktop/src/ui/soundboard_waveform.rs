@@ -1,3 +1,4 @@
+use crate::i18n::{tr, tr_args};
 use adw::prelude::*;
 use openwave_core::{
     model::{AppSnapshot, Lifecycle, SoundWaveformPreview},
@@ -27,10 +28,8 @@ pub(super) fn create(
     set_edge: Rc<dyn Fn(bool, f64)>,
 ) -> (adw::PreferencesGroup, gtk::DrawingArea) {
     let group = adw::PreferencesGroup::builder()
-        .title("Waveform")
-        .description(
-            "The highlighted range will play. Drag either edge, or adjust Start and End below.",
-        )
+        .title(tr("soundboard-waveform"))
+        .description(tr("soundboard-waveform-description"))
         .build();
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
     let drawing = gtk::DrawingArea::builder()
@@ -38,17 +37,17 @@ pub(super) fn create(
         .hexpand(true)
         .build();
     drawing.set_widget_name("soundboard-waveform");
-    drawing.update_property(&[gtk::accessible::Property::Label(&format!(
-        "Waveform for {}. Use Start and End to change the selected range.",
-        sound.name
+    drawing.update_property(&[gtk::accessible::Property::Label(&tr_args(
+        "soundboard-waveform-accessible",
+        &[("name", &sound.name)],
     ))]);
     let status = gtk::Label::builder()
-        .label("Loading waveform…")
+        .label(tr("soundboard-waveform-loading"))
         .wrap(true)
         .xalign(0.0)
         .build();
     status.set_widget_name("soundboard-waveform-status");
-    let retry = gtk::Button::with_label("Retry waveform");
+    let retry = gtk::Button::with_label(&tr("soundboard-waveform-retry"));
     retry.set_widget_name("soundboard-waveform-retry");
     retry.set_halign(gtk::Align::Start);
     retry.set_visible(false);
@@ -233,7 +232,7 @@ pub(super) fn create(
                 drawing.queue_draw();
             }
             if let Some(status) = status.upgrade() {
-                status.set_text("Loading waveform…");
+                status.set_text(&tr("soundboard-waveform-loading"));
             }
             if let Some(retry) = retry.upgrade() {
                 retry.set_visible(false);
@@ -270,9 +269,7 @@ pub(super) fn create(
             return glib::ControlFlow::Break;
         };
         if !matches!(snapshot.lifecycle, Lifecycle::Running) {
-            status.set_text(
-                "Waveform analysis stopped. Close the editor and reopen it when OpenWave is ready.",
-            );
+            status.set_text(&tr("soundboard-waveform-stopped"));
             retry.set_visible(false);
             cancel();
             return glib::ControlFlow::Break;
@@ -294,22 +291,20 @@ pub(super) fn create(
         }
         state.observed = Some(preview.clone());
         match &preview.result {
-            None => status.set_text("Loading waveform…"),
+            None => status.set_text(&tr("soundboard-waveform-loading")),
             Some(Ok(waveform)) if waveform.frames == frames => {
                 state.waveform = Some(waveform.clone());
-                status.set_text("Full sound. The highlighted range follows Start and End.");
+                status.set_text(&tr("soundboard-waveform-ready"));
                 retry.set_visible(false);
             }
             Some(Ok(_)) => {
-                status.set_text(
-                    "The sound changed. Close the editor and reopen it to load the current sound.",
-                );
+                status.set_text(&tr("soundboard-waveform-changed"));
                 retry.set_visible(false);
             }
             Some(Err(error)) => {
-                status.set_text(&format!(
-                    "Waveform unavailable: {} You can still edit the times below.",
-                    error.message
+                status.set_text(&tr_args(
+                    "soundboard-waveform-unavailable",
+                    &[("error", &error.message)],
                 ));
                 retry.set_visible(true);
             }

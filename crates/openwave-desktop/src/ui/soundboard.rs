@@ -1,5 +1,6 @@
 use super::components::scale::SnapshotScale;
 use crate::Submit;
+use crate::i18n::{tr, tr_args};
 use adw::prelude::*;
 use openwave_core::{
     model::*,
@@ -612,7 +613,7 @@ impl SoundboardWindow {
         snapshot: Arc<AppSnapshot>,
     ) -> Rc<Self> {
         let window = adw::Window::builder()
-            .title("Soundboard — OpenWave")
+            .title(tr("soundboard-window-title"))
             .transient_for(parent)
             .default_width(620)
             .default_height(520)
@@ -623,17 +624,17 @@ impl SoundboardWindow {
             window.set_application(Some(&app));
         }
         let header = adw::HeaderBar::new();
-        header.set_title_widget(Some(&adw::WindowTitle::new("Soundboard", "")));
-        let import = gtk::Button::with_label("Import sound…");
+        header.set_title_widget(Some(&adw::WindowTitle::new(&tr("soundboard-title"), "")));
+        let import = gtk::Button::with_label(&tr("soundboard-import"));
         import.add_css_class("suggested-action");
         import.set_widget_name("soundboard-import");
         header.pack_start(&import);
-        let stop = gtk::Button::with_label("Stop all");
+        let stop = gtk::Button::with_label(&tr("soundboard-stop-all"));
         stop.set_widget_name("soundboard-stop-all");
         header.pack_end(&stop);
         let reload = gtk::Button::builder()
             .icon_name("view-refresh-symbolic")
-            .tooltip_text("Reload sound library")
+            .tooltip_text(tr("soundboard-reload"))
             .build();
         let reload_submit = submit.clone();
         reload.connect_clicked(move |_| reload_submit(AppCommand::ReloadSoundboard));
@@ -655,29 +656,25 @@ impl SoundboardWindow {
         settings.set_margin_end(20);
         settings.set_margin_bottom(16);
         let history = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let undo = gtk::Button::with_label("Undo");
+        let undo = gtk::Button::with_label(&tr("soundboard-undo"));
         undo.set_widget_name("soundboard-undo");
-        undo.set_tooltip_text(Some(
-            "Undo the last saved soundboard change; stops playback",
-        ));
-        let redo = gtk::Button::with_label("Redo");
+        undo.set_tooltip_text(Some(&tr("soundboard-undo-tooltip")));
+        let redo = gtk::Button::with_label(&tr("soundboard-redo"));
         redo.set_widget_name("soundboard-redo");
-        redo.set_tooltip_text(Some(
-            "Redo the last undone soundboard change; stops playback",
-        ));
+        redo.set_tooltip_text(Some(&tr("soundboard-redo-tooltip")));
         history.append(&undo);
         history.append(&redo);
         settings.append(&history);
         let volume_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        volume_row.append(&gtk::Label::new(Some("Soundboard volume")));
+        volume_row.append(&gtk::Label::new(Some(&tr("soundboard-volume"))));
         let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
         scale.set_hexpand(true);
         scale.set_draw_value(true);
         scale.set_digits(0);
         scale.set_widget_name("soundboard-volume");
-        scale.update_property(&[gtk::accessible::Property::Label(
-            "Soundboard volume, percent",
-        )]);
+        scale.update_property(&[gtk::accessible::Property::Label(&tr(
+            "soundboard-volume-accessible",
+        ))]);
         volume_row.append(&scale);
         settings.append(&volume_row);
         let gain = SnapshotScale::new(scale);
@@ -688,7 +685,7 @@ impl SoundboardWindow {
                 timing: EditTiming::Debounced,
             })
         });
-        let multiple = gtk::CheckButton::with_label("Play different sounds at the same time");
+        let multiple = gtk::CheckButton::with_label(&tr("soundboard-multiple"));
         multiple.set_widget_name("soundboard-multiple");
         let updating = Rc::new(Cell::new(false));
         let guard = updating.clone();
@@ -701,8 +698,7 @@ impl SoundboardWindow {
             }
         });
         settings.append(&multiple);
-        let background =
-            gtk::CheckButton::with_label("Use shortcuts while OpenWave is in the background");
+        let background = gtk::CheckButton::with_label(&tr("soundboard-background-shortcuts"));
         background.set_widget_name("soundboard-background-shortcuts");
         let background_status = gtk::Label::builder()
             .wrap(true)
@@ -821,9 +817,11 @@ impl SoundboardWindow {
         if self.chooser_open.replace(true) {
             return;
         }
-        let chooser = gtk::FileDialog::builder().title("Import sound").build();
+        let chooser = gtk::FileDialog::builder()
+            .title(tr("soundboard-import-title"))
+            .build();
         let filter = gtk::FileFilter::new();
-        filter.set_name(Some("Audio files (up to 50 MB)"));
+        filter.set_name(Some(&tr("soundboard-audio-filter")));
         for suffix in ["wav", "mp3", "ogg", "m4a", "aac", "flac", "wma"] {
             filter.add_suffix(suffix);
         }
@@ -846,14 +844,14 @@ impl SoundboardWindow {
             match result {
                 Ok(file) => {
                     let Some(source) = file.path() else {
-                        view.status
-                            .set_text("Choose an audio file stored on this computer.");
+                        view.status.set_text(&tr("soundboard-choose-local-audio"));
                         return;
                     };
                     let name = source
                         .file_stem()
                         .and_then(|value| value.to_str())
-                        .unwrap_or("Imported sound")
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| tr("soundboard-imported-sound"))
                         .chars()
                         .take(256)
                         .collect();
@@ -866,9 +864,10 @@ impl SoundboardWindow {
                 Err(error)
                     if error.matches(gtk::DialogError::Dismissed)
                         || error.matches(gtk::DialogError::Cancelled) => {}
-                Err(error) => view
-                    .status
-                    .set_text(&format!("Could not open the file chooser: {error}")),
+                Err(error) => view.status.set_text(&tr_args(
+                    "soundboard-file-chooser-failed",
+                    &[("error", &error.to_string())],
+                )),
             }
         });
     }
@@ -877,10 +876,13 @@ impl SoundboardWindow {
             return;
         }
         let chooser = gtk::FileDialog::builder()
-            .title(format!("Choose image for {}", expected.name))
+            .title(tr_args(
+                "soundboard-image-title",
+                &[("name", &expected.name)],
+            ))
             .build();
         let filter = gtk::FileFilter::new();
-        filter.set_name(Some("Images (PNG, JPEG, WebP or GIF, up to 8 MiB)"));
+        filter.set_name(Some(&tr("soundboard-image-filter")));
         for suffix in ["png", "jpg", "jpeg", "webp", "gif"] {
             filter.add_suffix(suffix);
         }
@@ -900,8 +902,7 @@ impl SoundboardWindow {
             match result {
                 Ok(file) => {
                     let Some(source) = file.path() else {
-                        view.status
-                            .set_text("Choose an image stored on this computer.");
+                        view.status.set_text(&tr("soundboard-choose-local-image"));
                         return;
                     };
                     (view.submit)(AppCommand::SetSoundArtwork { expected, source });
@@ -909,9 +910,10 @@ impl SoundboardWindow {
                 Err(error)
                     if error.matches(gtk::DialogError::Dismissed)
                         || error.matches(gtk::DialogError::Cancelled) => {}
-                Err(error) => view
-                    .status
-                    .set_text(&format!("Could not choose the sound image: {error}")),
+                Err(error) => view.status.set_text(&tr_args(
+                    "soundboard-image-chooser-failed",
+                    &[("error", &error.to_string())],
+                )),
             }
         });
     }
@@ -954,7 +956,7 @@ impl SoundboardWindow {
         );
         self.body.set_sensitive(active);
         let Some(library) = snapshot.soundboard.known() else {
-            self.status.set_text("The sound library could not be loaded. Repair the library file, then use Reload sound library.");
+            self.status.set_text(&tr("soundboard-library-unavailable"));
             self.body.set_sensitive(false);
             return;
         };
@@ -972,23 +974,26 @@ impl SoundboardWindow {
                 .sounds
                 .iter()
                 .find(|sound| &sound.id == id)
-                .map_or("sound", |sound| sound.name.as_str());
-            format!("Loading {name}? Stop all cancels this load.")
+                .map_or_else(
+                    || tr("soundboard-sound-fallback"),
+                    |sound| sound.name.clone(),
+                );
+            tr_args("soundboard-loading", &[("name", &name)])
         } else if let Some(issue) = issue {
             issue.message.clone()
         } else if snapshot.soundboard_import.is_some() {
-            "Importing sound?".into()
+            tr("soundboard-importing")
         } else if snapshot.soundboard_artwork_import.is_some() {
-            "Importing sound image…".into()
+            tr("soundboard-importing-image")
         } else if !available {
-            "Choose an available app channel for playback. Add an app source in the mixer if needed.".into()
+            tr("soundboard-no-output")
         } else if snapshot.soundboard_voices > 0 {
-            format!(
-                "Active sounds: {}. Use the mixer to choose which mixes hear them.",
-                snapshot.soundboard_voices
+            tr_args(
+                "soundboard-active",
+                &[("count", &snapshot.soundboard_voices.to_string())],
             )
         } else {
-            "Sounds play through the selected channel. Use the mixer to choose which mixes hear them.".into()
+            tr("soundboard-idle")
         };
         self.status.set_text(&message);
         let can_play = available && snapshot.soundboard_loading.is_none();
@@ -1015,8 +1020,9 @@ impl SoundboardWindow {
             self.body.remove(&child);
         }
         let output_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        output_row.append(&gtk::Label::new(Some("Output channel")));
-        let names: Vec<_> = std::iter::once("Choose a channel")
+        output_row.append(&gtk::Label::new(Some(&tr("soundboard-output"))));
+        let none = tr("soundboard-output-none");
+        let names: Vec<_> = std::iter::once(none.as_str())
             .chain(sources.iter().map(|(_, name)| name.as_str()))
             .collect();
         let output = gtk::DropDown::from_strings(&names);
@@ -1044,7 +1050,7 @@ impl SoundboardWindow {
         });
         output_row.append(&output);
         self.body.append(&output_row);
-        let new_category = gtk::Button::with_label("New category");
+        let new_category = gtk::Button::with_label(&tr("soundboard-new-category"));
         new_category.set_halign(gtk::Align::Start);
         new_category.set_widget_name("soundboard-new-category");
         let (submit, parent) = (self.submit.clone(), self.window.downgrade());
@@ -1057,7 +1063,7 @@ impl SoundboardWindow {
         if !library.categories.is_empty() {
             let group = adw::PreferencesGroup::new();
             let categories = adw::ExpanderRow::builder()
-                .title("Manage categories")
+                .title(tr("soundboard-manage-categories"))
                 .build();
             for (index, category) in library.categories.iter().enumerate() {
                 // Apply the label mode before the user text. Builder property
@@ -1066,9 +1072,10 @@ impl SoundboardWindow {
                 let row = adw::ActionRow::new();
                 row.set_use_markup(false);
                 row.set_title(&category.name);
-                for (direction, icon, enabled, before) in [
+                for (direction, label, icon, enabled, before) in [
                     (
                         "up",
+                        "soundboard-category-move-up",
                         "go-up-symbolic",
                         index > 0,
                         index
@@ -1077,6 +1084,7 @@ impl SoundboardWindow {
                     ),
                     (
                         "down",
+                        "soundboard-category-move-down",
                         "go-down-symbolic",
                         index + 1 < library.categories.len(),
                         library.categories.get(index + 2).map(|c| c.id.clone()),
@@ -1086,15 +1094,15 @@ impl SoundboardWindow {
                         .icon_name(icon)
                         .valign(gtk::Align::Center)
                         .sensitive(enabled)
-                        .tooltip_text(format!("Move {} {direction}", category.name))
+                        .tooltip_text(tr_args(label, &[("name", &category.name)]))
                         .build();
                     button.set_widget_name(&format!(
                         "soundboard-category-{direction}-{}",
                         category.id
                     ));
-                    button.update_property(&[gtk::accessible::Property::Label(&format!(
-                        "Move {} {direction}",
-                        category.name
+                    button.update_property(&[gtk::accessible::Property::Label(&tr_args(
+                        label,
+                        &[("name", &category.name)],
                     ))]);
                     let (submit, id) = (self.submit.clone(), category.id.clone());
                     button.connect_clicked(move |_| {
@@ -1108,11 +1116,14 @@ impl SoundboardWindow {
                 let rename = gtk::Button::builder()
                     .icon_name("document-edit-symbolic")
                     .valign(gtk::Align::Center)
-                    .tooltip_text(format!("Rename {}", category.name))
+                    .tooltip_text(tr_args(
+                        "soundboard-category-rename",
+                        &[("name", &category.name)],
+                    ))
                     .build();
-                rename.update_property(&[gtk::accessible::Property::Label(&format!(
-                    "Rename {}",
-                    category.name
+                rename.update_property(&[gtk::accessible::Property::Label(&tr_args(
+                    "soundboard-category-rename",
+                    &[("name", &category.name)],
                 ))]);
                 let (submit, expected, parent) = (
                     self.submit.clone(),
@@ -1132,11 +1143,14 @@ impl SoundboardWindow {
                 let remove = gtk::Button::builder()
                     .icon_name("user-trash-symbolic")
                     .valign(gtk::Align::Center)
-                    .tooltip_text(format!("Remove {}", category.name))
+                    .tooltip_text(tr_args(
+                        "soundboard-category-remove",
+                        &[("name", &category.name)],
+                    ))
                     .build();
-                remove.update_property(&[gtk::accessible::Property::Label(&format!(
-                    "Remove {}",
-                    category.name
+                remove.update_property(&[gtk::accessible::Property::Label(&tr_args(
+                    "soundboard-category-remove",
+                    &[("name", &category.name)],
                 ))]);
                 let (submit, expected, parent) = (
                     self.submit.clone(),
@@ -1148,11 +1162,14 @@ impl SoundboardWindow {
                         return;
                     };
                     let dialog = adw::AlertDialog::builder()
-                        .heading(format!("Remove {}?", expected.name))
-                        .body("Its sounds will stay in your library as Uncategorized.")
+                        .heading(tr_args(
+                            "soundboard-remove-heading",
+                            &[("name", &expected.name)],
+                        ))
+                        .body(tr("soundboard-category-remove-body"))
                         .build();
-                    dialog.add_response("cancel", "Cancel");
-                    dialog.add_response("remove", "Remove category");
+                    dialog.add_response("cancel", &tr("soundboard-cancel"));
+                    dialog.add_response("remove", &tr("soundboard-category-remove-confirm"));
                     dialog.set_default_response(Some("cancel"));
                     dialog.set_close_response("cancel");
                     dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
@@ -1173,13 +1190,13 @@ impl SoundboardWindow {
             self.body.append(&group);
         }
         if let Some(import) = snapshot.soundboard_import {
-            let cancel = gtk::Button::with_label("Cancel import");
+            let cancel = gtk::Button::with_label(&tr("soundboard-cancel-import"));
             let submit = self.submit.clone();
             cancel.connect_clicked(move |_| submit(AppCommand::CancelSoundImport { import }));
             self.body.append(&cancel);
         }
         if let Some(import) = snapshot.soundboard_artwork_import {
-            let cancel = gtk::Button::with_label("Cancel image import");
+            let cancel = gtk::Button::with_label(&tr("soundboard-cancel-image-import"));
             cancel.set_widget_name("soundboard-cancel-image");
             let submit = self.submit.clone();
             cancel.connect_clicked(move |_| submit(AppCommand::CancelSoundArtwork { import }));
@@ -1188,8 +1205,8 @@ impl SoundboardWindow {
         if library.sounds.is_empty() {
             let empty = adw::StatusPage::builder()
                 .icon_name("audio-x-generic-symbolic")
-                .title("Your sounds, ready to play")
-                .description("Import WAV, MP3, OGG, M4A, AAC, FLAC or WMA files up to 50 MB each.")
+                .title(tr("soundboard-empty-title"))
+                .description(tr("soundboard-empty-description"))
                 .build();
             self.body.append(&empty);
         }
@@ -1207,15 +1224,17 @@ impl SoundboardWindow {
             .chain(std::iter::once(None))
         {
             let id = category.map(|category| category.id.as_str());
+            let category_name = category.map_or_else(
+                || tr("soundboard-uncategorized"),
+                |category| category.name.clone(),
+            );
             let Some(sounds) = members.remove(&id) else {
                 continue;
             };
             let group = adw::PreferencesGroup::builder()
                 // PreferencesGroup always interprets its heading as markup.
                 // Escape only this presentation boundary, never library names.
-                .title(glib::markup_escape_text(
-                    category.map_or("Uncategorized", |category| category.name.as_str()),
-                ))
+                .title(glib::markup_escape_text(&category_name))
                 .build();
             group.set_widget_name(&format!(
                 "soundboard-group-{}",
@@ -1223,7 +1242,7 @@ impl SoundboardWindow {
             ));
             let shuffle = gtk::Button::builder()
                 .icon_name("media-playlist-shuffle-symbolic")
-                .tooltip_text("Play a random sound from this category")
+                .tooltip_text(tr("soundboard-shuffle-tooltip"))
                 .sensitive(can_play)
                 .build();
             self.play_controls.borrow_mut().push(shuffle.clone());
@@ -1231,9 +1250,9 @@ impl SoundboardWindow {
                 "soundboard-shuffle-{}",
                 id.unwrap_or("uncategorized")
             ));
-            shuffle.update_property(&[gtk::accessible::Property::Label(&format!(
-                "Shuffle {}",
-                category.map_or("Uncategorized", |category| category.name.as_str())
+            shuffle.update_property(&[gtk::accessible::Property::Label(&tr_args(
+                "soundboard-shuffle",
+                &[("name", &category_name)],
             ))]);
             let (submit, category_id) = (self.submit.clone(), id.map(str::to_owned));
             shuffle.connect_clicked(move |_| {
@@ -1249,9 +1268,15 @@ impl SoundboardWindow {
                 let row = adw::ActionRow::new();
                 row.set_use_markup(false);
                 row.set_title(&sound.name);
-                row.set_subtitle(&format!(
-                    "{:.1} seconds",
-                    (sound.playback.end - sound.playback.start) as f64 / 48000.0
+                row.set_subtitle(&tr_args(
+                    "soundboard-duration",
+                    &[(
+                        "seconds",
+                        &format!(
+                            "{:.1}",
+                            (sound.playback.end - sound.playback.start) as f64 / 48000.0
+                        ),
+                    )],
                 ));
                 row.set_widget_name(&format!("soundboard-row-{}", sound.id));
                 self.artwork.add(&row, sound);
@@ -1259,8 +1284,14 @@ impl SoundboardWindow {
                     sound.id.clone(),
                     (row.clone(), row.subtitle().unwrap().to_string()),
                 );
+                let mode_labels = [
+                    tr("soundboard-mode-play-stop"),
+                    tr("soundboard-mode-restart"),
+                    tr("soundboard-mode-overlap"),
+                    tr("soundboard-mode-loop"),
+                ];
                 let modes =
-                    gtk::DropDown::from_strings(&["Play / stop", "Restart", "Overlap", "Loop"]);
+                    gtk::DropDown::from_strings(&mode_labels.each_ref().map(String::as_str));
                 modes.set_valign(gtk::Align::Center);
                 let options = [
                     PlaybackMode::PlayStop,
@@ -1274,7 +1305,7 @@ impl SoundboardWindow {
                         .position(|mode| *mode == sound.playback.mode)
                         .unwrap() as u32,
                 );
-                modes.set_tooltip_text(Some("Playback behavior"));
+                modes.set_tooltip_text(Some(&tr("soundboard-mode-tooltip")));
                 let (submit, expected, id) =
                     (self.submit.clone(), library.clone(), sound.id.clone());
                 modes.connect_selected_notify(move |dropdown| {
@@ -1294,11 +1325,11 @@ impl SoundboardWindow {
                 let edit = gtk::Button::builder()
                     .icon_name("document-edit-symbolic")
                     .valign(gtk::Align::Center)
-                    .tooltip_text(format!("Edit {}", sound.name))
+                    .tooltip_text(tr_args("soundboard-sound-edit", &[("name", &sound.name)]))
                     .build();
-                edit.update_property(&[gtk::accessible::Property::Label(&format!(
-                    "Edit {}",
-                    sound.name
+                edit.update_property(&[gtk::accessible::Property::Label(&tr_args(
+                    "soundboard-sound-edit",
+                    &[("name", &sound.name)],
                 ))]);
                 edit.set_widget_name(&format!("soundboard-edit-{}", sound.id));
                 let (submit, edit_sound, parent) =
@@ -1325,13 +1356,13 @@ impl SoundboardWindow {
                     .icon_name("media-playback-start-symbolic")
                     .valign(gtk::Align::Center)
                     .sensitive(can_play)
-                    .tooltip_text(format!("Play {}", sound.name))
+                    .tooltip_text(tr_args("soundboard-sound-play", &[("name", &sound.name)]))
                     .build();
                 self.play_controls.borrow_mut().push(play.clone());
                 play.set_widget_name(&format!("soundboard-play-{}", sound.id));
-                play.update_property(&[gtk::accessible::Property::Label(&format!(
-                    "Play {}",
-                    sound.name
+                play.update_property(&[gtk::accessible::Property::Label(&tr_args(
+                    "soundboard-sound-play",
+                    &[("name", &sound.name)],
                 ))]);
                 let (submit, id) = (self.submit.clone(), sound.id.clone());
                 play.connect_clicked(move |_| submit(AppCommand::PlaySound { sound: id.clone() }));
@@ -1339,12 +1370,12 @@ impl SoundboardWindow {
                 let stop = gtk::Button::builder()
                     .icon_name("media-playback-stop-symbolic")
                     .valign(gtk::Align::Center)
-                    .tooltip_text(format!("Stop {}", sound.name))
+                    .tooltip_text(tr_args("soundboard-sound-stop", &[("name", &sound.name)]))
                     .build();
                 stop.set_widget_name(&format!("soundboard-stop-{}", sound.id));
-                stop.update_property(&[gtk::accessible::Property::Label(&format!(
-                    "Stop {}",
-                    sound.name
+                stop.update_property(&[gtk::accessible::Property::Label(&tr_args(
+                    "soundboard-sound-stop",
+                    &[("name", &sound.name)],
                 ))]);
                 let (submit, id) = (self.submit.clone(), sound.id.clone());
                 stop.connect_clicked(move |_| submit(AppCommand::StopSound { sound: id.clone() }));
@@ -1361,11 +1392,11 @@ impl SoundboardWindow {
                 });
                 actions.add_action(&choose_image);
                 menu.append(
-                    Some(if sound.image.is_some() {
-                        "Change image…"
+                    Some(&tr(if sound.image.is_some() {
+                        "soundboard-image-change"
                     } else {
-                        "Choose image…"
-                    }),
+                        "soundboard-image-choose"
+                    })),
                     Some("sound.choose-image"),
                 );
                 let clear_image = gio::SimpleAction::new("clear-image", None);
@@ -1379,17 +1410,20 @@ impl SoundboardWindow {
                     })
                 });
                 actions.add_action(&clear_image);
-                menu.append(Some("Remove image"), Some("sound.clear-image"));
+                menu.append(
+                    Some(&tr("soundboard-image-remove")),
+                    Some("sound.clear-image"),
+                );
                 for (name, label, enabled, before) in [
                     (
                         "up",
-                        "Move up",
+                        "soundboard-sound-move-up",
                         index > 0,
                         index.checked_sub(1).map(|i| sounds[i].id.clone()),
                     ),
                     (
                         "down",
-                        "Move down",
+                        "soundboard-sound-move-down",
                         index + 1 < sounds.len(),
                         sounds.get(index + 2).map(|sound| sound.id.clone()),
                     ),
@@ -1409,38 +1443,49 @@ impl SoundboardWindow {
                         })
                     });
                     actions.add_action(&action);
-                    menu.append(Some(label), Some(&format!("sound.{name}")));
+                    menu.append(Some(&tr(label)), Some(&format!("sound.{name}")));
                 }
                 let more = gtk::MenuButton::builder()
                     .icon_name("view-more-symbolic")
                     .menu_model(&menu)
                     .valign(gtk::Align::Center)
-                    .tooltip_text(format!("More actions for {}", sound.name))
+                    .tooltip_text(tr_args("soundboard-sound-more", &[("name", &sound.name)]))
                     .build();
                 more.set_widget_name(&format!("soundboard-arrange-{}", sound.id));
                 let remove = gio::SimpleAction::new("remove", None);
                 let (submit, expected, parent) =
                     (self.submit.clone(), sound.clone(), self.window.downgrade());
                 remove.connect_activate(move |_, _| {
-                    let Some(parent) = parent.upgrade() else { return; };
-                    let dialog = adw::AlertDialog::builder().heading(format!("Remove {}?", expected.name))
-                        .body("This removes the sound from your library and stops its playback. You can import the original file again.").build();
-                    dialog.add_response("cancel", "Cancel");
-                    dialog.add_response("remove", "Remove sound");
+                    let Some(parent) = parent.upgrade() else {
+                        return;
+                    };
+                    let dialog = adw::AlertDialog::builder()
+                        .heading(tr_args(
+                            "soundboard-remove-heading",
+                            &[("name", &expected.name)],
+                        ))
+                        .body(tr("soundboard-sound-remove-body"))
+                        .build();
+                    dialog.add_response("cancel", &tr("soundboard-cancel"));
+                    dialog.add_response("remove", &tr("soundboard-sound-remove-confirm"));
                     dialog.set_default_response(Some("cancel"));
                     dialog.set_close_response("cancel");
                     dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
                     let (submit, expected) = (submit.clone(), expected.clone());
                     dialog.connect_response(None, move |_, response| {
-                        if response == "remove" { submit(AppCommand::RemoveSound { expected: expected.clone() }); }
+                        if response == "remove" {
+                            submit(AppCommand::RemoveSound {
+                                expected: expected.clone(),
+                            });
+                        }
                     });
                     dialog.present(Some(&parent));
                 });
                 actions.add_action(&remove);
-                menu.append(Some("Remove sound…"), Some("sound.remove"));
-                more.update_property(&[gtk::accessible::Property::Label(&format!(
-                    "More actions for {}",
-                    sound.name
+                menu.append(Some(&tr("soundboard-sound-remove")), Some("sound.remove"));
+                more.update_property(&[gtk::accessible::Property::Label(&tr_args(
+                    "soundboard-sound-more",
+                    &[("name", &sound.name)],
                 ))]);
                 more.insert_action_group("sound", Some(&actions));
                 row.add_suffix(&more);
@@ -1475,9 +1520,22 @@ impl SoundboardWindow {
                 let elapsed = voice.position.saturating_sub(voice.start) as f64 / 48000.0;
                 let duration = voice.end.saturating_sub(voice.start) as f64 / 48000.0;
                 let text = if count > 1 {
-                    format!("{elapsed:.1} / {duration:.1} seconds · {count} voices")
+                    tr_args(
+                        "soundboard-progress-voices",
+                        &[
+                            ("elapsed", &format!("{elapsed:.1}")),
+                            ("duration", &format!("{duration:.1}")),
+                            ("count", &count.to_string()),
+                        ],
+                    )
                 } else {
-                    format!("{elapsed:.1} / {duration:.1} seconds")
+                    tr_args(
+                        "soundboard-progress",
+                        &[
+                            ("elapsed", &format!("{elapsed:.1}")),
+                            ("duration", &format!("{duration:.1}")),
+                        ],
+                    )
                 };
                 if row.subtitle().as_deref() != Some(text.as_str()) {
                     row.set_subtitle(&text);

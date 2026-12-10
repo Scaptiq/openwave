@@ -1,5 +1,6 @@
 use super::components::editor::{action, cancel, navigation_dialog, page};
 use crate::Submit;
+use crate::i18n::tr;
 use adw::prelude::*;
 use openwave_core::{
     model::{OperationError, Result},
@@ -22,19 +23,28 @@ pub(super) fn edit_category(
     expected: Option<Category>,
     submit: Submit,
 ) -> adw::Dialog {
-    let title = if expected.is_some() {
-        "Rename category"
+    let title = tr(if expected.is_some() {
+        "soundboard-rename-category"
     } else {
-        "New category"
-    };
-    let (dialog, navigation) = navigation_dialog(title, 420, 240);
-    let (page, header, body) = page(title);
+        "soundboard-new-category"
+    });
+    let (dialog, navigation) = navigation_dialog(&title, 420, 240);
+    let (page, header, body) = page(&title);
     cancel(&header, &dialog);
-    let create = action(&header, if expected.is_some() { "Save" } else { "Create" });
+    let create = action(
+        &header,
+        &tr(if expected.is_some() {
+            "soundboard-save"
+        } else {
+            "soundboard-create"
+        }),
+    );
     create.set_widget_name("soundboard-create-category");
     create.set_sensitive(expected.is_some());
     let group = adw::PreferencesGroup::new();
-    let name = adw::EntryRow::builder().title("Name").build();
+    let name = adw::EntryRow::builder()
+        .title(tr("soundboard-name"))
+        .build();
     if let Some(category) = &expected {
         name.set_text(&category.name);
     }
@@ -52,7 +62,7 @@ pub(super) fn edit_category(
         if let Some(create) = weak_create.upgrade() {
             create.set_sensitive(valid);
         }
-        feedback.set_text("Shorten the category name.");
+        feedback.set_text(&tr("soundboard-category-name-too-long"));
         feedback.set_visible(text.len() > 256);
     });
     let weak = dialog.downgrade();
@@ -108,19 +118,15 @@ impl Form {
             .as_ref()
             .is_some_and(|shortcut| self.other_shortcuts.contains(shortcut))
         {
-            return Err(OperationError::invalid(
-                "This shortcut is already assigned to another sound.",
-            ));
+            return Err(OperationError::invalid(tr("soundboard-shortcut-taken")));
         }
         sound.category = self
             .category_ids
             .get(self.category.selected() as usize)
-            .ok_or_else(|| OperationError::invalid("Choose a category"))?
+            .ok_or_else(|| OperationError::invalid(tr("soundboard-choose-category")))?
             .clone();
         if sound.name.is_empty() || sound.name.len() > 256 || sound.name.contains('\0') {
-            return Err(OperationError::invalid(
-                "Enter a name. If the name is long, shorten it.",
-            ));
+            return Err(OperationError::invalid(tr("soundboard-name-invalid")));
         }
         sound.playback.start = (self.start.value() * 48000.0).round() as usize;
         sound.playback.end = (self.end.value() * 48000.0).round() as usize;
@@ -131,9 +137,10 @@ impl Form {
         if self.gain.changed.get() {
             sound.playback.gain = (self.gain.value() / 100.0) as f32;
         }
-        sound.playback.validate_frames(sound.frames).map_err(|_| OperationError::invalid(
-            "End must be after start, within the sound. Each fade must fit inside the selected range."
-        ))?;
+        sound
+            .playback
+            .validate_frames(sound.frames)
+            .map_err(|_| OperationError::invalid(tr("soundboard-range-invalid")))?;
         Ok(sound)
     }
 }
@@ -178,20 +185,21 @@ pub(super) fn edit(
     submit: Submit,
     snapshots: Option<super::soundboard_waveform::SnapshotReader>,
 ) -> adw::Dialog {
-    let (dialog, navigation) = navigation_dialog("Edit sound", 480, 620);
-    let (page, header, body) = page("Edit sound");
+    let title = tr("soundboard-edit-sound");
+    let (dialog, navigation) = navigation_dialog(&title, 480, 620);
+    let (page, header, body) = page(&title);
     cancel(&header, &dialog);
-    let save = action(&header, "Save");
+    let save = action(&header, &tr("soundboard-save"));
     save.set_widget_name("soundboard-save-edit");
     let details = adw::PreferencesGroup::new();
     let name = adw::EntryRow::builder()
-        .title("Name")
+        .title(tr("soundboard-name"))
         .text(&sound.name)
         .build();
     name.set_widget_name("soundboard-edit-name");
     details.add(&name);
     let mut category_ids = vec![None];
-    let mut labels = vec!["Uncategorized".to_owned()];
+    let mut labels = vec![tr("soundboard-uncategorized")];
     for category in categories {
         category_ids.push(Some(category.id.clone()));
         labels.push(category.name.clone());
@@ -200,10 +208,10 @@ pub(super) fn edit(
     // controller validates it against the current library when Save is used.
     if !category_ids.contains(&sound.category) {
         category_ids.push(sound.category.clone());
-        labels.push("Unavailable category".into());
+        labels.push(tr("soundboard-category-unavailable"));
     }
     let category = adw::ComboRow::builder()
-        .title("Category")
+        .title(tr("soundboard-category"))
         .model(&gtk::StringList::new(
             &labels.iter().map(String::as_str).collect::<Vec<_>>(),
         ))
@@ -217,12 +225,12 @@ pub(super) fn edit(
     category.set_widget_name("soundboard-edit-category");
     details.add(&category);
     let shortcut = adw::EntryRow::builder()
-        .title("Shortcut")
+        .title(tr("soundboard-shortcut"))
         .text(sound.shortcut.as_deref().unwrap_or(""))
         .build();
     shortcut.set_widget_name("soundboard-edit-shortcut");
     details.add(&shortcut);
-    details.set_description(Some("Shortcuts work while OpenWave is active. Use &lt;Control&gt;F8 or F8, for example. Leave empty to remove."));
+    details.set_description(Some(&tr("soundboard-shortcut-help")));
     let other_shortcuts = sounds
         .iter()
         .filter(|other| other.id != sound.id)
@@ -230,10 +238,12 @@ pub(super) fn edit(
         .filter_map(|shortcut| crate::sound_shortcuts::normalize(shortcut).ok().flatten())
         .collect();
     body.append(&details);
-    let level = adw::PreferencesGroup::builder().title("Volume").build();
+    let level = adw::PreferencesGroup::builder()
+        .title(tr("soundboard-volume-group"))
+        .build();
     let gain = number(
         &level,
-        "Volume (%)",
+        &tr("soundboard-volume-percent"),
         "soundboard-edit-gain",
         sound.playback.gain as f64 * 100.0,
         100.0,
@@ -242,13 +252,13 @@ pub(super) fn edit(
     );
     body.append(&level);
     let trim = adw::PreferencesGroup::builder()
-        .title("Playback range")
-        .description("Times are measured from the beginning of the sound.")
+        .title(tr("soundboard-range"))
+        .description(tr("soundboard-range-description"))
         .build();
     let duration = sound.frames as f64 / 48000.0;
     let start = number(
         &trim,
-        "Start (seconds)",
+        &tr("soundboard-start"),
         "soundboard-edit-start",
         sound.playback.start as f64 / 48000.0,
         duration,
@@ -257,7 +267,7 @@ pub(super) fn edit(
     );
     let end = number(
         &trim,
-        "End (seconds)",
+        &tr("soundboard-end"),
         "soundboard-edit-end",
         sound.playback.end as f64 / 48000.0,
         duration,
@@ -266,14 +276,12 @@ pub(super) fn edit(
     );
     body.append(&trim);
     let fades = adw::PreferencesGroup::builder()
-        .title("Fades")
-        .description(
-            "Fade from silence at the start and to silence at the end of the selected range.",
-        )
+        .title(tr("soundboard-fades"))
+        .description(tr("soundboard-fades-description"))
         .build();
     let fade_in = number(
         &fades,
-        "Fade in (seconds)",
+        &tr("soundboard-fade-in"),
         "soundboard-edit-fade-in",
         sound.playback.fade_in as f64 / 48000.0,
         duration,
@@ -282,7 +290,7 @@ pub(super) fn edit(
     );
     let fade_out = number(
         &fades,
-        "Fade out (seconds)",
+        &tr("soundboard-fade-out"),
         "soundboard-edit-fade-out",
         sound.playback.fade_out as f64 / 48000.0,
         duration,
@@ -292,7 +300,11 @@ pub(super) fn edit(
     body.append(&fades);
     let feedback = gtk::Label::builder().wrap(true).xalign(0.0).build();
     body.append(&feedback);
-    let hint = gtk::Label::builder().label("Changes apply the next time this sound starts. The original audio file stays unchanged.").wrap(true).xalign(0.0).build();
+    let hint = gtk::Label::builder()
+        .label(tr("soundboard-edit-hint"))
+        .wrap(true)
+        .xalign(0.0)
+        .build();
     hint.add_css_class("dim-label");
     body.append(&hint);
     let form = Rc::new(Form {

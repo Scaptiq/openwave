@@ -1,3 +1,4 @@
+use crate::i18n::{tr, tr_args};
 use adw::prelude::*;
 use openwave_core::model::{AppSnapshot, Lifecycle};
 use openwave_runtime::controller::AppCommand;
@@ -54,13 +55,13 @@ impl Images {
         let button = gtk::Button::builder()
             .child(&image)
             .valign(gtk::Align::Center)
-            .tooltip_text("Load sound image")
+            .tooltip_text(tr("soundboard-image-load"))
             .build();
         button.add_css_class("flat");
         button.set_widget_name(&format!("soundboard-image-{}", sound.id));
-        button.update_property(&[gtk::accessible::Property::Label(&format!(
-            "Reload image for {}",
-            sound.name
+        button.update_property(&[gtk::accessible::Property::Label(&tr_args(
+            "soundboard-image-reload-for",
+            &[("name", &sound.name)],
         ))]);
         let key = (sound.id.clone(), hash.clone());
         let weak = Rc::downgrade(&self.0);
@@ -136,7 +137,7 @@ impl State {
                 let key = key.clone();
                 self.cache.retain(|(cached, _)| cached != &key);
                 self.cache
-                    .push_back((key, Err("Image loading timed out".into())));
+                    .push_back((key, Err(tr("soundboard-image-timeout").into())));
                 while self.cache.len() > 64 {
                     self.cache.pop_front();
                 }
@@ -194,7 +195,7 @@ impl State {
                 match &cached.1 {
                     Ok(texture) => {
                         image.set_paintable(Some(texture));
-                        button.set_tooltip_text(Some("Reload sound image"));
+                        button.set_tooltip_text(Some(&tr("soundboard-image-reload")));
                         self.displayed
                             .retain(|weak| weak.upgrade().is_some_and(|old| old != image));
                         self.displayed.push_back(image.downgrade());
@@ -208,8 +209,9 @@ impl State {
                     }
                     Err(error) => {
                         image.set_icon_name(Some("image-missing-symbolic"));
-                        button.set_tooltip_text(Some(&format!(
-                            "Image unavailable: {error}. Click to retry."
+                        button.set_tooltip_text(Some(&tr_args(
+                            "soundboard-image-unavailable",
+                            &[("error", &error.to_string())],
                         )));
                     }
                 }
@@ -217,7 +219,7 @@ impl State {
             } else if self.pending.is_none() {
                 let key = entry.key.clone();
                 let request = glib::uuid_string_random().to_string();
-                button.set_tooltip_text(Some("Loading sound image…"));
+                button.set_tooltip_text(Some(&tr("soundboard-image-loading")));
                 self.pending = Some((request.clone(), key.clone()));
                 self.pending_since = Some(Instant::now());
                 (self.submit)(AppCommand::RequestSoundArtwork {
