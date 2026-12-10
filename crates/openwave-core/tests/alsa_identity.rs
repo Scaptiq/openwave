@@ -65,7 +65,7 @@ fn serial_identity_follows_unit_instead_of_recycled_card() {
     ];
     assert_eq!(device_for_capture("UNIT_A", &units), Some(original));
     assert_eq!(
-        device_for_capture("Elgato_Wave_XLR_MK.2_UNIT_A", &units),
+        device_for_capture("Elgato_Elgato_Wave_XLR_MK.2_UNIT_A", &units),
         Some(original)
     );
     assert_eq!(device_for_capture("UNIT_A", &units[..1]), None);
@@ -73,7 +73,7 @@ fn serial_identity_follows_unit_instead_of_recycled_card() {
         "",
         "UNIT",
         "UNIT_AB",
-        "Elgato_Wave_XLR_MK.2_UNIT_AB",
+        "Elgato_Elgato_Wave_XLR_MK.2_UNIT_AB",
         "Elgato_Systems_Elgato_Wave_3_UNIT_A",
     ] {
         assert_eq!(device_for_capture(serial, &units), None);
@@ -93,7 +93,7 @@ fn absent_disconnected_and_duplicate_serials_never_authorize_a_target() {
     };
     assert_eq!(device_for_capture("UNIT_A", &[original, duplicate]), None);
     assert_eq!(
-        device_for_capture("Elgato_Wave_XLR_MK.2_UNIT_A", &[original, duplicate]),
+        device_for_capture("Elgato_Elgato_Wave_XLR_MK.2_UNIT_A", &[original, duplicate]),
         None
     );
     assert_eq!(
@@ -122,11 +122,11 @@ fn absent_disconnected_and_duplicate_serials_never_authorize_a_target() {
     };
     assert_eq!(device_for_capture("UNIT_A", &[original, other_model]), None);
     assert_eq!(
-        device_for_capture("Elgato_Wave_XLR_MK.2_UNIT_A", &[other_model]),
+        device_for_capture("Elgato_Elgato_Wave_XLR_MK.2_UNIT_A", &[other_model]),
         None
     );
     assert_eq!(
-        device_for_capture("Elgato_Wave_XLR_MK.2_UNIT_A", &[original, other_model]),
+        device_for_capture("Elgato_Elgato_Wave_XLR_MK.2_UNIT_A", &[original, other_model]),
         Some(original.unit)
     );
     let dock = ConnectedIdentity {

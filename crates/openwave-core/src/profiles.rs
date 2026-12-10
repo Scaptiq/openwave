@@ -181,7 +181,7 @@ pub static PROFILES: [DeviceProfile; 4] = [
         gain_scale: 1,
         hp_scale: 4,
         mix_max: 200,
-        capture_serial_prefix: "Elgato_Wave_XLR_MK.2_",
+        capture_serial_prefix: "Elgato_Elgato_Wave_XLR_MK.2_",
         sync_alsa_mute: false,
         sync_alsa_hp: false,
         sync_alsa_gain: false,

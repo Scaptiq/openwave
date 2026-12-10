@@ -448,7 +448,7 @@ struct ApplicationChoice {
     active: bool,
 }
 
-fn application_names(stream: &StreamSnapshot) -> [&str; 4] {
+pub(crate) fn application_names(stream: &StreamSnapshot) -> [&str; 4] {
     [
         &stream.app_name,
         &stream.node_name,
@@ -457,7 +457,7 @@ fn application_names(stream: &StreamSnapshot) -> [&str; 4] {
     ]
 }
 
-fn usable_application_rule(value: &str) -> bool {
+pub(crate) fn usable_application_rule(value: &str) -> bool {
     let name = normalize_identity(value);
     !name.is_empty()
         && !value.chars().any(char::is_control)

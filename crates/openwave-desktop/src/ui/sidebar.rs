@@ -1488,7 +1488,7 @@ mod tests {
             (
                 &second,
                 "Second microphone",
-                format!("Elgato_Wave_XLR_MK.2_{}", b.info.serial),
+                format!("Elgato_Elgato_Wave_XLR_MK.2_{}", b.info.serial),
             ),
         ]
         .into_iter()

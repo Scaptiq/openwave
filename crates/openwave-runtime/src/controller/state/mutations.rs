@@ -1687,7 +1687,21 @@ impl Controller {
             {
                 continue;
             }
-            let mut source = Source::new(capture.name.clone(), SourceKind::Device);
+            // Name the channel after the model, as Wave Link does, rather
+            // than after PipeWire's long card description.
+            let model = capture
+                .node_name
+                .strip_prefix("alsa_input.usb-")
+                .and_then(|name| {
+                    openwave_core::profiles::PROFILES
+                        .iter()
+                        .find(|profile| name.starts_with(profile.capture_serial_prefix))
+                })
+                .map(|profile| profile.display_name.to_owned());
+            let mut source = Source::new(
+                model.unwrap_or_else(|| capture.name.clone()),
+                SourceKind::Device,
+            );
             source.node_name = capture.node_name.clone();
             source.protected = true;
             if let Some(channels) = capture.channels {
@@ -1695,7 +1709,12 @@ impl Controller {
             }
             let id = source.id.clone();
             let mut sources = self.store.sources.value().clone();
-            sources.insert(id.clone(), source);
+            // The microphone leads the channel list, ahead of application channels.
+            let first_app = sources
+                .values()
+                .position(|source| source.kind != SourceKind::Device)
+                .unwrap_or(sources.len());
+            sources.shift_insert(first_app, id.clone(), source);
             if let Err(error) = self.commit_sources(sources) {
                 self.issue("sources", error);
                 continue;
