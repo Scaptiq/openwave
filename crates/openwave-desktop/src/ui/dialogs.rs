@@ -1,5 +1,5 @@
 use super::components::editor::{action, cancel, navigation_dialog, page, require_name};
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_args};
 use crate::{Submit, icons::Icons};
 use adw::prelude::*;
 use openwave_core::{
@@ -309,6 +309,7 @@ pub fn add_source(
         Devices,
         ActiveApps,
         InstalledApps,
+        Transfer,
     }
     enum Choice {
         Empty,
@@ -411,14 +412,21 @@ pub fn add_source(
                 || icons.image(choice.category.icon_name(), 28),
                 |icon| gtk::Image::from_gicon(&icon),
             );
+        let subtitle = choice
+            .transfer_from
+            .as_deref()
+            .map(|channel| tr_args("channel-transfer-from", &[("channel", channel)]))
+            .unwrap_or_default();
         add_row(
-            if choice.active {
+            if choice.transfer_from.is_some() {
+                Group::Transfer
+            } else if choice.active {
                 Group::ActiveApps
             } else {
                 Group::InstalledApps
             },
             &choice.name,
-            "",
+            &subtitle,
             image,
             choice.search.clone(),
             Choice::Create(Box::new(source)),
@@ -438,6 +446,7 @@ pub fn add_source(
             .label(tr(match current {
                 Group::Devices => "channel-create-devices",
                 Group::ActiveApps => "source-app-active-apps",
+                Group::Transfer => "channel-create-transfer",
                 _ => "channel-create-suggested-apps",
             }))
             .xalign(0.0)
@@ -529,6 +538,8 @@ struct ApplicationChoice {
     search: String,
     category: AppCategory,
     active: bool,
+    /// Name of the channel the app is bound to now; choosing it moves the app.
+    transfer_from: Option<String>,
 }
 
 pub(crate) fn application_names(stream: &StreamSnapshot) -> [&str; 4] {
@@ -592,6 +603,7 @@ fn installed_application(
         search: normalize_identity(&format!("{name} {desktop_id} {binary}")),
         category: categorize_app(name, binary),
         active: false,
+        transfer_from: None,
     })
 }
 
@@ -676,6 +688,7 @@ fn application_catalog(
             search: search.clone(),
             category,
             active: true,
+            transfer_from: None,
         });
         if editing.is_some()
             && binary_usable
@@ -688,6 +701,7 @@ fn application_catalog(
                 search,
                 category,
                 active: true,
+                transfer_from: None,
             });
         }
     }
@@ -713,6 +727,27 @@ fn application_catalog(
     });
     let mut seen = blocked_app_bindings(snapshot, editing);
     choices.retain(|choice| seen.insert(normalize_identity(&choice.binding)));
+    // Like Wave Link's "Transfer from other channel": apps bound to another
+    // channel are offered last, and choosing one moves it.
+    let mut moved = BTreeSet::new();
+    for (id, source) in &snapshot.desired.sources {
+        if Some(id) == editing || source.kind != SourceKind::App || source.is_wavecast_input() {
+            continue;
+        }
+        for binding in &source.match_app_names {
+            if !usable_application_rule(binding) || !moved.insert(normalize_identity(binding)) {
+                continue;
+            }
+            choices.push(ApplicationChoice {
+                name: binding.clone(),
+                binding: binding.clone(),
+                search: normalize_identity(&format!("{binding} {}", source.name)),
+                category: categorize_app(binding, binding),
+                active: false,
+                transfer_from: Some(source.name.clone()),
+            });
+        }
+    }
     choices
 }
 
@@ -746,9 +781,13 @@ fn append_app_choices(
             AppCategory::Game => "source-app-category-game",
             AppCategory::Other => "source-app-category-other",
         });
+        let subtitle = match &choice.transfer_from {
+            Some(channel) => tr_args("channel-transfer-from", &[("channel", channel)]),
+            None => category,
+        };
         let row = adw::ActionRow::builder()
             .title(&choice.name)
-            .subtitle(category)
+            .subtitle(subtitle)
             .use_markup(false)
             .activatable(true)
             .build();
@@ -756,20 +795,25 @@ fn append_app_choices(
         list.append(&row);
     }
 
-    let groups: Vec<_> = choices.iter().map(|choice| choice.active).collect();
+    let groups: Vec<_> = choices
+        .iter()
+        .map(|choice| match (&choice.transfer_from, choice.active) {
+            (Some(_), _) => "channel-create-transfer",
+            (None, true) => "source-app-active-apps",
+            (None, false) => "source-app-installed-apps",
+        })
+        .collect();
     list.set_header_func(move |row, previous| {
         let group = |row: &gtk::ListBoxRow| groups.get((row.index() - i32::from(manual)) as usize);
-        let Some(active) = group(row) else { return };
-        if previous.and_then(group) == Some(active) {
+        let Some(heading_key) = group(row) else {
+            return;
+        };
+        if previous.and_then(group) == Some(heading_key) {
             row.set_header(None::<&gtk::Widget>);
         } else {
             let heading = gtk::Label::builder()
                 .accessible_role(gtk::AccessibleRole::Heading)
-                .label(tr(if *active {
-                    "source-app-active-apps"
-                } else {
-                    "source-app-installed-apps"
-                }))
+                .label(tr(heading_key))
                 .xalign(0.0)
                 .margin_start(12)
                 .margin_top(9)
@@ -1144,6 +1188,28 @@ mod tests {
                 .insert(id.clone(), source);
             assert!(blocked_app_bindings(&snapshot, None).is_empty());
         }
+    }
+
+    #[test]
+    fn apps_of_other_channels_are_offered_for_moving() {
+        let mut snapshot = AppSnapshot::default();
+        let mut chat = Source::new("Chat".into(), SourceKind::App);
+        chat.match_app_names = vec!["discord".into()];
+        let game = Source::new("Game".into(), SourceKind::App);
+        let desired = Arc::make_mut(&mut snapshot.desired);
+        desired.sources.insert(chat.id.clone(), chat.clone());
+        desired.sources.insert(game.id.clone(), game.clone());
+        let transfers = |editing| {
+            application_catalog(&snapshot, editing)
+                .into_iter()
+                .filter_map(|choice| Some((choice.binding, choice.transfer_from?)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            transfers(Some(&game.id)),
+            [("discord".to_string(), "Chat".to_string())]
+        );
+        assert!(transfers(Some(&chat.id)).is_empty());
     }
 
     #[test]

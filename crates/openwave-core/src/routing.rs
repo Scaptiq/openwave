@@ -19,6 +19,42 @@ pub fn normalize_identity(value: &str) -> String {
     caseless::default_case_fold_str(&spaced)
 }
 
+/// Like Wave Link, an app belongs to one channel. A binding that a channel
+/// gains in `after` is removed from every other app channel, so the last
+/// assignment wins and the app moves instead of being bound twice.
+pub fn move_new_app_bindings(before: &Sources, after: &mut Sources) {
+    let gained: Vec<(SourceId, String)> = after
+        .iter()
+        .filter(|(_, source)| source.kind == SourceKind::App && !source.is_wavecast_input())
+        .flat_map(|(id, source)| {
+            let old: HashSet<String> = before
+                .get(id)
+                .map(|old| {
+                    old.match_app_names
+                        .iter()
+                        .map(|n| normalize_identity(n))
+                        .collect()
+                })
+                .unwrap_or_default();
+            source
+                .match_app_names
+                .iter()
+                .map(|name| normalize_identity(name))
+                .filter(move |name| !name.is_empty() && !old.contains(name))
+                .map(move |name| (id.clone(), name))
+        })
+        .collect();
+    for (owner, name) in gained {
+        for (id, source) in after.iter_mut() {
+            if *id != owner && source.kind == SourceKind::App {
+                source
+                    .match_app_names
+                    .retain(|existing| normalize_identity(existing) != name);
+            }
+        }
+    }
+}
+
 /// Cache this by observed stream identity; the fields are ordered by specificity.
 #[derive(Debug, Clone)]
 pub struct NormalizedStream {

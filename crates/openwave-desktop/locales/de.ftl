@@ -525,6 +525,8 @@ channel-create-empty-help = Erst benennen, Apps später hinzufügen
 channel-create-empty-name = Neuer Kanal
 channel-create-devices = Eingabegeräte
 channel-create-suggested-apps = Vorgeschlagene Apps
+channel-create-transfer = Aus anderem Kanal verschieben
+channel-transfer-from = In { $channel }
 
 matrix-capture-missing = Eingabegerät nicht verbunden
 matrix-channel-no-apps = Noch keine Apps

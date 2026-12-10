@@ -628,7 +628,8 @@ impl Controller {
                 .is_some_and(|source| self.bindings.get(&source.node_name) == Some(binding))
         });
     }
-    fn commit_sources(&mut self, sources: Sources) -> Result<()> {
+    fn commit_sources(&mut self, mut sources: Sources) -> Result<()> {
+        openwave_core::routing::move_new_app_bindings(self.store.sources.value(), &mut sources);
         if self
             .plugin_editor
             .as_ref()
