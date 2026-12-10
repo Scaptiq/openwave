@@ -76,7 +76,10 @@ impl SmartSwitchControls {
         })));
         let enable = gtk::CheckButton::with_label(&tr("matrix-smart-switch-enable"));
         enable.set_active(active);
-        enable.set_sensitive(!policy.priority.is_empty());
+        // An empty list can still be enabled when the mix plays to a device:
+        // that device becomes the first preference.
+        let current = snapshot.desired.matrix.output(&self.mix);
+        enable.set_sensitive(!policy.priority.is_empty() || !matches!(current, "auto" | "none"));
         enable.set_widget_name(&self.enable_name);
         let (submit, mix) = (self.submit.clone(), self.mix.clone());
         enable.connect_toggled(move |check| {

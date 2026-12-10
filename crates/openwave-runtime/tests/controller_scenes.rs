@@ -2723,3 +2723,19 @@ fn restore_rechecks_configuration_after_workers_finish_draining() {
             .starts_with("openwave-before-restore-")
     }));
 }
+
+#[test]
+fn enabling_smart_switch_with_an_empty_list_adds_the_current_device() {
+    let settings = json!({"outputs":{"personal":"headset"}}).to_string();
+    let mut f = Fixture::new(json!({"name":"Recall"}), Some(("mixes.json", &settings)));
+    let command = f.submit(AppCommand::EditSmartSwitch {
+        edit: openwave_core::smart_switch::SmartSwitchEdit::SetEnabled {
+            mix: MixId::new("personal").unwrap(),
+            enabled: true,
+        },
+    });
+    assert!(matches!(f.outcome(command), CommandOutcome::Applied { .. }));
+    let saved = f.read("mixes.json");
+    assert_eq!(saved["smart_switch"]["enabled"], true);
+    assert_eq!(saved["smart_switch"]["priority"], json!(["headset"]));
+}

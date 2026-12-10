@@ -651,7 +651,7 @@ impl AppUi {
                 .unwrap_or_default()
                 .as_millis();
             let chooser = gtk::FileDialog::builder()
-                .title("Export new configuration backup")
+                .title(tr("app-export-backup-title"))
                 .initial_name(format!("openwave-backup-{stamp}.json"))
                 .build();
             let weak = Rc::downgrade(&ui);
@@ -664,23 +664,25 @@ impl AppUi {
                     Ok(file) => {
                         let Some(destination) = file.path() else {
                             ui.error(
-                                "Backup destination unavailable",
-                                "Choose a local file for the backup.",
+                                &tr("app-backup-destination-unavailable"),
+                                &tr("app-backup-destination-hint"),
                             );
                             return;
                         };
                         match ui.handle.submit(AppCommand::ExportBackup { destination }) {
                             Ok(id) => {
                                 ui.backup_command.set(Some(id));
-                                ui.set_status("Exporting configuration backup...");
+                                ui.set_status(&tr("app-backup-exporting"));
                             }
-                            Err(error) => ui.error("Backup was not accepted", &error.to_string()),
+                            Err(error) => {
+                                ui.error(&tr("app-backup-not-accepted"), &error.to_string())
+                            }
                         }
                     }
                     Err(error)
                         if error.matches(gtk::DialogError::Dismissed)
                             || error.matches(gtk::DialogError::Cancelled) => {}
-                    Err(error) => ui.error("Could not choose a backup file", &error.to_string()),
+                    Err(error) => ui.error(&tr("app-backup-choose-failed"), &error.to_string()),
                 }
             });
         });
@@ -953,7 +955,7 @@ impl AppUi {
     }
     fn submit_command(self: &Rc<Self>, command: AppCommand) {
         if let Err(error) = self.handle.submit(command) {
-            self.error("Operation was not accepted", &error.to_string());
+            self.error(&tr("app-operation-not-accepted"), &error.to_string());
         }
     }
     fn save_geometry(&self, include_compact: bool) {
@@ -1006,12 +1008,10 @@ impl AppUi {
         }
         self.save_geometry(true);
         match self.handle.submit(AppCommand::Shutdown) {
-            Ok(_) => {
-                self.set_status("Stopping OpenWave; waiting for owned device and audio workers…")
-            }
+            Ok(_) => self.set_status(&tr("app-stopping")),
             Err(error) => {
                 self.shutdown_requested.set(false);
-                self.error("Cannot stop OpenWave", &error.to_string());
+                self.error(&tr("app-cannot-stop"), &error.to_string());
             }
         }
     }
@@ -1081,7 +1081,7 @@ impl AppUi {
             self.paths.clone(),
             Rc::new(move |plan, delete_settings| {
                 let Some(ui) = confirm.upgrade() else {
-                    return Err("OpenWave is no longer available".into());
+                    return Err(tr("app-no-longer-available"));
                 };
                 ui.save_geometry(true);
                 let id = ui
@@ -1120,13 +1120,13 @@ impl AppUi {
             RuntimeEvent::BackupInspected { id, inspection } => {
                 if self.inspect_command.get() == Some(id) && !self.shutdown_requested.get() {
                     self.inspect_command.set(None);
-                    self.set_status("Backup preview ready. Configuration unchanged.");
+                    self.set_status(&tr("app-backup-preview-ready"));
                     let (heading, body, close, restore) = match &inspection.preview {
                         InspectionPreview::Compare(preview) => (
-                            "Backup preview".into(),
+                            tr("app-backup-preview-title"),
                             backup_preview_text(preview),
-                            "Close".into(),
-                            "Restore and close OpenWave".into(),
+                            tr("backup-recovery-close"),
+                            tr("backup-recovery-restore"),
                         ),
                         InspectionPreview::Recover(preview) => (
                             tr("backup-recovery-title"),
@@ -1159,9 +1159,11 @@ impl AppUi {
                             Ok(id) => {
                                 ui.restore_command.set(Some(id));
                                 ui.shutdown_requested.set(true);
-                                ui.set_status("Stopping audio and restoring configuration...");
+                                ui.set_status(&tr("app-restoring"));
                             }
-                            Err(error) => ui.error("Restore was not accepted", &error.to_string()),
+                            Err(error) => {
+                                ui.error(&tr("app-restore-not-accepted"), &error.to_string())
+                            }
                         }
                     });
                     dialog.present(Some(&self.window));
@@ -1177,36 +1179,32 @@ impl AppUi {
                 if self.restore_command.get() == Some(id) {
                     self.restore_command.set(None);
                     match result {
-                        CommandOutcome::Applied { .. } => {
-                            self.set_status("Configuration restored. Closing OpenWave...")
-                        }
+                        CommandOutcome::Applied { .. } => self.set_status(&tr("app-restored")),
                         CommandOutcome::Rejected(error) => {
                             self.shutdown_requested.set(false);
-                            self.set_status("Configuration restore could not complete.");
-                            self.error("Restore could not complete", &error.to_string());
+                            self.set_status(&tr("app-restore-incomplete-status"));
+                            self.error(&tr("app-restore-incomplete"), &error.to_string());
                         }
                         _ => {
                             self.shutdown_requested.set(false);
-                            self.set_status("Configuration restore cancelled.");
+                            self.set_status(&tr("app-restore-cancelled"));
                         }
                     }
                 } else if self.inspect_command.get() == Some(id) {
                     self.inspect_command.set(None);
-                    self.set_status("Backup preview unavailable. Configuration unchanged.");
+                    self.set_status(&tr("app-backup-preview-unavailable-status"));
                     if let CommandOutcome::Rejected(error) = result {
-                        self.error("Backup preview failed", &error.to_string());
+                        self.error(&tr("app-backup-preview-failed"), &error.to_string());
                     }
                 } else if self.backup_command.get() == Some(id) {
                     self.backup_command.set(None);
                     match result {
-                        CommandOutcome::Applied { .. } => {
-                            self.set_status("Configuration backup saved.")
-                        }
+                        CommandOutcome::Applied { .. } => self.set_status(&tr("app-backup-saved")),
                         CommandOutcome::Rejected(error) => {
-                            self.set_status("Configuration backup was not saved.");
-                            self.error("Backup export failed", &error.to_string());
+                            self.set_status(&tr("app-backup-not-saved"));
+                            self.error(&tr("app-backup-export-failed"), &error.to_string());
                         }
-                        _ => self.set_status("Configuration backup cancelled."),
+                        _ => self.set_status(&tr("app-backup-cancelled")),
                     }
                 } else if self.uninstall_command.get() == Some(id) {
                     if let CommandOutcome::Rejected(error) = &result {
@@ -1227,22 +1225,24 @@ impl AppUi {
                     match result {
                         CommandOutcome::Rejected(error) => {
                             if !self.handle.snapshot().scene_pending
-                                && self.status.text()
-                                    == "Applying scene; waiting for all device operations…"
+                                && self.status.text() == tr("app-scene-applying")
                             {
-                                self.set_status("Scene could not be completed.");
+                                self.set_status(&tr("app-scene-incomplete"));
                             }
-                            self.error("Operation could not be completed", &error.to_string());
+                            self.error(&tr("app-operation-incomplete"), &error.to_string());
                         }
                         CommandOutcome::SceneFinished {
                             skipped, failed, ..
                         } => {
                             if skipped.is_empty() && failed.is_empty() {
-                                self.set_status("Scene applied.");
+                                self.set_status(&tr("app-scene-applied"));
                             } else {
-                                self.set_status("Scene finished with skipped or failed targets.");
+                                self.set_status(&tr("app-scene-partial-status"));
                                 let mut details = String::new();
-                                for (label, issues) in [("Skipped", skipped), ("Failed", failed)] {
+                                for (label, issues) in [
+                                    (tr("app-scene-skipped"), skipped),
+                                    (tr("app-scene-failed"), failed),
+                                ] {
                                     for issue in issues {
                                         details.push_str(&format!(
                                             "{label} — {}: {}\n",
@@ -1250,7 +1250,7 @@ impl AppUi {
                                         ));
                                     }
                                 }
-                                self.error("Scene partially applied", details.trim());
+                                self.error(&tr("app-scene-partial"), details.trim());
                             }
                         }
                         CommandOutcome::Applied { .. } | CommandOutcome::Cancelled => {}
@@ -1289,7 +1289,7 @@ impl AppUi {
                         if let Some(dialog) = self.setup_dialog.borrow_mut().take() {
                             dialog.close();
                         }
-                        self.error("OpenWave could not start", &error.to_string());
+                        self.error(&tr("app-start-failed"), &error.to_string());
                         return;
                     }
                     if let Some(registry) = self.registry.borrow().as_ref() {
@@ -1365,7 +1365,7 @@ impl AppUi {
             self.restore_compact_mixers(&snapshot);
         }
         if snapshot.scene_pending {
-            self.set_status("Applying scene; waiting for all device operations…");
+            self.set_status(&tr("app-scene-applying"));
         }
         if !self.render_pending.replace(true) {
             let weak = Rc::downgrade(self);
@@ -1603,9 +1603,9 @@ impl AppUi {
         match self.handle.submit(AppCommand::InspectBackup { archive }) {
             Ok(id) => {
                 self.inspect_command.set(Some(id));
-                self.set_status("Reading configuration backup...");
+                self.set_status(&tr("app-backup-reading"));
             }
-            Err(error) => self.error("Backup preview unavailable", &error.to_string()),
+            Err(error) => self.error(&tr("app-backup-preview-unavailable"), &error.to_string()),
         }
     }
 
@@ -1660,7 +1660,7 @@ impl AppUi {
                 .build()
         } else {
             gtk::FileDialog::builder()
-                .title("Preview configuration backup")
+                .title(tr("app-preview-backup-title"))
                 .build()
         };
         self.backup_chooser_open.set(true);
@@ -1673,7 +1673,10 @@ impl AppUi {
             match result {
                 Ok(file) => {
                     let Some(archive) = file.path() else {
-                        ui.error("Backup unavailable", "Choose a local backup file.");
+                        ui.error(
+                            &tr("app-backup-unavailable"),
+                            &tr("app-backup-choose-local"),
+                        );
                         return;
                     };
                     ui.request_backup_preview(archive);
@@ -1681,7 +1684,7 @@ impl AppUi {
                 Err(error)
                     if error.matches(gtk::DialogError::Dismissed)
                         || error.matches(gtk::DialogError::Cancelled) => {}
-                Err(error) => ui.error("Could not choose a backup file", &error.to_string()),
+                Err(error) => ui.error(&tr("app-backup-choose-failed"), &error.to_string()),
             }
         });
     }
@@ -1730,28 +1733,28 @@ impl AppUi {
             .build();
         dialog.add_response(
             "cancel",
-            if matches!(phase, SetupPhase::Failed(_)) {
-                "Close"
+            &tr(if matches!(phase, SetupPhase::Failed(_)) {
+                "backup-recovery-close"
             } else {
-                "Cancel"
-            },
+                "obs-cancel"
+            }),
         );
         dialog.set_close_response("cancel");
         if !matches!(
             phase,
             SetupPhase::Checking | SetupPhase::Running | SetupPhase::Starting
         ) {
-            dialog.add_response("uninstall", "Uninstall OpenWave…");
+            dialog.add_response("uninstall", &tr("menu-uninstall"));
         }
         match phase {
             SetupPhase::Required | SetupPhase::UsbUpdate | SetupPhase::Failed(_) => {
                 dialog.add_response(
                     "setup",
-                    match phase {
-                        SetupPhase::Required => "Set Up",
-                        SetupPhase::UsbUpdate => "Update",
-                        _ => "Retry Setup",
-                    },
+                    &tr(match phase {
+                        SetupPhase::Required => "setup-set-up",
+                        SetupPhase::UsbUpdate => "setup-update",
+                        _ => "setup-retry",
+                    }),
                 );
                 dialog.set_response_appearance("setup", adw::ResponseAppearance::Suggested);
                 dialog.set_default_response(Some("setup"));
@@ -1759,11 +1762,11 @@ impl AppUi {
             SetupPhase::Replug(_) | SetupPhase::ActivationFailed(_) => {
                 dialog.add_response(
                     "continue",
-                    if matches!(phase, SetupPhase::ActivationFailed(_)) {
-                        "Retry"
+                    &tr(if matches!(phase, SetupPhase::ActivationFailed(_)) {
+                        "app-retry"
                     } else {
-                        "Continue"
-                    },
+                        "setup-continue"
+                    }),
                 );
                 dialog.set_response_appearance("continue", adw::ResponseAppearance::Suggested);
                 dialog.set_default_response(Some("continue"));
@@ -1819,15 +1822,41 @@ impl AppUi {
             return;
         }
         let (heading, mut body) = match &calibration.phase {
-            CalibrationPhase::NoiseReady => ("Measure room noise", "Stay quiet for three seconds after pressing Record. Only the raw microphone is measured. Current effects and hardware gain stay unchanged; proposed settings require explicit confirmation.".to_string()),
-            CalibrationPhase::RecordingNoise => ("Recording room noise", "Please stay quiet.".to_string()),
-            CalibrationPhase::SpeechReady => ("Measure speech", "Speak normally for five seconds after pressing Record.".to_string()),
-            CalibrationPhase::RecordingSpeech => ("Recording speech", "Speak normally.".to_string()),
-            CalibrationPhase::EqReview => ("Review device EQ", "Replace all four microphone EQ bands with this OpenWave tone proposal and disable the separate low-cut filter. Gain, dynamics and software effects stay unchanged.".to_string()),
-            CalibrationPhase::DynamicsReview => ("Review device effects", "Enable the microphone's expander and compressor at the measured input gain. Software effects and microphone gain stay unchanged. These are OpenWave speech presets.".to_string()),
-            CalibrationPhase::GainReview => ("Review microphone gain", "Speech was measured. Set microphone gain before configuring software effects.".to_string()),
-            CalibrationPhase::Review { summary, .. } => ("Review calibration", summary.clone()),
-            CalibrationPhase::Expired(message) => ("Calibration expired", format!("{message}\n\nNo proposed settings were applied. Repeat the measurements with the current input.")),
+            CalibrationPhase::NoiseReady => (
+                tr("calibration-noise-ready-title"),
+                tr("calibration-noise-ready-body"),
+            ),
+            CalibrationPhase::RecordingNoise => (
+                tr("calibration-recording-noise-title"),
+                tr("calibration-recording-noise-body"),
+            ),
+            CalibrationPhase::SpeechReady => (
+                tr("calibration-speech-ready-title"),
+                tr("calibration-speech-ready-body"),
+            ),
+            CalibrationPhase::RecordingSpeech => (
+                tr("calibration-recording-speech-title"),
+                tr("calibration-recording-speech-body"),
+            ),
+            CalibrationPhase::EqReview => (
+                tr("calibration-eq-review-title"),
+                tr("calibration-eq-review-body"),
+            ),
+            CalibrationPhase::DynamicsReview => (
+                tr("calibration-dynamics-review-title"),
+                tr("calibration-dynamics-review-body"),
+            ),
+            CalibrationPhase::GainReview => (
+                tr("calibration-gain-review-title"),
+                tr("calibration-gain-review-body"),
+            ),
+            CalibrationPhase::Review { summary, .. } => {
+                (tr("calibration-review-title"), summary.clone())
+            }
+            CalibrationPhase::Expired(message) => (
+                tr("calibration-expired-title"),
+                format!("{message}\n\n{}", tr("calibration-expired-body")),
+            ),
         };
         let gain_available = calibration.gain_proposal.is_some()
             && matches!(
@@ -1836,35 +1865,73 @@ impl AppUi {
             );
         if gain_available {
             let gain = calibration.gain_proposal.as_ref().expect("available gain");
-            body.push_str(&format!("\n\nMicrophone gain: {} \u{2192} {} dB\nPredicted loud speech: {:.1} dBFS\nPredicted peak: {:.1} dBFS\n\nApply microphone gain to change only the device gain. Repeat calibration afterward to configure software effects.", gain.current_db, gain.proposed_db, gain.predicted_loud_voice_dbfs, gain.predicted_peak_dbfs));
+            body.push_str(&format!(
+                "\n\n{}\n{}\n{}\n\n{}",
+                tr_args(
+                    "calibration-gain-change",
+                    &[
+                        ("current", &gain.current_db.to_string()),
+                        ("proposed", &gain.proposed_db.to_string()),
+                    ],
+                ),
+                tr_args(
+                    "calibration-predicted-loud",
+                    &[("level", &format!("{:.1}", gain.predicted_loud_voice_dbfs))],
+                ),
+                tr_args(
+                    "calibration-predicted-peak",
+                    &[("level", &format!("{:.1}", gain.predicted_peak_dbfs))],
+                ),
+                tr("calibration-gain-apply-hint"),
+            ));
             if gain.hardware_limited {
-                body.push_str("\nThe device gain limit prevents reaching the target level.");
+                body.push('\n');
+                body.push_str(&tr("calibration-gain-limited"));
             }
         }
         let eq_available = calibration.eq_proposal.is_some();
         if matches!(calibration.phase, CalibrationPhase::EqReview) {
             if let Some(proposal) = &calibration.eq_proposal {
                 for (index, band) in proposal.equalizer.bands.iter().enumerate() {
-                    let filter = match band.filter {
-                        openwave_core::hardware_eq::Filter::HighPass => "High pass",
-                        openwave_core::hardware_eq::Filter::LowShelf => "Low shelf",
-                        openwave_core::hardware_eq::Filter::Bell => "Bell",
-                        openwave_core::hardware_eq::Filter::Notch => "Notch",
-                        openwave_core::hardware_eq::Filter::HighShelf => "High shelf",
-                        openwave_core::hardware_eq::Filter::LowPass => "Low pass",
-                    };
+                    let filter = tr(match band.filter {
+                        openwave_core::hardware_eq::Filter::HighPass => {
+                            "hardware-eq-filter-high-pass"
+                        }
+                        openwave_core::hardware_eq::Filter::LowShelf => {
+                            "hardware-eq-filter-low-shelf"
+                        }
+                        openwave_core::hardware_eq::Filter::Bell => "hardware-eq-filter-bell",
+                        openwave_core::hardware_eq::Filter::Notch => "hardware-eq-filter-notch",
+                        openwave_core::hardware_eq::Filter::HighShelf => {
+                            "hardware-eq-filter-high-shelf"
+                        }
+                        openwave_core::hardware_eq::Filter::LowPass => {
+                            "hardware-eq-filter-low-pass"
+                        }
+                    });
+                    let state = tr(if band.enabled {
+                        "calibration-eq-on"
+                    } else {
+                        "calibration-eq-off"
+                    });
                     body.push_str(&format!(
-                        "\n\nBand {}: {} ({})\n{:.0} Hz, {:+.2} dB, Q {:.3}",
-                        index + 1,
-                        filter,
-                        if band.enabled { "on" } else { "off" },
+                        "\n\n{}\n{:.0} Hz, {:+.2} dB, Q {:.3}",
+                        tr_args(
+                            "calibration-eq-band",
+                            &[
+                                ("number", &(index + 1).to_string()),
+                                ("filter", &filter),
+                                ("state", &state),
+                            ],
+                        ),
                         band.frequency_hz,
                         band.gain_db,
                         band.q
                     ));
                 }
                 if proposal.shelf_boost_limited {
-                    body.push_str("\n\nHigh shelf boost is limited by the measured peak reserve.");
+                    body.push_str("\n\n");
+                    body.push_str(&tr("calibration-shelf-limited"));
                 }
             }
         }
@@ -1875,7 +1942,7 @@ impl AppUi {
                 for parameter in openwave_core::hardware_dsp::DspParameter::ALL {
                     body.push_str(&format!(
                         "\n{}: {} {}",
-                        parameter.title(),
+                        crate::ui::sidebar::dsp_title(parameter),
                         proposal.parameters[&parameter],
                         parameter.suffix()
                     ));
@@ -1895,20 +1962,21 @@ impl AppUi {
                     | CalibrationPhase::DynamicsReview
                     | CalibrationPhase::EqReview
             ) {
-                "Keep current settings"
+                tr("calibration-keep")
             } else {
-                "Cancel"
-            },
+                tr("obs-cancel")
+            }
+            .as_str(),
         );
         dialog.set_close_response("cancel");
         dialog.set_default_response(Some("cancel"));
         match calibration.phase {
             CalibrationPhase::NoiseReady | CalibrationPhase::SpeechReady => {
-                dialog.add_response("record", "Record");
+                dialog.add_response("record", &tr("calibration-record"));
                 dialog.set_response_appearance("record", adw::ResponseAppearance::Suggested);
             }
             CalibrationPhase::Review { .. } => {
-                dialog.add_response("apply", "Apply software effects");
+                dialog.add_response("apply", &tr("calibration-apply-software"));
                 dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
             }
             CalibrationPhase::RecordingNoise | CalibrationPhase::RecordingSpeech => {
@@ -1918,13 +1986,13 @@ impl AppUi {
             }
             CalibrationPhase::EqReview => {
                 if eq_available {
-                    dialog.add_response("apply-eq", "Apply device EQ");
+                    dialog.add_response("apply-eq", &tr("calibration-apply-eq"));
                     dialog.set_response_appearance("apply-eq", adw::ResponseAppearance::Suggested);
                 }
             }
             CalibrationPhase::DynamicsReview => {
                 if dynamics_available {
-                    dialog.add_response("apply-dynamics", "Apply device effects");
+                    dialog.add_response("apply-dynamics", &tr("calibration-apply-dynamics"));
                     dialog.set_response_appearance(
                         "apply-dynamics",
                         adw::ResponseAppearance::Suggested,
@@ -1934,7 +2002,7 @@ impl AppUi {
             CalibrationPhase::Expired(_) | CalibrationPhase::GainReview => {}
         }
         if gain_available {
-            dialog.add_response("apply-gain", "Apply microphone gain");
+            dialog.add_response("apply-gain", &tr("calibration-apply-gain"));
             dialog.set_response_appearance("apply-gain", adw::ResponseAppearance::Suggested);
             if matches!(calibration.phase, CalibrationPhase::Review { .. }) {
                 dialog.set_response_appearance("apply", adw::ResponseAppearance::Default);
@@ -1946,7 +2014,7 @@ impl AppUi {
                 CalibrationPhase::Review { .. } | CalibrationPhase::GainReview
             )
         {
-            dialog.add_response("review-dynamics", "Review device effects");
+            dialog.add_response("review-dynamics", &tr("calibration-dynamics-review-title"));
         }
         if eq_available
             && (matches!(calibration.phase, CalibrationPhase::DynamicsReview)
@@ -1956,10 +2024,10 @@ impl AppUi {
                         CalibrationPhase::Review { .. } | CalibrationPhase::GainReview
                     )))
         {
-            dialog.add_response("review-eq", "Review device EQ");
+            dialog.add_response("review-eq", &tr("calibration-eq-review-title"));
         }
         if dynamics_available && matches!(calibration.phase, CalibrationPhase::EqReview) {
-            dialog.add_response("review-dynamics", "Review dynamics");
+            dialog.add_response("review-dynamics", &tr("calibration-review-dynamics"));
         }
         let token = calibration.token.clone();
         let phase = calibration.phase.clone();
@@ -2035,36 +2103,59 @@ impl AppUi {
 
 fn backup_preview_text(preview: &openwave_core::backup::RestorePreview) -> String {
     use openwave_core::backup::RestoreAction;
-    let mut text = format!(
-        "Current configuration → Backup\nSources: {} → {}\nMixes: {} → {}\nScenes: {} → {}\nPlugins: {} → {}\n",
-        preview.before.sources,
-        preview.after.sources,
-        preview.before.mixes,
-        preview.after.mixes,
-        preview.before.scenes,
-        preview.after.scenes,
-        preview.before.plugins,
-        preview.after.plugins,
-    );
+    let mut text = tr("app-backup-preview-header");
+    for (key, before, after) in [
+        (
+            "app-backup-preview-sources",
+            preview.before.sources,
+            preview.after.sources,
+        ),
+        (
+            "app-backup-preview-mixes",
+            preview.before.mixes,
+            preview.after.mixes,
+        ),
+        (
+            "app-backup-preview-scenes",
+            preview.before.scenes,
+            preview.after.scenes,
+        ),
+        (
+            "app-backup-preview-plugins",
+            preview.before.plugins,
+            preview.after.plugins,
+        ),
+    ] {
+        text.push('\n');
+        text.push_str(&tr_args(
+            key,
+            &[
+                ("before", &before.to_string()),
+                ("after", &after.to_string()),
+            ],
+        ));
+    }
+    text.push('\n');
     for file in &preview.files {
         let label = match file.name {
-            "sources.json" => "Sources and effects",
-            "mixdefs.json" => "Mix definitions",
-            "mixes.json" => "Routing and levels",
-            "ui-state.json" => "Preferences",
-            "scenes.json" => "Scenes",
-            "soundboard.json" => "Soundboard and media",
-            _ => file.name,
+            "sources.json" => tr("backup-recovery-file-sources"),
+            "mixdefs.json" => tr("backup-recovery-file-definitions"),
+            "mixes.json" => tr("backup-recovery-file-routing"),
+            "ui-state.json" => tr("backup-recovery-file-preferences"),
+            "scenes.json" => tr("backup-recovery-file-scenes"),
+            "soundboard.json" => tr("app-backup-file-soundboard"),
+            _ => file.name.to_owned(),
         };
-        let action = match file.action {
-            RestoreAction::Unchanged => "Unchanged",
-            RestoreAction::Create => "Add saved configuration",
-            RestoreAction::Replace => "Replace with backup",
-            RestoreAction::Remove => "Remove saved configuration",
-        };
+        let action = tr(match file.action {
+            RestoreAction::Unchanged => "app-backup-action-unchanged",
+            RestoreAction::Create => "app-backup-action-create",
+            RestoreAction::Replace => "app-backup-action-replace",
+            RestoreAction::Remove => "app-backup-action-remove",
+        });
         text.push_str(&format!("\n{label}: {action}"));
     }
-    text.push_str("\n\nYour configuration has not been changed. Restoring stops audio and closes OpenWave. Reopen it to use the restored configuration. A backup of your current settings is kept in the configuration folder.");
+    text.push_str("\n\n");
+    text.push_str(&tr("app-backup-preview-footer"));
     text
 }
 
@@ -2159,16 +2250,29 @@ fn application_menu() -> gio::Menu {
 }
 
 /// Setup dialog heading and body; `None` once OpenWave is ready.
-fn setup_text(phase: &SetupPhase) -> Option<(&'static str, String)> {
+fn setup_text(phase: &SetupPhase) -> Option<(String, String)> {
+    let paragraphs = |first: &str, second: &str| format!("{first}\n\n{second}");
     Some(match phase {
-        SetupPhase::Checking => ("Checking OpenWave setup", "Inspecting USB permissions, audio configuration and the capture service. No device controls are opened during setup inspection.".to_string()),
-        SetupPhase::Required => ("First-Time Setup", "OpenWave needs to configure USB permissions and install the audio service.\n\nYou may be prompted for your password.".to_string()),
-        SetupPhase::UsbUpdate => ("Update USB Permissions", "This version of OpenWave supports more devices, so the USB permission rule installed by an earlier version needs to be refreshed. Your existing setup is kept.\n\nYou will be prompted for your password once.".to_string()),
-        SetupPhase::Running => ("Setting Up OpenWave", "Configuring USB permissions, user audio rules, mixes and the capture service. This window remains responsive.".to_string()),
-        SetupPhase::Replug(message) => ("Setup Complete", format!("{message}\n\nPlease replug your Elgato Wave device, then click Continue.")),
-        SetupPhase::Failed(message) => ("Setup Failed", message.clone()),
-        SetupPhase::Starting => ("Starting OpenWave", "Opening the device and audio workers. No host setup changes are made.".to_string()),
-        SetupPhase::ActivationFailed(message) => ("OpenWave could not start", format!("{message}\n\nResolve the problem, then retry starting OpenWave.")),
+        SetupPhase::Checking => (tr("setup-checking-title"), tr("setup-checking-body")),
+        SetupPhase::Required => (
+            tr("setup-required-title"),
+            paragraphs(&tr("setup-required-body"), &tr("setup-password-prompt")),
+        ),
+        SetupPhase::UsbUpdate => (
+            tr("setup-usb-update-title"),
+            paragraphs(&tr("setup-usb-update-body"), &tr("setup-password-once")),
+        ),
+        SetupPhase::Running => (tr("setup-running-title"), tr("setup-running-body")),
+        SetupPhase::Replug(message) => (
+            tr("setup-complete-title"),
+            paragraphs(message, &tr("setup-replug-body")),
+        ),
+        SetupPhase::Failed(message) => (tr("setup-failed-title"), message.clone()),
+        SetupPhase::Starting => (tr("setup-starting-title"), tr("setup-starting-body")),
+        SetupPhase::ActivationFailed(message) => (
+            tr("app-start-failed"),
+            paragraphs(message, &tr("setup-activation-failed-body")),
+        ),
         SetupPhase::Ready => return None,
     })
 }
@@ -3060,14 +3164,14 @@ mod tests {
                 LanguagePreference::German,
                 "Sprache",
                 "Szenen",
-                "+ Quelle hinzufügen",
+                "+ Kanal erstellen",
             ),
             (
                 1,
                 LanguagePreference::English,
                 "Language",
                 "Scenes",
-                "+ Add Source",
+                "+ Create channel",
             ),
         ] {
             let old = ui.matrix.borrow().widget.downgrade();

@@ -72,6 +72,57 @@ pub(super) fn present(parent: &gtk::Window, source: Source, submit: Submit) {
     body.append(&hint);
     let rows = gtk::Box::new(gtk::Orientation::Vertical, 8);
     body.append(&rows);
+    // Like Wave Link, installed plugins are offered in a list; choosing a
+    // folder by hand stays available for plugins outside the standard paths.
+    let installed_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let installed = gtk::DropDown::from_strings(&[]);
+    installed.set_hexpand(true);
+    installed.update_property(&[gtk::accessible::Property::Label(&tr("vst3-installed"))]);
+    installed.set_tooltip_text(Some(&tr("vst3-installed")));
+    let add_installed = gtk::Button::with_label(&tr("vst3-installed-add"));
+    add_installed.set_sensitive(false);
+    installed_row.append(&installed);
+    installed_row.append(&add_installed);
+    body.append(&installed_row);
+    let bundles: Rc<RefCell<Vec<std::path::PathBuf>>> = Rc::default();
+    {
+        let (send, receive) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let roots = openwave_runtime::plugins::vst3_search_roots();
+            let _ = send.send_blocking(openwave_runtime::plugins::installed_vst3_bundles(&roots));
+        });
+        let (bundles, installed, add_installed) = (
+            bundles.clone(),
+            installed.downgrade(),
+            add_installed.downgrade(),
+        );
+        glib::MainContext::default().spawn_local(async move {
+            let Ok(found) = receive.recv().await else {
+                return;
+            };
+            let (Some(installed), Some(add_installed)) =
+                (installed.upgrade(), add_installed.upgrade())
+            else {
+                return;
+            };
+            let names: Vec<String> = if found.is_empty() {
+                vec![tr("vst3-installed-none")]
+            } else {
+                found
+                    .iter()
+                    .map(|path| {
+                        path.file_stem()
+                            .map(|stem| stem.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            };
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            installed.set_model(Some(&gtk::StringList::new(&names)));
+            add_installed.set_sensitive(!found.is_empty());
+            *bundles.borrow_mut() = found;
+        });
+    }
     let browse = gtk::Button::with_label(&tr("vst3-add-bundle"));
     body.append(&browse);
     let paste = gtk::Button::with_label(&tr("vst3-paste"));
@@ -117,6 +168,9 @@ pub(super) fn present(parent: &gtk::Window, source: Source, submit: Submit) {
             return;
         };
         entry.id = SourceId::generate().to_string();
+        if !entry.name.is_empty() {
+            entry.name = unique_effect_name(&state.draft.borrow(), &entry.name);
+        }
         let mut next = state.draft.borrow().clone();
         next.push(entry);
         if let Err(error) = openwave_core::plugins::validate_chain(&next) {
@@ -167,6 +221,19 @@ pub(super) fn present(parent: &gtk::Window, source: Source, submit: Submit) {
             }
         });
     });
+    let (weak, chosen) = (Rc::downgrade(&state), installed.downgrade());
+    add_installed.connect_clicked(move |_| {
+        let (Some(state), Some(chosen)) = (weak.upgrade(), chosen.upgrade()) else {
+            return;
+        };
+        if state.draft.borrow().len() >= 32 {
+            return;
+        }
+        let path = bundles.borrow().get(chosen.selected() as usize).cloned();
+        if let Some(path) = path {
+            state.inspect(path);
+        }
+    });
     let weak = Rc::downgrade(&state);
     add.connect_clicked(move |_| {
         let Some(state) = weak.upgrade() else { return };
@@ -180,9 +247,10 @@ pub(super) fn present(parent: &gtk::Window, source: Source, submit: Submit) {
         let Some(class) = module.classes.get(state.choices.selected() as usize) else {
             return;
         };
+        let name = unique_effect_name(&state.draft.borrow(), &class.name);
         state.draft.borrow_mut().push(PluginEntry {
             id: SourceId::generate().to_string(),
-            name: class.name.clone(),
+            name,
             module: module.module.clone(),
             class_id: class.class_id.clone(),
             bypassed: false,
@@ -203,6 +271,18 @@ pub(super) fn present(parent: &gtk::Window, source: Source, submit: Submit) {
     });
     navigation.push(&page);
     dialog.present(Some(parent));
+}
+
+/// Like Wave Link, a second copy of an effect is named "Name (2)" and so on.
+fn unique_effect_name(chain: &[PluginEntry], name: &str) -> String {
+    let taken = |candidate: &str| chain.iter().any(|entry| entry.name == candidate);
+    if !taken(name) {
+        return name.to_owned();
+    }
+    (2..)
+        .map(|number| format!("{name} ({number})"))
+        .find(|candidate| !taken(candidate))
+        .expect("an unused number exists")
 }
 
 impl Editor {
@@ -535,6 +615,22 @@ mod tests {
     use crate::ui::test_support::descendants;
 
     #[test]
+    fn duplicate_effects_get_numbered_names() {
+        let entry = |name: &str| PluginEntry {
+            id: name.into(),
+            name: name.into(),
+            module: "/x.vst3".into(),
+            class_id: "c".into(),
+            bypassed: false,
+            parameters: Default::default(),
+            state: None,
+        };
+        let chain = [entry("Reverb"), entry("Reverb (2)")];
+        assert_eq!(unique_effect_name(&chain, "Delay"), "Delay");
+        assert_eq!(unique_effect_name(&chain, "Reverb"), "Reverb (3)");
+    }
+
+    #[test]
     #[ignore = "requires the isolated installed GTK test runner"]
     fn plugin_copy_paste_crosses_inputs_without_reusing_identity() {
         adw::init().expect("private GTK display");
@@ -616,10 +712,15 @@ mod tests {
         assert!(expected.is_empty());
         assert_eq!(plugins.len(), 32);
         openwave_core::plugins::validate_chain(plugins).unwrap();
+        let mut names = std::collections::BTreeSet::new();
         for copied in plugins {
             assert_ne!(copied.id, entry.id);
+            // Like Wave Link, pasted copies are numbered "Name (2)" and so on.
+            assert!(copied.name.starts_with(&entry.name));
+            assert!(names.insert(copied.name.clone()));
             let mut original = entry.clone();
             original.id = copied.id.clone();
+            original.name = copied.name.clone();
             assert_eq!(copied, &original);
         }
         origin.close();

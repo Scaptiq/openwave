@@ -1665,7 +1665,7 @@ impl MatrixState {
         content.append(&inner);
         let handle = self.icons.image("list-drag-handle-symbolic", 14);
         handle.add_css_class("dim-label");
-        handle.set_tooltip_text(Some("Drag middle to group; edges to reorder"));
+        handle.set_tooltip_text(Some(&tr("matrix-drag-handle")));
         inner.append(&handle);
         let icon = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         icon.append(&self.icons.source_image(source, 26));
@@ -1686,7 +1686,7 @@ impl MatrixState {
         let switch = button(
             &self.icons,
             "mail-send-receive-symbolic",
-            "Switch to this source",
+            &tr("matrix-switch-source"),
         );
         inner.append(&switch);
         let (sid, weak) = (source.id.clone(), Rc::downgrade(self));
@@ -1726,7 +1726,11 @@ impl MatrixState {
         let (fx_button, fx) = self.build_fx_button(source, &title);
         controls.append(&fx_button);
         let fx = Some(fx);
-        let edit = button(&self.icons, "document-edit-symbolic", "Edit source");
+        let edit = button(
+            &self.icons,
+            "document-edit-symbolic",
+            &tr("matrix-edit-source"),
+        );
         inner.append(&edit);
         let (sid, weak) = (source.id.clone(), Rc::downgrade(self));
         edit.connect_clicked(move |button| {
@@ -1766,16 +1770,16 @@ impl MatrixState {
         padding(&body, 8, 8);
         pop.set_child(Some(&body));
         order_menu.set_popover(Some(&pop));
-        for (text, delta) in [("Move up", -1), ("Move down", 1)] {
+        for (text, delta) in [(tr("matrix-move-up"), -1), (tr("matrix-move-down"), 1)] {
             let (sid, weak) = (source.id.clone(), Rc::downgrade(self));
-            menu_button(&pop, &body, text, move || {
+            menu_button(&pop, &body, &text, move || {
                 if let Some(state) = weak.upgrade() {
                     state.move_source(&sid, delta);
                 }
             });
         }
         let (sid, weak) = (source.id.clone(), Rc::downgrade(self));
-        let leave = menu_button(&pop, &body, "Leave group", move || {
+        let leave = menu_button(&pop, &body, &tr("matrix-leave-group"), move || {
             if let Some(state) = weak.upgrade() {
                 (state.submit)(AppCommand::LeaveGroup {
                     source: sid.clone(),
@@ -1917,16 +1921,18 @@ impl MatrixState {
         let smart_switch =
             super::smart_switch::SmartSwitchControls::new(mix.id.clone(), self.submit.clone());
         let output_names: Rc<RefCell<Vec<String>>> = Rc::default();
-        body.append(&label(
-            "Select one or more devices. Each device plays one mix.",
-            28,
-            "caption",
-        ));
+        body.append(&label(&tr("matrix-output-hint"), 28, "caption"));
+        // Like Wave Link, Smart Switch is global and lives with the listening
+        // controls; a mix menu must not be able to move the main output.
+        smart_switch.widget.set_visible(false);
         body.append(&smart_switch.widget);
         let published = gtk::Label::builder()
-            .label(format!(
-                "Published input: {}\nopenwave_capture_{}",
-                mix.description, mix.id
+            .label(tr_args(
+                "matrix-published-input",
+                &[
+                    ("name", &mix.description),
+                    ("node", &format!("openwave_capture_{}", mix.id)),
+                ],
             ))
             .wrap(true)
             .xalign(0.0)
@@ -1995,7 +2001,7 @@ impl MatrixState {
             });
         }
         let (mid, weak) = (mix.id.clone(), Rc::downgrade(self));
-        let remove = menu_button(&pop, &body, "Delete Mix", move || {
+        let remove = menu_button(&pop, &body, &tr("matrix-delete-mix"), move || {
             if let Some(state) = weak.upgrade() {
                 if let Some(parent) = parent(&state.grid) {
                     dialogs::remove_mix(
@@ -2241,9 +2247,9 @@ impl MatrixState {
                 row.group.set_visible(!source.group.is_empty());
                 reserve(&row.switch, !source.group.is_empty());
                 row.leave.set_sensitive(!source.group.is_empty());
-                row.group.set_tooltip_text(Some(&format!(
-                    "Only one source in “{}” is live at a time",
-                    source.group
+                row.group.set_tooltip_text(Some(&tr_args(
+                    "matrix-group-exclusive",
+                    &[("group", &source.group)],
                 )));
                 row.fader.render(source.level, source.muted);
                 css(&row.widget, "openwave-muted", source.muted);
@@ -4238,8 +4244,8 @@ mod smart_switch_visual_tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(menu.popover().unwrap().is_mapped());
-        assert!(expander.is_mapped());
-        assert!(expander.width() > 0 && expander.height() > 0);
+        // Smart Switch is managed only from the listening controls.
+        assert!(!expander.is_mapped());
         assert_eq!(commands.get(), 0, "opening the menu must not alter routing");
         if std::env::var("OPENWAVE_SMOKE_SANDBOX").as_deref() == Ok("1") {
             assert!(

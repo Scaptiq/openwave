@@ -1,4 +1,5 @@
 //! Inspection is read-only; only the explicit destructive button admits removal.
+use crate::i18n::{tr, tr_args};
 use adw::prelude::*;
 use openwave_runtime::{
     paths::RuntimePaths,
@@ -37,7 +38,7 @@ impl UninstallDialog {
         workers: Rc<RefCell<Vec<JoinHandle<()>>>>,
     ) -> Rc<Self> {
         let window = adw::Window::builder()
-            .title("Uninstall OpenWave")
+            .title(tr("uninstall-title"))
             .transient_for(parent)
             .modal(true)
             .default_width(620)
@@ -55,7 +56,7 @@ impl UninstallDialog {
             .margin_end(18)
             .build();
         let heading = gtk::Label::builder()
-            .label("Inspecting installation…")
+            .label(tr("uninstall-inspecting"))
             .xalign(0.0)
             .build();
         heading.add_css_class("title-2");
@@ -72,7 +73,7 @@ impl UninstallDialog {
             .child(&details)
             .build();
         content.append(&scroll);
-        let settings = gtk::CheckButton::with_label("Delete settings and saved scenes");
+        let settings = gtk::CheckButton::with_label(&tr("uninstall-delete-settings"));
         settings.set_sensitive(false);
         content.append(&settings);
         let status = gtk::Label::builder().xalign(0.0).wrap(true).build();
@@ -81,8 +82,8 @@ impl UninstallDialog {
             .spacing(12)
             .halign(gtk::Align::End)
             .build();
-        let cancel = gtk::Button::with_label("Cancel");
-        let accept = gtk::Button::with_label("Uninstall");
+        let cancel = gtk::Button::with_label(&tr("obs-cancel"));
+        let accept = gtk::Button::with_label(&tr("uninstall-confirm"));
         accept.add_css_class("destructive-action");
         accept.set_sensitive(false);
         buttons.append(&cancel);
@@ -143,10 +144,8 @@ impl UninstallDialog {
             dialog.accept.set_sensitive(false);
             dialog.cancel.set_sensitive(false);
             dialog.settings.set_sensitive(false);
-            dialog.heading.set_label("Stopping OpenWave…");
-            dialog.status.set_label(
-                "Waiting for device and audio workers. This window will remain responsive.",
-            );
+            dialog.heading.set_label(&tr("uninstall-stopping"));
+            dialog.status.set_label(&tr("uninstall-stopping-detail"));
             match confirm(plan, dialog.delete_settings.get()) {
                 Ok(()) => dialog.confirmed.set(true),
                 Err(error) => dialog.failed(&error),
@@ -174,28 +173,29 @@ impl UninstallDialog {
             }
             match result {
                 Ok((plan, description)) => {
-                    dialog.heading.set_label(if plan.remove_application() {
-                        "Uninstall OpenWave?"
+                    dialog.heading.set_label(&tr(if plan.remove_application() {
+                        "uninstall-question"
                     } else {
-                        "Prepare OpenWave removal?"
-                    });
-                    dialog.accept.set_label(if plan.remove_application() {
-                        "Uninstall"
+                        "uninstall-prepare-question"
+                    }));
+                    dialog.accept.set_label(&tr(if plan.remove_application() {
+                        "uninstall-confirm"
                     } else {
-                        "Prepare removal"
-                    });
+                        "uninstall-prepare"
+                    }));
                     dialog.details.set_label(&description);
                     dialog.accept.set_sensitive(plan.can_execute());
                     dialog.settings.set_sensitive(plan.can_execute());
-                    dialog.status.set_label(if plan.can_execute() {
-                        "Settings and saved scenes are preserved unless selected above."
+                    dialog.status.set_label(&tr(if plan.can_execute() {
+                        "uninstall-settings-kept"
                     } else {
-                        "Removal is blocked. Follow the guidance above."
-                    });
+                        "uninstall-blocked"
+                    }));
                     *dialog.plan.borrow_mut() = Some(Arc::new(plan));
                 }
-                Err(error) => dialog.inspection_failed(&format!(
-                    "Installation inspection did not complete: {error}"
+                Err(error) => dialog.inspection_failed(&tr_args(
+                    "uninstall-inspection-incomplete",
+                    &[("error", &error.to_string())],
                 )),
             }
         });
@@ -214,24 +214,24 @@ impl UninstallDialog {
         self.busy.get()
     }
     fn inspection_failed(&self, message: &str) {
-        self.heading.set_label("Cannot inspect this installation");
+        self.heading.set_label(&tr("uninstall-cannot-inspect"));
         self.details.set_label(message);
         self.settings.set_sensitive(false);
         self.accept.set_sensitive(false);
-        self.cancel.set_label("Close");
+        self.cancel.set_label(&tr("backup-recovery-close"));
     }
     pub fn failed(&self, message: &str) {
         self.busy.set(false);
-        self.heading.set_label("Removal did not complete");
+        self.heading.set_label(&tr("uninstall-failed"));
         self.details.set_label(message);
-        self.status.set_label("Routing may be stopped. Retry the remaining steps, or close OpenWave. Restart OpenWave to resume normal operation if it is still installed.");
-        self.accept.set_label("Retry");
+        self.status.set_label(&tr("uninstall-failed-detail"));
+        self.accept.set_label(&tr("app-retry"));
         self.accept.set_sensitive(true);
-        self.cancel.set_label(if self.confirmed.get() {
-            "Close OpenWave"
+        self.cancel.set_label(&tr(if self.confirmed.get() {
+            "uninstall-close-openwave"
         } else {
-            "Cancel"
-        });
+            "obs-cancel"
+        }));
         self.cancel.set_sensitive(true);
         self.cancel.grab_focus();
     }
@@ -242,33 +242,34 @@ impl UninstallDialog {
             details.push_str(&result.guidance);
         }
         if !result.success {
+            let error = result
+                .error
+                .clone()
+                .unwrap_or_else(|| tr("uninstall-steps-incomplete"));
             self.failed(&format!(
-                "{}\n\nAlready completed:\n{}",
-                result
-                    .error
-                    .as_deref()
-                    .unwrap_or("Some removal steps did not complete."),
-                details
+                "{error}\n\n{}\n{details}",
+                tr("uninstall-already-completed")
             ));
             return;
         }
         self.busy.set(false);
-        self.heading.set_label(if result.app_removed {
-            "OpenWave uninstalled"
+        self.heading.set_label(&tr(if result.app_removed {
+            "uninstall-done"
         } else {
-            "Removal preparation complete"
-        });
+            "uninstall-prepared"
+        }));
         if !result.app_removed {
-            details.push_str("\n\nThe application has not been removed.");
+            details.push_str("\n\n");
+            details.push_str(&tr("uninstall-app-kept"));
         }
         self.details.set_label(details.trim());
-        self.status.set_label(if self.delete_settings.get() {
-            "Settings deletion was requested."
+        self.status.set_label(&tr(if self.delete_settings.get() {
+            "uninstall-settings-deleted"
         } else {
-            "Your settings and saved scenes were preserved."
-        });
+            "uninstall-settings-preserved"
+        }));
         self.accept.set_visible(false);
-        self.cancel.set_label("Close OpenWave");
+        self.cancel.set_label(&tr("uninstall-close-openwave"));
         self.cancel.set_sensitive(true);
         self.cancel.grab_focus();
     }

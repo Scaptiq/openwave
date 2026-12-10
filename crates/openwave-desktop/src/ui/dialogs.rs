@@ -9,33 +9,37 @@ use openwave_core::{
 use openwave_runtime::controller::AppCommand;
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc, sync::Arc};
 
+/// Icon names with the translation keys of their tooltips.
 const SOURCE_ICONS: &[(&str, &str)] = &[
-    ("applications-multimedia-symbolic", "Generic"),
-    ("applications-games-symbolic", "Games"),
-    ("input-gaming-symbolic", "Controller"),
-    ("audio-x-generic-symbolic", "Music"),
-    ("multimedia-player-symbolic", "Player"),
-    ("user-available-symbolic", "Voice"),
-    ("system-users-symbolic", "Chat"),
-    ("web-browser-symbolic", "Browser"),
-    ("video-display-symbolic", "Video"),
-    ("preferences-desktop-multimedia-symbolic", "Media"),
-    ("audio-headphones-symbolic", "Headphones"),
-    ("microphone-sensitivity-high-symbolic", "Mic"),
+    ("applications-multimedia-symbolic", "dialog-icon-generic"),
+    ("applications-games-symbolic", "source-app-category-game"),
+    ("input-gaming-symbolic", "dialog-icon-controller"),
+    ("audio-x-generic-symbolic", "dialog-icon-music"),
+    ("multimedia-player-symbolic", "dialog-icon-player"),
+    ("user-available-symbolic", "dialog-icon-voice"),
+    ("system-users-symbolic", "dialog-icon-chat"),
+    ("web-browser-symbolic", "dialog-icon-browser"),
+    ("video-display-symbolic", "dialog-icon-video"),
+    (
+        "preferences-desktop-multimedia-symbolic",
+        "dialog-icon-media",
+    ),
+    ("audio-headphones-symbolic", "device-headphones"),
+    ("microphone-sensitivity-high-symbolic", "dialog-icon-mic"),
 ];
 const MIX_ICONS: &[(&str, &str)] = &[
-    ("audio-headphones-symbolic", "Headphones"),
-    ("audio-speakers-symbolic", "Speakers"),
-    ("system-users-symbolic", "Chat"),
-    ("media-record-symbolic", "Record"),
-    ("camera-video-symbolic", "Stream"),
-    ("applications-games-symbolic", "Games"),
-    ("audio-x-generic-symbolic", "Music"),
-    ("microphone-sensitivity-high-symbolic", "Mic"),
-    ("audio-card-symbolic", "Audio"),
-    ("applications-multimedia-symbolic", "Media"),
-    ("network-transmit-symbolic", "Send"),
-    ("multimedia-player-symbolic", "Player"),
+    ("audio-headphones-symbolic", "device-headphones"),
+    ("audio-speakers-symbolic", "dialog-icon-speakers"),
+    ("system-users-symbolic", "dialog-icon-chat"),
+    ("media-record-symbolic", "dialog-icon-record"),
+    ("camera-video-symbolic", "dialog-icon-stream"),
+    ("applications-games-symbolic", "source-app-category-game"),
+    ("audio-x-generic-symbolic", "dialog-icon-music"),
+    ("microphone-sensitivity-high-symbolic", "dialog-icon-mic"),
+    ("audio-card-symbolic", "dialog-icon-audio"),
+    ("applications-multimedia-symbolic", "dialog-icon-media"),
+    ("network-transmit-symbolic", "dialog-icon-send"),
+    ("multimedia-player-symbolic", "dialog-icon-player"),
 ];
 
 fn hint(text: &str) -> gtk::Label {
@@ -62,7 +66,9 @@ fn icon_picker(
     choices: &[(&str, &str)],
 ) -> Rc<RefCell<String>> {
     let selected = Rc::new(RefCell::new(current.to_owned()));
-    let group = adw::PreferencesGroup::builder().title("Icon").build();
+    let group = adw::PreferencesGroup::builder()
+        .title(tr("dialog-icon"))
+        .build();
     let flow = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::Single)
         .max_children_per_line(6)
@@ -79,9 +85,10 @@ fn icon_picker(
     for (index, name) in names.iter().enumerate() {
         let child = gtk::FlowBoxChild::new();
         child.set_child(Some(&icons.image(name, 28)));
-        child.set_tooltip_text(Some(
-            choices.get(index).map(|(_, tip)| *tip).unwrap_or("Current"),
-        ));
+        child.set_tooltip_text(Some(&tr(choices
+            .get(index)
+            .map(|(_, tip)| *tip)
+            .unwrap_or("dialog-icon-current"))));
         flow.insert(&child, -1);
         if name == current {
             flow.select_child(&child);
@@ -105,7 +112,7 @@ pub fn show_error(parent: &gtk::Window, heading: &str, message: &str) {
         .heading(heading)
         .body(message)
         .build();
-    dialog.add_response("ok", "OK");
+    dialog.add_response("ok", &tr("dialog-ok"));
     dialog.set_close_response("ok");
     dialog.present(Some(parent));
 }
@@ -121,7 +128,7 @@ fn confirm(
         .heading(heading)
         .body(body)
         .build();
-    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("cancel", &tr("obs-cancel"));
     dialog.add_response("confirm", label);
     dialog.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
     dialog.set_default_response(Some("cancel"));
@@ -143,20 +150,23 @@ pub fn remove_source(
         return;
     };
     let consequence = if source.protected {
-        "The row stays removed when the device reconnects. Use Add Source to add it again."
+        "dialog-remove-source-protected"
     } else if source.kind == SourceKind::App {
-        "The bound application itself is not affected."
+        "dialog-remove-source-app"
     } else {
-        "The capture device itself is not affected."
+        "dialog-remove-source-device"
     };
     confirm(
         parent,
-        "Remove source?",
-        &format!(
-            "This deletes “{}” and its mix levels. {consequence}",
-            source.name
+        &tr("dialog-remove-source-title"),
+        &tr_args(
+            "dialog-remove-source-body",
+            &[
+                ("name", source.name.as_str()),
+                ("consequence", tr(consequence).as_str()),
+            ],
         ),
-        "Remove",
+        &tr("dialog-remove"),
         AppCommand::RemoveSource { source: id.clone() },
         submit,
     );
@@ -168,19 +178,22 @@ pub fn remove_mix(parent: &gtk::Window, id: &MixId, snapshot: Arc<AppSnapshot>, 
     if snapshot.desired.mixes.len() <= 1 {
         show_error(
             parent,
-            "Cannot delete the last mix",
-            "OpenWave needs at least one mix.",
+            &tr("dialog-last-mix-title"),
+            &tr("dialog-last-mix-body"),
         );
         return;
     }
     confirm(
         parent,
-        "Delete mix?",
-        &format!(
-            "“{}” and its levels for every source are deleted, and the “{}” audio device disappears. Anything recording or listening to it — OBS, Discord — loses that input until it is pointed somewhere else.",
-            mix.name, mix.description
+        &tr("dialog-delete-mix-title"),
+        &tr_args(
+            "dialog-delete-mix-body",
+            &[
+                ("name", mix.name.as_str()),
+                ("device", mix.description.as_str()),
+            ],
         ),
-        "Delete",
+        &tr("dialog-delete"),
         AppCommand::RemoveMix { mix: id.clone() },
         submit,
     );
@@ -206,21 +219,21 @@ pub fn edit_mix(
     }
 }
 fn mix_dialog(parent: &gtk::Window, mix: Option<Mix>, icons: Rc<Icons>, submit: Submit) {
-    let title = if mix.is_some() {
-        "Rename Mix"
+    let title = tr(if mix.is_some() {
+        "dialog-rename-mix"
     } else {
-        "Add Mix"
-    };
-    let (dialog, nav) = navigation_dialog(title, 460, 430);
-    let (page, header, body) = page(title);
+        "dialog-add-mix"
+    });
+    let (dialog, nav) = navigation_dialog(&title, 460, 430);
+    let (page, header, body) = page(&title);
     cancel(&header, &dialog);
     let name = entry(
         &body,
-        "Name",
-        "Mix name",
+        &tr("soundboard-name"),
+        &tr("dialog-mix-name"),
         mix.as_ref().map(|m| m.name.as_str()).unwrap_or(""),
     );
-    body.append(&hint("The name is OpenWave's own label. The audio device other applications record from keeps the name it was created with, so renaming never breaks an OBS or Discord setup."));
+    body.append(&hint(&tr("dialog-mix-name-hint")));
     let icon = icon_picker(
         &body,
         &icons,
@@ -229,7 +242,14 @@ fn mix_dialog(parent: &gtk::Window, mix: Option<Mix>, icons: Rc<Icons>, submit: 
             .unwrap_or("audio-speakers-symbolic"),
         MIX_ICONS,
     );
-    let save = action(&header, if mix.is_some() { "Save" } else { "Add Mix" });
+    let save = action(
+        &header,
+        &tr(if mix.is_some() {
+            "obs-save"
+        } else {
+            "dialog-add-mix"
+        }),
+    );
     require_name(&name, &save);
     let weak = save.downgrade();
     name.connect_entry_activated(move |_| {
@@ -269,11 +289,16 @@ fn mix_dialog(parent: &gtk::Window, mix: Option<Mix>, icons: Rc<Icons>, submit: 
 }
 
 pub fn save_scene(parent: &gtk::Window, submit: Submit) {
-    let dialog = adw::AlertDialog::builder().heading("Save Scene As").body("Save input, mix and device settings, including effect chains. Phantom power is not included.").build();
-    let name = adw::EntryRow::builder().title("Scene name").build();
+    let dialog = adw::AlertDialog::builder()
+        .heading(tr("dialog-save-scene-title"))
+        .body(tr("dialog-save-scene-body"))
+        .build();
+    let name = adw::EntryRow::builder()
+        .title(tr("dialog-scene-name"))
+        .build();
     dialog.set_extra_child(Some(&name));
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("save", "Save");
+    dialog.add_response("cancel", &tr("obs-cancel"));
+    dialog.add_response("save", &tr("obs-save"));
     dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
     dialog.set_response_enabled("save", false);
     dialog.set_close_response("cancel");
@@ -563,7 +588,7 @@ pub fn edit_source(
     let Some(source) = snapshot.desired.sources.get(id).cloned() else {
         return;
     };
-    let (dialog, nav) = navigation_dialog("Edit Source", 480, 560);
+    let (dialog, nav) = navigation_dialog(&tr("dialog-edit-source"), 480, 560);
     source_config(&dialog, &nav, source, true, snapshot, icons, submit);
     dialog.present(Some(parent));
 }
@@ -945,7 +970,7 @@ impl Bindings {
             let remove = gtk::Button::builder()
                 .icon_name("window-close-symbolic")
                 .valign(gtk::Align::Center)
-                .tooltip_text(format!("Stop matching {name}"))
+                .tooltip_text(tr_args("dialog-stop-matching", &[("name", name.as_str())]))
                 .build();
             remove.add_css_class("flat");
             let name = name.clone();
@@ -971,23 +996,35 @@ fn source_config(
     icons: Rc<Icons>,
     submit: Submit,
 ) {
-    let (page, header, body) = page(if editing {
-        "Edit Source"
+    let (page, header, body) = page(&tr(if editing {
+        "dialog-edit-source"
     } else {
-        "Name and Icon"
-    });
+        "dialog-name-and-icon"
+    }));
     if editing {
         cancel(&header, dialog);
     }
-    let name = entry(&body, "Name", "Source name", &source.name);
-    let save = action(&header, if editing { "Save" } else { "Add Source" });
+    let name = entry(
+        &body,
+        &tr("soundboard-name"),
+        &tr("dialog-source-name"),
+        &source.name,
+    );
+    let save = action(
+        &header,
+        &tr(if editing {
+            "obs-save"
+        } else {
+            "matrix-add-to-mix"
+        }),
+    );
     let bindings = if source.is_wavecast_input() {
         require_name(&name, &save);
         None
     } else if source.kind == SourceKind::App {
         let group = adw::PreferencesGroup::builder()
-            .title("Applications")
-            .description("Audio from any of these is gathered under this row's single fader.")
+            .title(tr("dialog-applications"))
+            .description(tr("dialog-applications-description"))
             .build();
         body.append(&group);
         let list = gtk::ListBox::builder()
@@ -995,12 +1032,14 @@ fn source_config(
             .build();
         list.add_css_class("boxed-list");
         group.add(&list);
-        let pending = adw::EntryRow::builder().title("Add an application").build();
+        let pending = adw::EntryRow::builder()
+            .title(tr("dialog-add-application"))
+            .build();
         group.add(&pending);
         let add = gtk::Button::builder()
             .icon_name("list-add-symbolic")
             .valign(gtk::Align::Center)
-            .tooltip_text("Add this name; separate several with commas")
+            .tooltip_text(tr("dialog-add-application-tooltip"))
             .build();
         add.add_css_class("flat");
         pending.add_suffix(&add);
@@ -1087,20 +1126,25 @@ fn source_config(
         Some(bindings)
     } else {
         let group = adw::PreferencesGroup::builder()
-            .title("Capture Device")
+            .title(tr("dialog-capture-device"))
             .build();
         group.add(
             &adw::ActionRow::builder()
                 .title(&source.node_name)
-                .subtitle("The capture device this row is bound to")
+                .subtitle(tr("dialog-capture-device-description"))
                 .build(),
         );
         body.append(&group);
         require_name(&name, &save);
         None
     };
-    let group = entry(&body, "Group", "Group name", &source.group);
-    body.append(&hint("Sources sharing a group are mutually exclusive: unmuting one mutes the others. Leave blank for none."));
+    let group = entry(
+        &body,
+        &tr("dialog-group"),
+        &tr("dialog-group-name"),
+        &source.group,
+    );
+    body.append(&hint(&tr("dialog-group-hint")));
     let icon = icon_picker(&body, &icons, &source.icon_name, SOURCE_ICONS);
     let weak = dialog.downgrade();
     save.connect_clicked(move |_| {

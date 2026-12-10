@@ -776,6 +776,19 @@ impl Controller {
             }
             AppCommand::EditSmartSwitch { edit } => {
                 let mut policy = self.store.matrix.value().smart_switch()?;
+                // Like Wave Link, turning Smart Switch on with an empty list
+                // starts the list with the device the mix plays to now.
+                if let openwave_core::smart_switch::SmartSwitchEdit::SetEnabled {
+                    mix,
+                    enabled: true,
+                } = &edit
+                    && policy.priority.is_empty()
+                {
+                    let current = self.store.matrix.value().output(mix).to_owned();
+                    if !matches!(current.as_str(), "auto" | "none") {
+                        policy.priority.push(current);
+                    }
+                }
                 edit.apply(&mut policy)?;
                 self.execute(id, AppCommand::SetSmartSwitch { policy })?;
             }

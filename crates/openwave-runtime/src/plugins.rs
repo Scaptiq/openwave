@@ -115,6 +115,66 @@ pub fn inspect_parameters(
     ParameterReport::decode(&bytes, &entry)
 }
 
+/// Standard Linux VST3 locations, in the order the VST3 specification lists
+/// them, preceded by any directories named in `VST3_PATH`.
+pub fn vst3_search_roots() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = std::env::var_os("VST3_PATH")
+        .map(|value| std::env::split_paths(&value).collect())
+        .unwrap_or_default();
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(PathBuf::from(home).join(".vst3"));
+    }
+    roots.extend(
+        ["/usr/lib/vst3", "/usr/local/lib/vst3", "/usr/lib64/vst3"]
+            .into_iter()
+            .map(PathBuf::from),
+    );
+    roots
+}
+
+/// Like Wave Link's plugin list: find installed VST3 bundles without loading
+/// any plugin code. Bundles are not entered, the walk is bounded, unreadable
+/// folders are skipped and the result is sorted by file name.
+pub fn installed_vst3_bundles(roots: &[PathBuf]) -> Vec<PathBuf> {
+    const MAX_ENTRIES: usize = 10_000;
+    const MAX_DEPTH: usize = 6;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut found = Vec::new();
+    let mut pending: std::collections::VecDeque<(PathBuf, usize)> =
+        roots.iter().cloned().map(|root| (root, 0)).collect();
+    let mut visited = 0;
+    while let Some((path, depth)) = pending.pop_front() {
+        visited += 1;
+        if visited > MAX_ENTRIES {
+            break;
+        }
+        let Ok(canonical) = path.canonicalize() else {
+            continue;
+        };
+        if !canonical.is_dir() || !seen.insert(canonical.clone()) {
+            continue;
+        }
+        if canonical.extension().is_some_and(|ext| ext == "vst3") {
+            found.push(canonical);
+            continue;
+        }
+        if depth >= MAX_DEPTH {
+            continue;
+        }
+        if let Ok(entries) = std::fs::read_dir(&canonical) {
+            for entry in entries.flatten() {
+                pending.push_back((entry.path(), depth + 1));
+            }
+        }
+    }
+    found.sort_by_key(|path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_lowercase())
+            .unwrap_or_default()
+    });
+    found
+}
+
 /// Call from a background thread, never GTK's or the controller's event loop.
 /// Cancellation/deadline terminate and reap the owned process group. This is
 /// crash isolation, not a security sandbox for hostile native plugins.

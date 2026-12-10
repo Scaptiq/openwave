@@ -1240,7 +1240,7 @@ impl Sidebar {
     }
 }
 
-fn dsp_title(parameter: DspParameter) -> String {
+pub(crate) fn dsp_title(parameter: DspParameter) -> String {
     tr(match parameter {
         DspParameter::ExpanderThreshold => "hardware-dsp-expander-threshold",
         DspParameter::ExpanderRatio => "hardware-dsp-expander-ratio",

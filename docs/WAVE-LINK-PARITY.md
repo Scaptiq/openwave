@@ -3105,3 +3105,58 @@ unless noted.
   channel; a newly found Wave mic feeds every mix except Personal.
 - **Limits.** 8 software or non-Wave channels, 4 Wave inputs, unlimited
   apps per channel. Channel Boost is 0–12 dB (XLR Pro hardware mixing).
+
+## Cross-check against Wave Link 3.5 code — 2026-12-10
+
+A pass over the decompiled Wave Link 3.5 mixer, outputs, effects and
+device code against OpenWave changed the following to match Wave Link:
+
+- **Listening.** Choosing a listening mix moves the main output device into
+  it, in front of the outputs the mix already has. Smart Switch replaces
+  only the main device and keeps the mix's other outputs. With no preferred
+  device connected it falls back to automatic choice instead of silence.
+  Moving the Smart Switch device into another mix moves the listening mix.
+  Turning Smart Switch on with an empty list starts it with the current
+  device. Smart Switch is managed only from the listening controls, not
+  from each mix menu.
+- **Sends.** A send is in a mix while it exists, whatever its level. A send
+  at 0 % can be removed, keeps its muted route open and is reported by Audio
+  Flow as routed. Removing and re-adding a send in one session restores its
+  level and mute. Muting a send that is not in the mix does nothing.
+- **Channels.** An app belongs to one channel; binding it elsewhere moves
+  it. The app pickers offer "Move from another channel". The soundboard
+  can be created as a channel. A channel icon picked by the user is kept
+  instead of the app icon stack.
+- **Meters.** Channel meters are post-fader, and every send has its own
+  post-fader meter.
+- **Outputs.** Output devices report volume and mute. A mix shows Wave
+  Link's four output warnings, and Audio Flow lists muted outputs, muted
+  sends and channels in no mix (also when idle). The output picker lists
+  free devices first and names the mix that holds a device.
+- **Effects.** The FX button is highlighted while any effect processes the
+  channel. The VST dialog lists installed VST3 bundles, and duplicate
+  effects are numbered "Name (2)".
+- **Wave Cast.** Local edits cannot route a received channel back into a
+  mix sent to the same peer while a session runs.
+- **Compact mixer.** A view of one mix lists only its channels; the
+  horizontal compact mixer keeps its own mix choice.
+
+Intentional differences that remain:
+
+- The mix master fader stays in the matrix header as well as Wave Link's
+  per-mix controls; Wave Link has it only in the mix dialog.
+- Renaming a mix keeps the published PipeWire device name, so OBS and
+  Discord setups do not break.
+- There is no global "main output device"; clicking the listening mix
+  again does not remove its device.
+- Faders use wpctl's cubic volume scale (50 % ≈ −18 dB), not Wave Link's
+  linear −60…0 dB map.
+- No fixed limits of 8 software channels, 4 Wave channels or 5 mixes.
+- VST bypass and order changes apply with the Apply button, because each
+  change rebuilds the filter chain.
+- Ducking and Channel Boost are XLR Pro features in Wave Link and are not
+  offered for the Wave XLR MK.2. Voice Focus is proprietary.
+
+Open items need a USB capture of Wave Link on Windows: the MK.2 High Power
+mapping, headphone output mute, Inline Boost Compatibility, phantom-power
+state, LED mute colour, and the direction of the monitor mix.

@@ -213,7 +213,12 @@ pub(crate) struct Rig {
 impl Rig {
     pub(crate) fn new(matrix: Value, units: Vec<UnitSnapshot>) -> Self {
         let root = PrivateRoot::new();
-        for (name, value) in [("sources.json", json!({})), ("mixes.json", matrix)] {
+        // Widget tests compare English text, whatever the desktop locale is.
+        for (name, value) in [
+            ("sources.json", json!({})),
+            ("mixes.json", matrix),
+            ("ui-state.json", json!({"language": "en"})),
+        ] {
             std::fs::write(root.0.join(name), serde_json::to_vec(&value).unwrap()).unwrap();
         }
         let state = Arc::new(Mutex::new(FixtureState {
