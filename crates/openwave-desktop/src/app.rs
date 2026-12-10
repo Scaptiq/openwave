@@ -99,6 +99,28 @@ pub fn run(args: Vec<String>) -> i32 {
             ui.activate();
         }
     });
+    // Logout, `kill` and Ctrl+C must take the normal shutdown path below, or the
+    // runtime's PipeWire sinks and routes outlive the process.
+    let terminate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for signal in [
+        signal_hook::consts::SIGTERM,
+        signal_hook::consts::SIGINT,
+        signal_hook::consts::SIGHUP,
+    ] {
+        if let Err(error) = signal_hook::flag::register(signal, terminate.clone()) {
+            eprintln!("openwave: cannot handle signal {signal}: {error}");
+        }
+    }
+    {
+        let application = application.clone();
+        glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
+            if terminate.load(std::sync::atomic::Ordering::Relaxed) {
+                application.quit();
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+    }
     let code: i32 = application.run_with_args(&args).into();
     // Application::shutdown must not join workers. Even unusual loop exits drain here,
     // after GTK has returned, and retain ownership of temporary inspection threads.
@@ -119,7 +141,27 @@ pub fn run(args: Vec<String>) -> i32 {
         if ui.handle.snapshot().lifecycle != Lifecycle::Stopped {
             let _ = ui.handle.submit(AppCommand::Shutdown);
         }
-        let stopped = ui.handle.wait_stopped();
+        // A failed graph cleanup freezes the controller and waits for another
+        // shutdown request. Retry a few times, then exit instead of hanging.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut retries = 0;
+        let stopped = loop {
+            match ui.handle.snapshot().lifecycle {
+                Lifecycle::Stopped => break ui.handle.wait_stopped(),
+                Lifecycle::Frozen if retries < 3 => {
+                    retries += 1;
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    let _ = ui.handle.submit(AppCommand::Shutdown);
+                }
+                _ if std::time::Instant::now() >= deadline => {
+                    break Err(openwave_runtime::controller::ShutdownError {
+                        message: "Shutdown did not finish; some OpenWave audio nodes may remain until the next start".into(),
+                        issues: Vec::new(),
+                    });
+                }
+                _ => std::thread::sleep(std::time::Duration::from_millis(100)),
+            }
+        };
         for worker in ui.inspection_workers.borrow_mut().drain(..) {
             if worker.join().is_err() {
                 eprintln!("openwave: background worker panicked");

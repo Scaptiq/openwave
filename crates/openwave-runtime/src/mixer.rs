@@ -148,6 +148,25 @@ fn text(value: Option<&Value>) -> Option<String> {
         _ => None,
     })
 }
+/// Owner tokens of runtime sinks created by this user's OpenWave processes.
+fn owner_ledger() -> Result<std::path::PathBuf> {
+    Ok(crate::paths::state_dir()?.join("sink-owners"))
+}
+/// Keeps the newest tokens only; older sinks were unloaded or are long gone.
+fn remember_owner(owner: &str) -> Result<()> {
+    const KEPT: usize = 64;
+    let path = owner_ledger()?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let ledger = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut tokens: Vec<&str> = ledger.lines().filter(|line| !line.is_empty()).collect();
+    tokens.push(owner);
+    let start = tokens.len().saturating_sub(KEPT);
+    let mut content = tokens[start..].join("\n");
+    content.push('\n');
+    crate::service::atomic_write(&path, &content)
+}
 fn number(value: Option<&Value>) -> Option<u32> {
     value.and_then(|v| {
         v.as_u64()
@@ -776,6 +795,11 @@ pub trait GraphBackend: Send {
     fn snapshot(&mut self) -> Result<GraphSnapshot>;
     fn write_definitions(&mut self, mixes: &Mixes) -> Result<()>;
     fn create_sink(&mut self, name: &str, description: &str, owner: &str) -> Result<u32>;
+    /// Whether this installation created a runtime sink with this owner token.
+    /// A successor process adopts only such sinks after a crash or kill.
+    fn created_owner(&self, _owner: &str) -> bool {
+        false
+    }
     fn unload_module(&mut self, module: u32) -> Result<()>;
     fn destroy_node(&mut self, node: u32) -> Result<()>;
     fn move_stream(&mut self, stream: &StreamSnapshot, sink: &str) -> Result<()>;
@@ -948,7 +972,15 @@ impl GraphBackend for SubprocessPipeWire {
     fn write_definitions(&mut self, mixes: &Mixes) -> Result<()> {
         crate::setup::write_mixes_conf(&self.paths, mixes)
     }
+    fn created_owner(&self, owner: &str) -> bool {
+        owner_ledger()
+            .and_then(|path| Ok(std::fs::read_to_string(path)?))
+            .is_ok_and(|ledger| ledger.lines().any(|line| line == owner))
+    }
     fn create_sink(&mut self, name: &str, description: &str, owner: &str) -> Result<u32> {
+        // Record the token before the sink exists, so a crash right after
+        // creation still leaves the successor proof of ownership.
+        remember_owner(owner)?;
         let props = routing::pulse_properties(json!({"node.description":description,"media.name":name,"openwave.owner":owner,"priority.session":0,"monitor.channel-volumes":true,"state.restore-props":false}).as_object().expect("object"))?;
         let output = self.run(
             "pactl",
@@ -1434,6 +1466,7 @@ struct Reconciler {
     moved: HashMap<NodeIdentity, MovedStream>,
     pending_masters: Vec<(MixId, NodeIdentity, f64, bool)>,
     graph_trace: Option<GraphTrace>,
+    logged_errors: Vec<OperationIssue>,
 }
 impl Reconciler {
     fn new(
@@ -1469,6 +1502,7 @@ impl Reconciler {
             moved: HashMap::new(),
             pending_masters: Vec::new(),
             graph_trace: GraphTrace::from_env(),
+            logged_errors: Vec::new(),
         }
     }
     fn run(&mut self, interval: Duration) -> Result<()> {
@@ -1731,6 +1765,13 @@ impl Reconciler {
         if let Some(timing) = &mut timing {
             timing.reconciled();
         }
+        // Log routing problems once per change so a silent graph has a cause on record.
+        if errors != self.logged_errors {
+            for error in errors.iter().filter(|e| !self.logged_errors.contains(e)) {
+                log::warn!("Routing issue on {}: {}", error.target, error.message);
+            }
+            self.logged_errors = errors.clone();
+        }
         if let Some(error) = self.discovery_error.take() {
             let mut observation = self.last.clone();
             observation.observation = Observation::Unknown(error.clone());
@@ -1977,6 +2018,29 @@ impl Reconciler {
                     );
                     return Ok(true);
                 }
+            }
+            // A runtime sink left behind by an OpenWave process that ended without
+            // its shutdown (crash, kill, logout) carries an owner token this
+            // installation recorded. Adopt it instead of leaving every route unbuilt;
+            // a same-name sink with any other token stays foreign.
+            if let (Some(owner), Some(module)) = (
+                node.properties
+                    .get("openwave.owner")
+                    .and_then(Value::as_str)
+                    .filter(|owner| !owner.is_empty() && self.backend.created_owner(owner)),
+                number(node.properties.get("pulse.module.id")),
+            ) {
+                log::info!("Adopting sink {name} left by an earlier OpenWave process");
+                self.sinks.insert(
+                    name.into(),
+                    OwnedSink {
+                        cookie: graph.cookie,
+                        module,
+                        owner: owner.into(),
+                        missing: 0,
+                    },
+                );
+                return Ok(true);
             }
             return Err(identity_error(format!(
                 "Unproven existing sink {name}; generated configuration has been refreshed. Restart the audio session explicitly to load it."

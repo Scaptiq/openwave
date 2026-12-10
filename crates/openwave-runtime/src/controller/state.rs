@@ -632,6 +632,7 @@ impl Controller {
     }
     fn commit_sources(&mut self, mut sources: Sources) -> Result<()> {
         openwave_core::routing::move_new_app_bindings(self.store.sources.value(), &mut sources);
+        openwave_core::routing::clear_non_device_groups(&mut sources);
         if self
             .plugin_editor
             .as_ref()

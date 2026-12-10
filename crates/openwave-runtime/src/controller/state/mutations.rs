@@ -904,6 +904,14 @@ impl Controller {
                 } else {
                     target.to_string()
                 };
+                let dragged = before
+                    .get(&source)
+                    .ok_or_else(|| OperationError::invalid("Unknown dragged source"))?;
+                if dragged.kind != SourceKind::Device || target_source.kind != SourceKind::Device {
+                    return Err(OperationError::invalid(
+                        "Only microphone channels can share a group",
+                    ));
+                }
                 let mut candidate = before.clone();
                 candidate
                     .get_mut(&source)

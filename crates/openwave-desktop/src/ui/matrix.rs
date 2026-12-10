@@ -2594,9 +2594,30 @@ impl MatrixState {
         widget.add_controller(drag);
         let drop = gtk::DropTarget::new(String::static_type(), gdk::DragAction::MOVE);
         let weak = widget.downgrade();
-        drop.connect_motion(move |_, _, y| {
+        // Exclusive groups switch between microphones; other rows only reorder.
+        let is_device = |state: &Self, id: &SourceId| {
+            state
+                .latest
+                .borrow()
+                .desired
+                .sources
+                .get(id)
+                .is_some_and(|source| source.kind == SourceKind::Device)
+        };
+        let (motion_state, motion_target) = (Rc::downgrade(self), source.clone());
+        drop.connect_motion(move |target, _, y| {
             if let Some(widget) = weak.upgrade() {
-                let grouping = grouping(&widget, y);
+                let dragged_device = target
+                    .value()
+                    .and_then(|value| value.get::<String>().ok())
+                    .and_then(|value| SourceId::new(value).ok())
+                    .zip(motion_state.upgrade())
+                    .is_some_and(|(id, state)| is_device(&state, &id));
+                let grouping = grouping(&widget, y)
+                    && dragged_device
+                    && motion_state
+                        .upgrade()
+                        .is_some_and(|state| is_device(&state, &motion_target));
                 css(&widget, "openwave-drop-group", grouping);
                 css(&widget, "openwave-drop-target", !grouping);
             }
@@ -2625,7 +2646,10 @@ impl MatrixState {
             if dragged == target || !state.latest.borrow().desired.sources.contains_key(&dragged) {
                 return false;
             }
-            let command = if grouping(&widget, y) {
+            let command = if grouping(&widget, y)
+                && is_device(&state, &dragged)
+                && is_device(&state, &target)
+            {
                 AppCommand::JoinGroup {
                     source: dragged,
                     target: target.clone(),

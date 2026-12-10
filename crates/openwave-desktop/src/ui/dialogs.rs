@@ -1138,13 +1138,17 @@ fn source_config(
         require_name(&name, &save);
         None
     };
-    let group = entry(
-        &body,
-        &tr("dialog-group"),
-        &tr("dialog-group-name"),
-        &source.group,
-    );
-    body.append(&hint(&tr("dialog-group-hint")));
+    // Exclusive groups switch between microphones only.
+    let group = (source.kind == SourceKind::Device).then(|| {
+        let group = entry(
+            &body,
+            &tr("dialog-group"),
+            &tr("dialog-group-name"),
+            &source.group,
+        );
+        body.append(&hint(&tr("dialog-group-hint")));
+        group
+    });
     let icon = icon_picker(&body, &icons, &source.icon_name, SOURCE_ICONS);
     let weak = dialog.downgrade();
     save.connect_clicked(move |_| {
@@ -1173,7 +1177,7 @@ fn source_config(
                     name: Some(text),
                     icon_name: Some(icon.borrow().clone()),
                     match_app_names: names,
-                    group: Some(group.text().trim().into()),
+                    group: group.as_ref().map(|group| group.text().trim().into()),
                     ..Default::default()
                 },
             });
@@ -1186,7 +1190,9 @@ fn source_config(
                     .insert("icon_chosen".into(), serde_json::Value::Bool(true));
             }
             source.icon_name = icon.borrow().clone();
-            source.group = group.text().trim().into();
+            if let Some(group) = &group {
+                source.group = group.text().trim().into();
+            }
             if let Some(names) = names {
                 source.match_app_names = names;
             }

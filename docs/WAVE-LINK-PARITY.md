@@ -3172,3 +3172,20 @@ Still open: Inline Boost Compatibility (its field exists only in a schema that
 conflicts with the verified MK.2 layout), phantom-power mute state, LED mute
 colour, mixer mode (linear self-monitoring) and the post-VST monitoring
 source.
+
+### Routing after an unclean exit — 2026-12-10
+
+A killed or crashed OpenWave left its runtime mix and channel sinks in
+PipeWire. The next start refused those sinks as unproven and built no routes:
+the mixes existed, but no channel reached them and apps stayed on their old
+outputs. OpenWave now records the owner token of each runtime sink in
+`$XDG_STATE_HOME/openwave/sink-owners` before creating it. A later process
+adopts only sinks carrying a recorded token; a same-name sink with another
+token stays foreign. SIGTERM, SIGINT and SIGHUP now take the normal shutdown
+path, and a failed cleanup no longer blocks the exit indefinitely.
+
+Exclusive channel groups now apply to microphone (device) channels only. A
+drop on the middle of a row could previously group an app channel with a
+microphone, so unmuting one muted the other. App channels lose such a group
+on the next change, and the channel dialog offers the group field only for
+microphones.

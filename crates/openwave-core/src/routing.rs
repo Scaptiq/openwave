@@ -22,6 +22,17 @@ pub fn normalize_identity(value: &str) -> String {
 /// Like Wave Link, an app belongs to one channel. A binding that a channel
 /// gains in `after` is removed from every other app channel, so the last
 /// assignment wins and the app moves instead of being bound twice.
+/// Exclusive groups only switch between microphone (device) channels. Clears
+/// the group of every other channel, which older versions could set by a drop
+/// on the middle of a row.
+pub fn clear_non_device_groups(sources: &mut Sources) {
+    for source in sources.values_mut() {
+        if source.kind != SourceKind::Device {
+            source.group.clear();
+        }
+    }
+}
+
 pub fn move_new_app_bindings(before: &Sources, after: &mut Sources) {
     let gained: Vec<(SourceId, String)> = after
         .iter()
@@ -399,15 +410,24 @@ pub fn set_source_muted(
     target: &SourceId,
     muted: bool,
 ) -> Result<Vec<MuteChange>> {
-    let group = sources
+    let target_source = sources
         .get(target)
-        .ok_or_else(|| OperationError::invalid("Unknown source"))?
-        .group
-        .clone();
+        .ok_or_else(|| OperationError::invalid("Unknown source"))?;
+    // Exclusive groups switch between microphones only; an application channel
+    // never mutes or is muted by another channel.
+    let group = if target_source.kind == SourceKind::Device {
+        target_source.group.clone()
+    } else {
+        String::new()
+    };
     let mut changes = Vec::new();
     if !muted && !group.is_empty() {
         for (id, source) in sources.iter_mut() {
-            if id != target && source.group == group && !source.muted {
+            if id != target
+                && source.kind == SourceKind::Device
+                && source.group == group
+                && !source.muted
+            {
                 source.muted = true;
                 changes.push(MuteChange {
                     source: id.clone(),
@@ -429,7 +449,10 @@ pub fn set_source_muted(
 
 pub fn source_groups(sources: &Sources) -> Vec<String> {
     let mut counts = BTreeMap::new();
-    for source in sources.values().filter(|s| !s.group.is_empty()) {
+    for source in sources
+        .values()
+        .filter(|s| s.kind == SourceKind::Device && !s.group.is_empty())
+    {
         *counts.entry(&source.group).or_insert(0) += 1;
     }
     counts
@@ -449,7 +472,7 @@ pub fn switch_group(sources: &mut Sources, group: &str) -> Result<Option<GroupSw
     }
     let members: Vec<_> = sources
         .iter()
-        .filter(|(_, source)| source.group == group)
+        .filter(|(_, source)| source.kind == SourceKind::Device && source.group == group)
         .map(|(id, source)| (id.clone(), source.muted))
         .collect();
     if members.len() < 2 {

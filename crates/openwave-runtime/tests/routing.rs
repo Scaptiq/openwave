@@ -94,6 +94,7 @@ struct World {
     panic_snapshot: bool,
     mute_gate: Option<(String, mpsc::Sender<()>, mpsc::Receiver<()>)>,
     default_sink: Option<String>,
+    created_owners: HashSet<String>,
 }
 impl World {
     fn new() -> Self {
@@ -325,8 +326,13 @@ impl GraphBackend for FakeBackend {
         w.writes += 1;
         Ok(())
     }
+    fn created_owner(&self, owner: &str) -> bool {
+        let w = self.0.lock().expect("routing fixture lock poisoned");
+        w.created_owners.contains(owner)
+    }
     fn create_sink(&mut self, name: &str, _: &str, owner: &str) -> Result<u32> {
         let mut w = self.0.lock().expect("routing fixture lock poisoned");
+        w.created_owners.insert(owner.into());
         let module = w.id();
         w.sink(name, Some((module, owner)), None);
         w.mutations += 1;
@@ -1586,6 +1592,33 @@ fn foreign_same_name_is_not_adopted_and_reused_module_is_never_unloaded() {
     f.apply();
     f.mixer.stop().unwrap();
     assert!(!f.world.lock().unwrap().unloads.contains(&8));
+}
+
+#[test]
+fn sink_left_by_an_earlier_process_is_adopted_and_routed() {
+    let mut f = Fixture::new();
+    let orphan = {
+        let mut w = f.world.lock().expect("routing fixture lock poisoned");
+        w.created_owners.insert("earlier-run".into());
+        w.sink("openwave_src_music", Some((8, "earlier-run")), None)
+    };
+    let stream = f
+        .world
+        .lock()
+        .expect("routing fixture lock poisoned")
+        .stream("Music", "Music", "headphones");
+    f.app("music", "Music");
+    f.apply();
+    f.observation(|o| o.source_inputs.contains_key(&sid("music")));
+    {
+        let w = f.world.lock().expect("routing fixture lock poisoned");
+        assert_eq!(w.node_id("openwave_src_music"), Some(orphan));
+        assert_eq!(w.destination(stream), Some("openwave_src_music"));
+    }
+    f.desired.sources.clear();
+    f.apply();
+    f.mixer.stop().unwrap();
+    assert!(f.world.lock().unwrap().unloads.contains(&8));
 }
 
 #[test]

@@ -12,6 +12,7 @@ openwave-runtime.workspace = true
 gtk.workspace = true
 adw.workspace = true
 glib.workspace = true
+signal-hook.workspace = true
 gio.workspace = true
 serde_json.workspace = true
 indexmap.workspace = true

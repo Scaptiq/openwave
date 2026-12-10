@@ -1542,6 +1542,7 @@ dependencies = [
  "openwave-core",
  "openwave-runtime",
  "serde_json",
+ "signal-hook",
  "unic-langid",
 ]
 

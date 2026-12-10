@@ -162,8 +162,10 @@ fn ready_wave_preference_changes_only_automatic_and_still_requires_unique_identi
 #[test]
 fn group_handover_silences_first_and_switches_in_row_order() {
     let mut sources = normalize_sources(json!({
-        "z":{"group":"Mics"}, "a":{"group":"Mics", "muted":true},
-        "b":{"group":"Mics", "muted":true}, "other":{"group":"Other"}
+        "z":{"kind":"device","node_name":"z","group":"Mics"},
+        "a":{"kind":"device","node_name":"a","group":"Mics", "muted":true},
+        "b":{"kind":"device","node_name":"b","group":"Mics", "muted":true},
+        "other":{"kind":"device","node_name":"other","group":"Other"}
     }))
     .unwrap();
     let change = switch_group(&mut sources, "Mics").unwrap().unwrap();
@@ -205,7 +207,11 @@ fn group_handover_silences_first_and_switches_in_row_order() {
 
 #[test]
 fn same_value_open_observation_still_silences_stale_peer() {
-    let mut sources = normalize_sources(json!({"one":{"group":"m"}, "two":{"group":"m"}})).unwrap();
+    let mut sources = normalize_sources(json!({
+        "one":{"kind":"device","node_name":"one","group":"m"},
+        "two":{"kind":"device","node_name":"two","group":"m"}
+    }))
+    .unwrap();
     // A caller can reconcile stale observations even when the target value did not change.
     sources.get_mut("two").unwrap().muted = false;
     let changes = set_source_muted(&mut sources, &SourceId::new("one").unwrap(), false).unwrap();
@@ -217,6 +223,32 @@ fn same_value_open_observation_still_silences_stale_peer() {
         }]
     );
     assert!(!sources["one"].muted && sources["two"].muted);
+}
+
+#[test]
+fn application_channels_never_join_a_microphone_group() {
+    let mut sources = normalize_sources(json!({
+        "mic":{"kind":"device","node_name":"mic","group":"Discord"},
+        "discord":{"kind":"app","group":"Discord","muted":true}
+    }))
+    .unwrap();
+    let changes =
+        set_source_muted(&mut sources, &SourceId::new("discord").unwrap(), false).unwrap();
+    assert_eq!(
+        changes,
+        [MuteChange {
+            source: SourceId::new("discord").unwrap(),
+            muted: false
+        }]
+    );
+    assert!(!sources["mic"].muted);
+    set_source_muted(&mut sources, &SourceId::new("mic").unwrap(), false).unwrap();
+    assert!(!sources["discord"].muted);
+    assert!(source_groups(&sources).is_empty());
+    assert!(switch_group(&mut sources, "Discord").unwrap().is_none());
+    clear_non_device_groups(&mut sources);
+    assert!(sources["discord"].group.is_empty());
+    assert_eq!(sources["mic"].group, "Discord");
 }
 
 fn unquote(text: &str) -> String {

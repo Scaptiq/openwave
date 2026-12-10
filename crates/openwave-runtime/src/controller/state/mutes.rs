@@ -53,6 +53,7 @@ impl Controller {
         });
         for (id, source) in self.store.sources.value() {
             if source.muted
+                || source.kind != SourceKind::Device
                 || source.group.is_empty()
                 || before.get(id).is_some_and(|old| {
                     !old.muted && old.group == source.group && old.node_name == source.node_name
