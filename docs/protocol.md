@@ -356,9 +356,20 @@ describe a 61-byte block at selector `0x0016`, bank `0x0203`, on MK.2 firmware
 1.0.15. Brightness occupies byte 0 (static ring) and byte 2 (moving meter).
 Four-byte color slots start at 11 (gain mode), 19 (headphone mode) and 27
 (monitor-mix mode), ordered blue, green, red, white. The factory uses the
-white channel alone. Brightness below byte value 8 was not measured; byte 1
-and all other offsets remain unknown. These observations do not establish
-mute-light control or an off setting.
+white channel alone. Brightness below byte value 8 was not measured. These
+observations do not establish mute-light control or an off setting.
+
+Byte 60 reports the physical dial mode. On 2026-12-10, one physical `00b6`
+unit on firmware 1.0.15 was polled every 50 ms while its dial was pressed
+through two full cycles. Byte 60 stepped `01` → `03` → `04` → `01` twice. No
+other byte in this block or in blocks `0x0001`, `0x0004`, `0x0005` and
+`0x0006` tracked the presses. `01` is gain, `03` headphone volume (the
+headphone block moved only while `03` was set) and `04` monitor mix. OpenWave
+reads it on each poll and reports other values as unknown. Byte 1 and the
+remaining offsets are still unknown. An LED edit writes byte 60 back as
+read; whether the firmware honours a written dial mode is untested. A dial
+press between that read and write would therefore surface as a readback
+mismatch rather than be silently reverted, unless the firmware applies it.
 
 Implementation must preserve the complete raw block, including mixed RGBW
 values when unrelated fields change. This needs a separate exact-length

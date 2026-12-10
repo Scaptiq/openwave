@@ -1148,7 +1148,12 @@ impl UnitBackend for SyncedDevice {
             )
         {
             state.hardware_led = Some(match self.vendor.read_led() {
-                Ok(led) => Observation::Known(led),
+                Ok(led) => {
+                    if let Some(mode) = led.dial_mode() {
+                        state.knob_mode = mode;
+                    }
+                    Observation::Known(led)
+                }
                 Err(error) => Observation::Unknown(error),
             });
         }

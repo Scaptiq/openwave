@@ -119,3 +119,20 @@ fn color_edits_are_mode_scoped_and_invalid_batches_do_not_mutate() {
         }
     }
 }
+
+#[test]
+fn dial_mode_follows_byte_60() {
+    use openwave_core::protocol::KnobMode;
+    let mut bytes = [0u8; LENGTH];
+    for (raw, mode) in [
+        (1, Some(KnobMode::Gain)),
+        (3, Some(KnobMode::Headphones)),
+        (4, Some(KnobMode::MonitorMix)),
+        (0, None),
+        (2, None),
+        (5, None),
+    ] {
+        bytes[60] = raw;
+        assert_eq!(LedBlock::decode(&bytes).unwrap().dial_mode(), mode);
+    }
+}

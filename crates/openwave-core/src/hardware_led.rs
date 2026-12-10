@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 
 pub const BLOCK: u16 = 0x16;
 pub const LENGTH: usize = 61;
+/// Byte 60 tracks the physical dial mode (observed on firmware 1.0.15).
+const DIAL_MODE: usize = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BrightnessTarget {
@@ -93,6 +95,16 @@ impl LedBlock {
             BrightnessTarget::Ring => 0,
             BrightnessTarget::Meter => 2,
         }]
+    }
+    /// The mode the physical dial currently controls; unrecognised values are `None`.
+    pub fn dial_mode(&self) -> Option<crate::protocol::KnobMode> {
+        use crate::protocol::KnobMode;
+        match self.bytes[DIAL_MODE] {
+            1 => Some(KnobMode::Gain),
+            3 => Some(KnobMode::Headphones),
+            4 => Some(KnobMode::MonitorMix),
+            _ => None,
+        }
     }
     pub fn color(&self, mode: Mode) -> Color {
         let at = mode.offset();
