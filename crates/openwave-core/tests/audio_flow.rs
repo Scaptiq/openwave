@@ -353,18 +353,18 @@ fn diagnoses_unrouted_channels_and_traces_capture_or_master_mutes() {
         &device_target,
         FlowIssueKind::SourceUnrouted
     ));
-    assert!(
-        !graph
-            .issues
-            .iter()
-            .any(|issue| issue.target == FlowSelection::Source(app.clone()))
-    );
+    // Like Wave Link, an idle channel in no mix is reported as well.
+    assert!(has_issue(
+        &graph,
+        &FlowSelection::Source(app.clone()),
+        FlowIssueKind::SourceUnrouted
+    ));
     assert!(
         graph
             .trace(&device_target)
             .steps
             .iter()
-            .any(|step| step.contains("No enabled send"))
+            .any(|step| step.contains("in no mix"))
     );
 
     // Applying a send previews the new routing, even before the committed matrix changes.
@@ -408,6 +408,31 @@ fn diagnoses_unrouted_channels_and_traces_capture_or_master_mutes() {
         FlowIssueKind::InputMuted
     ));
     assert!(has_issue(&graph, &mix_target, FlowIssueKind::MixMuted));
+
+    // A muted send stays routed and is reported as muted in that mix.
+    Arc::make_mut(&mut snapshot.pending_cells).insert(
+        format!("{device}.{mix}"),
+        LevelState {
+            volume: 0.6,
+            muted: true,
+            ..Default::default()
+        },
+    );
+    let graph = AudioFlowGraph::analyze(&snapshot);
+    assert!(has_issue(&graph, &device_target, FlowIssueKind::SendMuted));
+    assert!(!has_issue(
+        &graph,
+        &device_target,
+        FlowIssueKind::SourceUnrouted
+    ));
+    Arc::make_mut(&mut snapshot.pending_cells).insert(
+        format!("{device}.{mix}"),
+        LevelState {
+            volume: 0.6,
+            muted: false,
+            ..Default::default()
+        },
+    );
     let output = graph
         .outputs
         .iter()

@@ -719,6 +719,7 @@ fn issue_button(issue: &FlowIssue) -> gtk::Button {
         FlowIssueKind::HardwareMuted => "audio-flow-issue-hardware-muted",
         FlowIssueKind::SourceTrimZero => "audio-flow-issue-source-trim-zero",
         FlowIssueKind::SourceUnrouted => "audio-flow-issue-source-unrouted",
+        FlowIssueKind::SendMuted => "audio-flow-issue-send-muted",
         FlowIssueKind::PluginError => "audio-flow-issue-plugin-error",
         FlowIssueKind::MixMuted => "audio-flow-issue-mix-muted",
         FlowIssueKind::MixVolumeZero => "audio-flow-issue-mix-volume-zero",

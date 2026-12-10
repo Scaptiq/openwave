@@ -73,6 +73,7 @@ pub enum FlowIssueKind {
     HardwareMuted,
     SourceTrimZero,
     SourceUnrouted,
+    SendMuted,
     PluginError,
     MixMuted,
     MixVolumeZero,
@@ -530,6 +531,8 @@ impl AudioFlowGraph {
 
             for (mix_id, mix) in &snapshot.desired.mixes {
                 let key = format!("{source_id}.{mix_id}");
+                let in_mix = snapshot.pending_cells.contains_key(&key)
+                    || snapshot.desired.matrix.cells.contains_key(&key);
                 let cell = snapshot
                     .pending_cells
                     .get(&key)
@@ -552,7 +555,16 @@ impl AudioFlowGraph {
                         ..LevelState::default()
                     });
                 let enabled = !cell.muted && cell.volume > 0.0;
-                routed |= enabled;
+                // Like Wave Link, a send is routed while it is in the mix,
+                // whatever its level; a muted send gets its own issue.
+                routed |= in_mix;
+                if in_mix && cell.muted && !source.muted {
+                    flow_issues.push(FlowIssue::new(
+                        FlowSelection::Source(source.id.clone()),
+                        &format!("{} → {}", source.name, mix.name),
+                        FlowIssueKind::SendMuted,
+                    ));
+                }
                 let cell_passing = src_passing && enabled;
                 if cell_passing {
                     *mix_active_sends.entry(mix_id.clone()).or_insert(0) += 1;
@@ -644,15 +656,13 @@ impl AudioFlowGraph {
                     explanation,
                 });
             }
-            if has_input && !routed {
+            if !routed {
                 flow_issues.push(FlowIssue::new(
                     FlowSelection::Source(source.id.clone()),
                     &source.name,
                     FlowIssueKind::SourceUnrouted,
                 ));
-                source.issues.push(
-                    "No enabled send with a positive level routes this channel to a mix.".into(),
-                );
+                source.issues.push("This channel is in no mix.".into());
             }
         }
 
