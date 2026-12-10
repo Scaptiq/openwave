@@ -49,7 +49,10 @@ fn steps() -> Vec<Step> {
         },
         Step {
             name: "hardware gain lock",
-            change: |s| s.hardware_gain_lock.map(|v| DeviceSetting::HardwareGainLock(!v)),
+            change: |s| {
+                s.hardware_gain_lock
+                    .map(|v| DeviceSetting::HardwareGainLock(!v))
+            },
             restore: |s| s.hardware_gain_lock.map(DeviceSetting::HardwareGainLock),
             differs: |a, b| a.hardware_gain_lock != b.hardware_gain_lock,
         },
@@ -166,6 +169,29 @@ fn main() -> Result {
     let _vendor = Lease::vendor_control(None)?;
     let (mut manager, events) = DeviceManager::start()?;
     let (unit, original) = connected(&events)?;
+    // `--set-gain-lock on|off` writes only the device gain lock and exits, so a
+    // person can check whether the physical dial honours it.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(position) = args.iter().position(|arg| arg == "--set-gain-lock") {
+        let locked = match args.get(position + 1).map(String::as_str) {
+            Some("on") => true,
+            Some("off") => false,
+            _ => return Err("--set-gain-lock takes on or off".into()),
+        };
+        let state = run_job(
+            &manager,
+            &events,
+            unit,
+            1,
+            DeviceSetting::HardwareGainLock(locked),
+        )?;
+        println!(
+            "gain lock {:?}, gain {} dB",
+            state.hardware_gain_lock, state.gain_raw
+        );
+        manager.stop()?;
+        return Ok(());
+    }
     println!(
         "unit {:03}/{:03} incarnation {}",
         unit.bus, unit.address, unit.incarnation
