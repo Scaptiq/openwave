@@ -724,6 +724,7 @@ fn issue_button(issue: &FlowIssue) -> gtk::Button {
         FlowIssueKind::MixMuted => "audio-flow-issue-mix-muted",
         FlowIssueKind::MixVolumeZero => "audio-flow-issue-mix-volume-zero",
         FlowIssueKind::OutputUnavailable => "audio-flow-issue-output-unavailable",
+        FlowIssueKind::OutputMuted => "audio-flow-issue-output-muted",
         FlowIssueKind::DoubleMonitoring => "audio-flow-issue-double-monitoring",
     });
     let target = gtk::Label::builder()
@@ -1236,6 +1237,8 @@ mod tests {
             name: "Wave XLR MK.2 Headphones".into(),
             priority: 1,
             is_wave: true,
+            volume: 1.0,
+            muted: false,
             properties: props,
         }]);
         snapshot.units = Arc::new(vec![UnitSnapshot {

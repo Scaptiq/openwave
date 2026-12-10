@@ -89,6 +89,8 @@ fn output_node(node_name: &str, name: &str, serial: Option<&str>, is_wave: bool)
         name: name.into(),
         priority: 1,
         is_wave,
+        volume: 1.0,
+        muted: false,
         properties,
     }
 }
@@ -857,4 +859,24 @@ fn recording_output_traces_the_mix_without_monitoring_and_keeps_its_identity() {
             .highlighted_outputs
             .is_empty()
     );
+}
+
+#[test]
+fn a_muted_output_device_is_reported() {
+    let mut snapshot = AppSnapshot::default();
+    let mix = MixId::new("personal").unwrap();
+    let desired = Arc::make_mut(&mut snapshot.desired);
+    desired.mixes = default_mixes();
+    desired
+        .matrix
+        .outputs
+        .insert(mix.clone(), "speakers".into());
+    let mut speakers = output_node("speakers", "Speakers", None, false);
+    speakers.muted = true;
+    snapshot.outputs = Arc::new(vec![speakers]);
+    let graph = AudioFlowGraph::analyze(&snapshot);
+    assert!(graph.issues.iter().any(|issue| {
+        issue.kind == FlowIssueKind::OutputMuted
+            && issue.target == FlowSelection::Output(mix.clone(), "speakers".into())
+    }));
 }

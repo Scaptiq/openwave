@@ -1021,6 +1021,9 @@ pub struct OutputSnapshot {
     pub name: String,
     pub priority: i64,
     pub is_wave: bool,
+    /// Device volume on wpctl's normalized scale and its mute, as observed.
+    pub volume: f64,
+    pub muted: bool,
     pub properties: Map<String, Value>,
 }
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

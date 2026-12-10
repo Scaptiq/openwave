@@ -78,6 +78,7 @@ pub enum FlowIssueKind {
     MixMuted,
     MixVolumeZero,
     OutputUnavailable,
+    OutputMuted,
     DoubleMonitoring,
 }
 
@@ -752,6 +753,17 @@ impl AudioFlowGraph {
                                 "Output '{}' is silent because '{}' master is muted.",
                                 output.name, mix.name
                             ),
+                        )
+                    } else if output.muted {
+                        // Like Wave Link, a muted output device is its own issue.
+                        flow_issues.push(FlowIssue::new(
+                            FlowSelection::Output(mix_id.clone(), choice.clone()),
+                            &format!("{} → {}", mix.name, output.name),
+                            FlowIssueKind::OutputMuted,
+                        ));
+                        (
+                            FlowStatus::Muted,
+                            format!("Output device '{}' is muted.", output.name),
                         )
                     } else if master.volume <= 0.0 {
                         (

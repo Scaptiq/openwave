@@ -1,5 +1,6 @@
 use super::{DeviceSlider, Interaction};
 use crate::Submit;
+use crate::i18n::tr;
 use adw::prelude::*;
 use openwave_core::{
     hardware_led::{BrightnessTarget, Change, LedBlock, Mode, Rgb},
@@ -31,7 +32,7 @@ fn hex(c: Rgb) -> String {
 impl HardwareLed {
     pub fn new(interaction: Rc<Interaction>, submit: Submit) -> Self {
         let group = adw::PreferencesGroup::builder()
-            .title("Device lighting")
+            .title(tr("hardware-led-title"))
             .build();
         let current = Rc::new(RefCell::new(None::<(UnitId, LedBlock)>));
         let color_edit: Rc<dyn Fn(UnitId, Mode, Rgb)> = {
@@ -52,15 +53,16 @@ impl HardwareLed {
             })
         };
         let brightness = [
-            (BrightnessTarget::Ring, "Ring brightness"),
-            (BrightnessTarget::Meter, "Meter brightness"),
+            (BrightnessTarget::Ring, "hardware-led-ring-brightness"),
+            (BrightnessTarget::Meter, "hardware-led-meter-brightness"),
         ]
         .into_iter()
-        .map(|(target, title)| {
+        .map(|(target, key)| {
+            let title = tr(key);
             let slider = DeviceSlider::new(
-                title,
+                &title,
                 6,
-                title,
+                &title,
                 &gtk::Adjustment::new(100.0, 3.0, 100.0, 1.0, 10.0, 0.0),
                 |_, value| format!("{value:.0}%"),
             );
@@ -85,18 +87,19 @@ impl HardwareLed {
         })
         .collect();
         let colors = [
-            (Mode::Gain, "Gain color"),
-            (Mode::Headphones, "Headphone color"),
-            (Mode::Monitor, "Monitor mix color"),
+            (Mode::Gain, "hardware-led-gain-color"),
+            (Mode::Headphones, "hardware-led-headphone-color"),
+            (Mode::Monitor, "hardware-led-monitor-color"),
         ]
         .into_iter()
-        .map(|(mode, title)| {
-            let row = adw::ActionRow::builder().title(title).build();
+        .map(|(mode, key)| {
+            let title = tr(key);
+            let row = adw::ActionRow::builder().title(title.as_str()).build();
             let button = gtk::Button::builder()
-                .label("Choose…")
+                .label(tr("hardware-led-choose"))
                 .valign(gtk::Align::Center)
                 .build();
-            button.update_property(&[gtk::accessible::Property::Label(title)]);
+            button.update_property(&[gtk::accessible::Property::Label(&title)]);
             row.add_suffix(&button);
             row.set_activatable_widget(Some(&button));
             group.add(&row);
@@ -121,7 +124,7 @@ impl HardwareLed {
                     .root()
                     .and_then(|root| root.downcast::<gtk::Window>().ok());
                 let dialog = gtk::ColorDialog::builder()
-                    .title(title)
+                    .title(title.as_str())
                     .modal(true)
                     .with_alpha(false)
                     .build();
@@ -161,11 +164,11 @@ impl HardwareLed {
     pub fn render(&self, supported: bool, value: Option<(UnitId, LedBlock)>) {
         self.group.set_visible(supported);
         let value = value.filter(|_| supported);
-        self.group.set_description(if value.is_some() {
-            Some("Colors follow the dial mode.")
+        self.group.set_description(Some(&if value.is_some() {
+            tr("hardware-led-description")
         } else {
-            Some("Lighting settings unavailable; audio controls remain available.")
-        });
+            tr("hardware-led-unavailable")
+        }));
         *self.current.borrow_mut() = value.clone();
         for (target, slider) in &self.brightness {
             // Preserve out-of-range observations; opening the UI must not normalize hardware.
@@ -179,19 +182,18 @@ impl HardwareLed {
             );
             slider
                 .value_row
-                .set_subtitle(if observed.is_some() && valid.is_none() {
-                    "Current value is outside the supported brightness range"
+                .set_subtitle(&if observed.is_some() && valid.is_none() {
+                    tr("hardware-led-brightness-out-of-range")
                 } else {
-                    ""
+                    String::new()
                 });
         }
         for (mode, button) in &self.colors {
             button.set_sensitive(value.is_some());
-            button.set_label(
-                &value
-                    .as_ref()
-                    .map_or_else(|| "Unavailable".into(), |(_, block)| hex(rgb(block, *mode))),
-            );
+            button.set_label(&value.as_ref().map_or_else(
+                || tr("device-unavailable"),
+                |(_, block)| hex(rgb(block, *mode)),
+            ));
         }
     }
 }

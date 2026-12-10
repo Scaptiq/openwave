@@ -2408,13 +2408,15 @@ impl MatrixState {
                             .or(snapshot.desired.matrix.cells.get(&key))
                             .is_some_and(|cell| !cell.muted && cell.volume > 0.0)
                 });
-                let display_output = if fed {
-                    description.clone()
-                } else {
-                    tr("matrix-no-sources")
+                let warning = mix_output_warning(id, snapshot, &selected);
+                let display_output = match &warning {
+                    Some(warning) => warning.clone(),
+                    None if fed => description.clone(),
+                    None => tr("matrix-no-sources"),
                 };
                 header.output.set_label(&display_output);
-                let output_tooltip = if fed {
+                css(&header.output, "warning", warning.is_some());
+                let output_tooltip = if warning.is_some() || fed {
                     description.clone()
                 } else {
                     tr("matrix-no-sources-description")
@@ -2434,13 +2436,38 @@ impl MatrixState {
                     ("auto".to_owned(), auto),
                     ("none".to_owned(), tr("matrix-not-monitored")),
                 ];
-                choices.extend(
-                    snapshot
-                        .outputs
-                        .iter()
-                        .filter(|output| eligible_output(output))
-                        .map(|output| (output.node_name.clone(), output.name.clone())),
-                );
+                // Like Wave Link, free devices come first and devices of other
+                // mixes are named with their mix; choosing one moves it here.
+                let owner = |node: &str| {
+                    snapshot.desired.mixes.iter().find_map(|(other, mix)| {
+                        (other != id
+                            && snapshot
+                                .desired
+                                .matrix
+                                .outputs
+                                .get(other)
+                                .is_some_and(|sel| sel.choices().iter().any(|c| c == node)))
+                        .then(|| mix.name.clone())
+                    })
+                };
+                let mut devices: Vec<_> = snapshot
+                    .outputs
+                    .iter()
+                    .filter(|output| eligible_output(output))
+                    .map(|output| {
+                        let owner = owner(&output.node_name);
+                        let title = match &owner {
+                            Some(mix) => tr_args(
+                                "matrix-output-in-mix",
+                                &[("name", &output.name), ("mix", mix)],
+                            ),
+                            None => output.name.clone(),
+                        };
+                        (owner.is_some(), output.node_name.clone(), title)
+                    })
+                    .collect();
+                devices.sort_by_key(|(claimed, _, _)| *claimed);
+                choices.extend(devices.into_iter().map(|(_, name, title)| (name, title)));
                 for selected in &selected {
                     if !choices.iter().any(|(name, _)| name == selected) {
                         choices.push((
@@ -2993,6 +3020,34 @@ fn source_status(
         String::new()
     };
     (text, available, waiting)
+}
+/// Wave Link's mix warnings, most severe first.
+fn mix_output_warning(id: &MixId, snapshot: &AppSnapshot, selected: &[String]) -> Option<String> {
+    if snapshot
+        .desired
+        .matrix
+        .volumes
+        .get(id)
+        .is_some_and(|master| master.muted)
+    {
+        return Some(tr("matrix-warning-mix-muted"));
+    }
+    let explicit = selected
+        .iter()
+        .filter(|choice| !matches!(choice.as_str(), "auto" | "none"));
+    let (mut missing, mut muted) = (false, false);
+    for choice in explicit {
+        match snapshot.outputs.iter().find(|o| o.node_name == *choice) {
+            Some(output) => muted |= output.muted,
+            None => missing = true,
+        }
+    }
+    match (missing, muted) {
+        (true, true) => Some(tr("matrix-warning-output-unavailable-muted")),
+        (true, false) => Some(tr("matrix-warning-output-unavailable")),
+        (false, true) => Some(tr("matrix-warning-output-muted")),
+        (false, false) => None,
+    }
 }
 fn mix_output_summary(
     id: &MixId,
@@ -3834,6 +3889,8 @@ mod tests {
                     name: name.into(),
                     priority: 1,
                     is_wave: false,
+                    volume: 1.0,
+                    muted: false,
                     properties: Default::default(),
                 })
                 .collect(),
@@ -4151,6 +4208,8 @@ mod smart_switch_visual_tests {
                 name: name.into(),
                 priority: 1,
                 is_wave: false,
+                volume: 1.0,
+                muted: false,
                 properties: Default::default(),
             })
             .collect(),
@@ -4234,6 +4293,8 @@ mod smart_switch_visual_tests {
             name: "Fixture Headphones".into(),
             priority: 1,
             is_wave: false,
+            volume: 1.0,
+            muted: false,
             properties: Default::default(),
         };
         snapshot.outputs = Arc::new(vec![output]);
@@ -4354,6 +4415,8 @@ mod smart_switch_visual_tests {
                     name: name.into(),
                     priority: 1,
                     is_wave: false,
+                    volume: 1.0,
+                    muted: false,
                     properties: Default::default(),
                 })
                 .collect(),

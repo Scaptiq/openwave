@@ -47,6 +47,8 @@ fn explicit_output_wins_over_auto_and_legacy_duplicates_are_not_summed() {
         name: "Headphones".into(),
         priority: 1,
         is_wave: false,
+        volume: 1.0,
+        muted: false,
         properties: Default::default(),
     };
     let outputs = vec![output];

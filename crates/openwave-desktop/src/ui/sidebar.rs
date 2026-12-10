@@ -318,10 +318,11 @@ impl Sidebar {
             .into_iter()
             .map(|parameter| {
                 let (low, high, step) = parameter.bounds();
+                let title = dsp_title(parameter);
                 let slider = DeviceSlider::new(
-                    parameter.title(),
+                    &title,
                     8,
-                    parameter.title(),
+                    &title,
                     &gtk::Adjustment::new(low, low, high, step, step * 10.0, 0.0),
                     |_, value| format!("{value}"),
                 );
@@ -333,7 +334,7 @@ impl Sidebar {
         let voice_tune_strength = DeviceSlider::new(
             &tr("device-voice-strength"),
             8,
-            "Voice Tune strength",
+            &tr("device-voice-strength-accessible"),
             &gtk::Adjustment::new(0.0, 0.0, 100.0, 1.0, 10.0, 0.0),
             |_, value| format!("{value:.0}%"),
         );
@@ -1229,6 +1230,21 @@ impl Sidebar {
             }
         });
     }
+}
+
+fn dsp_title(parameter: DspParameter) -> String {
+    tr(match parameter {
+        DspParameter::ExpanderThreshold => "hardware-dsp-expander-threshold",
+        DspParameter::ExpanderRatio => "hardware-dsp-expander-ratio",
+        DspParameter::ExpanderAttack => "hardware-dsp-expander-attack",
+        DspParameter::ExpanderRelease => "hardware-dsp-expander-release",
+        DspParameter::ExpanderRange => "hardware-dsp-expander-range",
+        DspParameter::CompressorThreshold => "hardware-dsp-compressor-threshold",
+        DspParameter::CompressorRatio => "hardware-dsp-compressor-ratio",
+        DspParameter::CompressorAttack => "hardware-dsp-compressor-attack",
+        DspParameter::CompressorRelease => "hardware-dsp-compressor-release",
+        DspParameter::CompressorMakeup => "hardware-dsp-compressor-makeup",
+    })
 }
 
 fn nonempty(value: &str) -> &str {

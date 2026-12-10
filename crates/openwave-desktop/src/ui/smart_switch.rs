@@ -320,6 +320,8 @@ mod tests {
                     name: name.into(),
                     priority: 1,
                     is_wave: false,
+                    volume: 1.0,
+                    muted: false,
                     properties: Default::default(),
                 })
                 .collect(),

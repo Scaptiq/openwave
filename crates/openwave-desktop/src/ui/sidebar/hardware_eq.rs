@@ -9,6 +9,7 @@ use openwave_runtime::controller::{AppCommand, EditTiming};
 
 use super::Interaction;
 use crate::Submit;
+use crate::i18n::{tr, tr_args};
 
 const FILTERS: [Filter; 6] = [
     Filter::HighPass,
@@ -40,11 +41,11 @@ struct BandControls {
 impl HardwareEq {
     pub fn new(interaction: Rc<Interaction>, submit: Submit) -> Self {
         let group = adw::PreferencesGroup::builder()
-            .title("Hardware EQ")
+            .title(tr("hardware-eq-title"))
             .build();
         let enabled = adw::SwitchRow::builder()
-            .title("Enable EQ")
-            .subtitle("Four-band processing on the microphone")
+            .title(tr("hardware-eq-enable"))
+            .subtitle(tr("hardware-eq-enable-description"))
             .build();
         group.add(&enabled);
         let current = Rc::new(Cell::new(None::<(UnitId, Equalizer)>));
@@ -76,26 +77,39 @@ impl HardwareEq {
         let bands = (0..4)
             .map(|index| {
                 let row = adw::ExpanderRow::builder()
-                    .title(format!("Band {}", index + 1))
+                    .title(tr_args(
+                        "hardware-eq-band",
+                        &[("number", &(index + 1).to_string())],
+                    ))
                     .build();
                 group.add(&row);
-                let enabled = adw::SwitchRow::builder().title("Enable band").build();
+                let enabled = adw::SwitchRow::builder()
+                    .title(tr("hardware-eq-band-enable"))
+                    .build();
                 row.add_row(&enabled);
                 let filter = adw::ComboRow::builder()
-                    .title("Filter type")
+                    .title(tr("hardware-eq-filter"))
                     .model(&gtk::StringList::new(&[
-                        "High pass",
-                        "Low shelf",
-                        "Bell",
-                        "Notch",
-                        "High shelf",
-                        "Low pass",
+                        &tr("hardware-eq-filter-high-pass"),
+                        &tr("hardware-eq-filter-low-shelf"),
+                        &tr("hardware-eq-filter-bell"),
+                        &tr("hardware-eq-filter-notch"),
+                        &tr("hardware-eq-filter-high-shelf"),
+                        &tr("hardware-eq-filter-low-pass"),
                     ]))
                     .build();
                 row.add_row(&filter);
-                let gain = spin(&row, "Gain", "dB", -20.0, 20.0, 0.25, 2);
-                let frequency = spin(&row, "Frequency", "Hz", 20.0, 20000.0, 1.0, 0);
-                let q = spin(&row, "Q", "Bandwidth", 0.1, 10.0, 0.01, 2);
+                let gain = spin(&row, &tr("device-gain"), "dB", -20.0, 20.0, 0.25, 2);
+                let frequency = spin(
+                    &row,
+                    &tr("hardware-eq-frequency"),
+                    "Hz",
+                    20.0,
+                    20000.0,
+                    1.0,
+                    0,
+                );
+                let q = spin(&row, "Q", &tr("hardware-eq-bandwidth"), 0.1, 10.0, 0.01, 2);
                 let edit: Rc<dyn Fn(&dyn Fn(&mut Band))> = {
                     let current = current.clone();
                     let updating = updating.clone();
@@ -196,18 +210,25 @@ impl HardwareEq {
         self.enabled.set_sensitive(value.is_some());
         self.enabled
             .set_active(value.is_some_and(|(_, eq)| eq.enabled));
-        self.group.set_description(if value.is_some() {
-            None
-        } else {
-            Some("Available with supported MK.2 firmware and readable EQ settings.")
-        });
+        self.group.set_description(
+            if value.is_some() {
+                None
+            } else {
+                Some(tr("hardware-eq-unavailable"))
+            }
+            .as_deref(),
+        );
         for (index, controls) in self.bands.iter().enumerate() {
             controls.row.set_sensitive(value.is_some());
             if let Some((_, eq)) = value {
                 let band = eq.bands[index];
                 controls.row.set_subtitle(&format!(
                     "{} · {:.0} Hz · {:+.2} dB",
-                    if band.enabled { "On" } else { "Off" },
+                    if band.enabled {
+                        tr("hardware-eq-on")
+                    } else {
+                        tr("fx-off")
+                    },
                     band.frequency_hz,
                     band.gain_db
                 ));
@@ -226,7 +247,7 @@ impl HardwareEq {
                     Filter::Bell | Filter::LowShelf | Filter::HighShelf
                 ));
             } else {
-                controls.row.set_subtitle("Unavailable");
+                controls.row.set_subtitle(&tr("device-unavailable"));
                 controls.row.set_expanded(false);
             }
         }

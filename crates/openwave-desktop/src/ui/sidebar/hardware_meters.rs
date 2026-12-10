@@ -1,3 +1,4 @@
+use crate::i18n::{tr, tr_args};
 use adw::prelude::*;
 use openwave_core::{model::Observation, protocol::DeviceState};
 
@@ -10,32 +11,34 @@ pub(super) struct HardwareMeters {
 
 fn level(value: Option<f32>) -> String {
     value.map_or_else(
-        || "Floor".into(),
+        || tr("hardware-meter-floor"),
         |db| format!("{:.2} dBFS", if db == 0.0 { 0.0 } else { db }),
     )
 }
 
 impl HardwareMeters {
     pub fn new() -> Self {
-        let row = adw::ExpanderRow::builder().title("Hardware levels").build();
+        let row = adw::ExpanderRow::builder()
+            .title(tr("hardware-meter-title"))
+            .build();
         let mut values = Vec::new();
         let mut dynamics = Vec::new();
         for (index, title) in [
-            "Input",
-            "Headphones",
-            "USB capture",
-            "Processed",
-            "After insert",
-            "Monitor mix",
-            "Expander reduction",
-            "Compressor reduction",
+            "hardware-meter-input",
+            "device-headphones",
+            "hardware-meter-usb",
+            "hardware-meter-processed",
+            "hardware-meter-after-insert",
+            "hardware-meter-monitor",
+            "hardware-meter-expander",
+            "hardware-meter-compressor",
         ]
         .into_iter()
         .enumerate()
         {
-            let child = adw::ActionRow::builder().title(title).build();
+            let child = adw::ActionRow::builder().title(tr(title)).build();
             let value = gtk::Label::builder()
-                .label("Unavailable")
+                .label(tr("device-unavailable"))
                 .xalign(1.0)
                 .valign(gtk::Align::Center)
                 .selectable(true)
@@ -64,21 +67,21 @@ impl HardwareMeters {
             None
         };
         let missing = if supported && state.is_some() && observation.is_none() {
-            "Reading…"
+            tr("device-reading")
         } else {
-            "Unavailable"
+            tr("device-unavailable")
         };
         for value in &self.values {
-            value.set_label(missing);
+            value.set_label(&missing);
         }
         for row in &self.dynamics {
             row.set_subtitle("");
         }
         self.row.set_subtitle(
-            if supported && matches!(observation, Some(Observation::Unknown(_))) {
-                "Levels unavailable; controls remain available"
+            &if supported && matches!(observation, Some(Observation::Unknown(_))) {
+                tr("hardware-meter-unavailable")
             } else {
-                ""
+                String::new()
             },
         );
         self.row.set_tooltip_text(if supported {
@@ -106,10 +109,12 @@ impl HardwareMeters {
             }
             for (index, reading) in [m.expander, m.compressor].into_iter().enumerate() {
                 self.values[6 + index].set_label(&format!("{:.2} dB", reading.reduction_db));
-                self.dynamics[index].set_subtitle(&format!(
-                    "Detector: {}\nOutput: {}",
-                    level(reading.detector_dbfs),
-                    level(reading.output_dbfs)
+                self.dynamics[index].set_subtitle(&tr_args(
+                    "hardware-meter-dynamics",
+                    &[
+                        ("detector", &level(reading.detector_dbfs)),
+                        ("output", &level(reading.output_dbfs)),
+                    ],
                 ));
             }
         }

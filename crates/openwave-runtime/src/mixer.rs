@@ -633,6 +633,8 @@ impl GraphSnapshot {
                         .and_then(|s| s.parse().ok())
                         .unwrap_or(0),
                     is_wave: wave_name(&name),
+                    volume: level.clamp(0.0, 1.0),
+                    muted,
                     properties: node.properties,
                 });
             }

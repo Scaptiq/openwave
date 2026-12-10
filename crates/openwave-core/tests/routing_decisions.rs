@@ -29,6 +29,8 @@ fn output(name: &str, priority: i64, is_wave: bool) -> OutputSnapshot {
         name: name.into(),
         priority,
         is_wave,
+        volume: 1.0,
+        muted: false,
         properties: Map::new(),
     }
 }

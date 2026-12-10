@@ -1306,6 +1306,8 @@ fn smart_switch_hotplug_uses_current_graph_and_manual_scene_recall_stops_it() {
                         name: (*name).into(),
                         priority: 1,
                         is_wave: false,
+                        volume: 1.0,
+                        muted: false,
                         properties: Default::default(),
                     })
                     .collect(),
@@ -1464,6 +1466,8 @@ fn check_smart_switch_listening_selection(select: impl FnOnce(MixId) -> AppComma
                 name: name.into(),
                 priority: 1,
                 is_wave: false,
+                volume: 1.0,
+                muted: false,
                 properties: Default::default(),
             })
             .collect(),
