@@ -294,59 +294,210 @@ pub fn save_scene(parent: &gtk::Window, submit: Submit) {
     dialog.present(Some(parent));
 }
 
+/// Wave Link-style channel creation: one searchable list with an empty
+/// channel, unused input devices, then active and installed applications.
+/// Choosing a device or an app creates its channel straight away.
 pub fn add_source(
     parent: &gtk::Window,
     snapshot: Arc<AppSnapshot>,
     icons: Rc<Icons>,
     submit: Submit,
 ) {
-    let (dialog, nav) = navigation_dialog("Add Source", 480, 560);
-    let (page, header, body) = page("Add Source");
+    #[derive(Clone, Copy, PartialEq)]
+    enum Group {
+        Start,
+        Devices,
+        ActiveApps,
+        InstalledApps,
+    }
+    enum Choice {
+        Empty,
+        Manual,
+        Create(Box<Source>),
+    }
+    let (dialog, nav) = navigation_dialog(&tr("channel-create-title"), 480, 620);
+    let (page, header, body) = page(&tr("channel-create-title"));
     cancel(&header, &dialog);
-    body.append(&hint("What should this row carry into your mixes?"));
+    body.append(&hint(&tr("channel-create-hint")));
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text(tr("channel-create-search"))
+        .build();
+    search.update_property(&[gtk::accessible::Property::Label(&tr(
+        "channel-create-search",
+    ))]);
+    body.append(&search);
     let list = gtk::ListBox::builder()
         .selection_mode(gtk::SelectionMode::None)
         .build();
     list.add_css_class("boxed-list");
     body.append(&list);
-    for (kind, title, subtitle, icon) in [
-        (
-            SourceKind::App,
-            "Application",
-            "Follows every stream an app plays, now and later",
-            "applications-multimedia-symbolic",
-        ),
-        (
-            SourceKind::Device,
-            "Capture Device",
-            "A microphone or line input, such as a headset mic",
-            "audio-input-microphone-symbolic",
-        ),
-    ] {
+
+    let mut rows: Vec<(Group, String, Choice)> = Vec::new();
+    let mut add_row = |group: Group,
+                       title: &str,
+                       subtitle: &str,
+                       image: gtk::Image,
+                       search: String,
+                       choice: Choice| {
         let row = adw::ActionRow::builder()
             .title(title)
-            .subtitle(subtitle)
+            .use_markup(false)
             .activatable(true)
             .build();
-        row.add_prefix(&icons.image(icon, 24));
-        row.add_suffix(&icons.image("go-next-symbolic", 16));
-        let weak_dialog = dialog.downgrade();
-        let weak_nav = nav.downgrade();
-        let (snapshot, icons, submit) = (snapshot.clone(), icons.clone(), submit.clone());
-        row.connect_activated(move |_| {
-            if let (Some(dialog), Some(nav)) = (weak_dialog.upgrade(), weak_nav.upgrade()) {
-                source_picker(
+        if !subtitle.is_empty() {
+            row.set_subtitle(subtitle);
+        }
+        image.set_pixel_size(28);
+        row.add_prefix(&image);
+        list.append(&row);
+        rows.push((group, search, choice));
+    };
+    add_row(
+        Group::Start,
+        &tr("channel-create-empty"),
+        &tr("channel-create-empty-help"),
+        icons.image("list-add-symbolic", 28),
+        String::new(),
+        Choice::Empty,
+    );
+    add_row(
+        Group::Start,
+        &tr("source-app-manual"),
+        &tr("source-app-manual-help"),
+        icons.image("document-edit-symbolic", 28),
+        String::new(),
+        Choice::Manual,
+    );
+    for capture in snapshot.captures.iter().filter(|c| {
+        !c.node_name.starts_with("openwave_")
+            && !c.node_name.ends_with(".monitor")
+            && !snapshot
+                .desired
+                .sources
+                .values()
+                .any(|s| s.kind == SourceKind::Device && s.node_name == c.node_name)
+    }) {
+        let mut source = Source::new(capture.name.clone(), SourceKind::Device);
+        source.node_name = capture.node_name.clone();
+        source.icon_name = "microphone-sensitivity-high-symbolic".into();
+        if let Some(channels) = capture.channels {
+            source.extra.insert("channels".into(), channels.into());
+        }
+        add_row(
+            Group::Devices,
+            &capture.name,
+            "",
+            icons.image("audio-input-microphone-symbolic", 28),
+            normalize_identity(&format!("{} {}", capture.name, capture.node_name)),
+            Choice::Create(Box::new(source)),
+        );
+    }
+    for choice in application_catalog(&snapshot, None) {
+        let mut source = Source::new(choice.name.clone(), SourceKind::App);
+        source.icon_name = choice.category.icon_name().into();
+        source.match_app_names.push(choice.binding.clone());
+        let image = [choice.binding.as_str(), choice.name.as_str()]
+            .into_iter()
+            .find_map(|name| icons.application_icon(name))
+            .map_or_else(
+                || icons.image(choice.category.icon_name(), 28),
+                |icon| gtk::Image::from_gicon(&icon),
+            );
+        add_row(
+            if choice.active {
+                Group::ActiveApps
+            } else {
+                Group::InstalledApps
+            },
+            &choice.name,
+            "",
+            image,
+            choice.search.clone(),
+            Choice::Create(Box::new(source)),
+        );
+    }
+
+    let groups: Vec<Group> = rows.iter().map(|(group, _, _)| *group).collect();
+    list.set_header_func(move |row, previous| {
+        let group = |row: &gtk::ListBoxRow| groups.get(row.index() as usize).copied();
+        let Some(current) = group(row) else { return };
+        if previous.and_then(group) == Some(current) || current == Group::Start {
+            row.set_header(None::<&gtk::Widget>);
+            return;
+        }
+        let heading = gtk::Label::builder()
+            .accessible_role(gtk::AccessibleRole::Heading)
+            .label(tr(match current {
+                Group::Devices => "channel-create-devices",
+                Group::ActiveApps => "source-app-active-apps",
+                _ => "channel-create-suggested-apps",
+            }))
+            .xalign(0.0)
+            .margin_start(12)
+            .margin_top(9)
+            .margin_bottom(5)
+            .build();
+        heading.add_css_class("heading");
+        row.set_header(Some(&heading));
+    });
+    let keys: Vec<(Group, String)> = rows
+        .iter()
+        .map(|(group, key, _)| (*group, key.clone()))
+        .collect();
+    let query = Rc::new(RefCell::new(String::new()));
+    let filter = query.clone();
+    list.set_filter_func(move |row| {
+        let filter = filter.borrow();
+        keys.get(row.index() as usize).is_none_or(|(group, key)| {
+            filter.is_empty() || *group == Group::Start || key.contains(filter.as_str())
+        })
+    });
+    let weak_list = list.downgrade();
+    search.connect_search_changed(move |search| {
+        if let Some(list) = weak_list.upgrade() {
+            *query.borrow_mut() = normalize_identity(&search.text());
+            list.invalidate_filter();
+        }
+    });
+    let choices: Vec<Choice> = rows.into_iter().map(|(_, _, choice)| choice).collect();
+    let weak_dialog = dialog.downgrade();
+    let weak_nav = nav.downgrade();
+    list.connect_row_activated(move |_, row| {
+        let (Some(dialog), Some(nav)) = (weak_dialog.upgrade(), weak_nav.upgrade()) else {
+            return;
+        };
+        match choices.get(row.index() as usize) {
+            Some(Choice::Create(source)) => {
+                submit(AppCommand::AddSource {
+                    source: (**source).clone(),
+                });
+                dialog.close();
+            }
+            Some(Choice::Empty) => {
+                let mut source = Source::new(tr("channel-create-empty-name"), SourceKind::App);
+                source.icon_name = "applications-multimedia-symbolic".into();
+                source_config(
                     &dialog,
                     &nav,
-                    kind,
+                    source,
+                    false,
                     snapshot.clone(),
                     icons.clone(),
                     submit.clone(),
                 );
             }
-        });
-        list.append(&row);
-    }
+            Some(Choice::Manual) => source_config(
+                &dialog,
+                &nav,
+                Source::new(String::new(), SourceKind::App),
+                false,
+                snapshot.clone(),
+                icons.clone(),
+                submit.clone(),
+            ),
+            None => {}
+        }
+    });
     nav.push(&page);
     dialog.present(Some(parent));
 }
@@ -364,82 +515,6 @@ pub fn edit_source(
     source_config(&dialog, &nav, source, true, snapshot, icons, submit);
     dialog.present(Some(parent));
 }
-fn source_picker(
-    dialog: &adw::Dialog,
-    nav: &adw::NavigationView,
-    kind: SourceKind,
-    snapshot: Arc<AppSnapshot>,
-    icons: Rc<Icons>,
-    submit: Submit,
-) {
-    if kind == SourceKind::App {
-        return application_source_picker(dialog, nav, snapshot, icons, submit);
-    }
-    let (page, header, body) = page("Pick Capture Device");
-    body.append(&hint(
-        "Pick a microphone or line input. OpenWave mixes it into each mix at the level you set.",
-    ));
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::Single)
-        .build();
-    list.add_css_class("boxed-list");
-    body.append(&list);
-    let mut choices = Vec::new();
-    for capture in snapshot.captures.iter().filter(|c| {
-        !c.node_name.starts_with("openwave_")
-            && !c.node_name.ends_with(".monitor")
-            && !snapshot
-                .desired
-                .sources
-                .values()
-                .any(|s| s.kind == SourceKind::Device && s.node_name == c.node_name)
-    }) {
-        let row = adw::ActionRow::builder()
-            .title(&capture.name)
-            .subtitle(&capture.node_name)
-            .build();
-        row.add_prefix(&icons.image("audio-input-microphone-symbolic", 24));
-        list.append(&row);
-        let mut source = Source::new(capture.name.clone(), kind);
-        source.node_name = capture.node_name.clone();
-        source.icon_name = "microphone-sensitivity-high-symbolic".into();
-        choices.push(source);
-    }
-    if choices.is_empty() {
-        body.append(&hint("No other capture devices. Connect a headset or microphone, then open this dialog again."));
-    }
-    let next = action(&header, "Next");
-    next.set_sensitive(false);
-    let weak = next.downgrade();
-    list.connect_row_selected(move |_, row| {
-        if let Some(next) = weak.upgrade() {
-            next.set_sensitive(row.is_some());
-        }
-    });
-    let weak_dialog = dialog.downgrade();
-    let weak_nav = nav.downgrade();
-    next.connect_clicked(move |_| {
-        if let (Some(dialog), Some(nav), Some(row)) = (
-            weak_dialog.upgrade(),
-            weak_nav.upgrade(),
-            list.selected_row(),
-        ) {
-            if let Some(source) = choices.get(row.index() as usize) {
-                source_config(
-                    &dialog,
-                    &nav,
-                    source.clone(),
-                    false,
-                    snapshot.clone(),
-                    icons.clone(),
-                    submit.clone(),
-                );
-            }
-        }
-    });
-    nav.push(&page);
-}
-
 struct ApplicationChoice {
     name: String,
     binding: String,
@@ -713,59 +788,6 @@ fn append_app_choices(
             list.invalidate_filter();
         }
     });
-}
-
-fn application_source_picker(
-    dialog: &adw::Dialog,
-    nav: &adw::NavigationView,
-    snapshot: Arc<AppSnapshot>,
-    icons: Rc<Icons>,
-    submit: Submit,
-) {
-    let (page, header, body) = page(&tr("source-app-picker-title"));
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::Single)
-        .build();
-    list.add_css_class("boxed-list");
-    let choices = application_catalog(&snapshot, None);
-    append_app_choices(&body, &list, &choices, true, &icons);
-    body.append(&list);
-
-    let next = action(&header, "Next");
-    next.set_sensitive(false);
-    let weak = next.downgrade();
-    list.connect_row_selected(move |_, row| {
-        if let Some(next) = weak.upgrade() {
-            next.set_sensitive(row.is_some());
-        }
-    });
-    let weak_dialog = dialog.downgrade();
-    let weak_nav = nav.downgrade();
-    next.connect_clicked(move |_| {
-        let (Some(dialog), Some(nav), Some(row)) = (
-            weak_dialog.upgrade(),
-            weak_nav.upgrade(),
-            list.selected_row(),
-        ) else {
-            return;
-        };
-        let mut source = Source::new(String::new(), SourceKind::App);
-        if let Some(choice) = choices.get((row.index() - 1) as usize) {
-            source.name = choice.name.clone();
-            source.icon_name = choice.category.icon_name().into();
-            source.match_app_names.push(choice.binding.clone());
-        }
-        source_config(
-            &dialog,
-            &nav,
-            source,
-            false,
-            snapshot.clone(),
-            icons.clone(),
-            submit.clone(),
-        );
-    });
-    nav.push(&page);
 }
 
 /// Typed text may name several applications at once, separated by commas.
@@ -1189,6 +1211,54 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn choosing_an_active_app_creates_its_channel_at_once() {
+        adw::init().expect("private GTK display");
+        let mut snapshot = AppSnapshot::default();
+        snapshot.streams = Arc::new(vec![StreamSnapshot {
+            identity: NodeIdentity {
+                server_cookie: 1,
+                object_serial: "7".into(),
+            },
+            node_id: 7,
+            node_name: String::new(),
+            app_name: "Player".into(),
+            binary: "/usr/bin/player-bin".into(),
+            sink: None,
+            pulse_index: None,
+        }]);
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let collected = commands.clone();
+        let submit: Submit = Rc::new(move |command| collected.borrow_mut().push(command));
+        let window = adw::Window::new();
+        window.present();
+        add_source(window.upcast_ref(), Arc::new(snapshot), icons(), submit);
+        let dialog = window.visible_dialog().unwrap();
+        let list = descendants::<gtk::ListBox>(&dialog).pop().unwrap();
+        let title = |index: i32| {
+            list.row_at_index(index)
+                .and_downcast::<adw::ActionRow>()
+                .unwrap()
+                .title()
+                .to_string()
+        };
+        assert_eq!(title(0), "Add empty channel");
+        assert_eq!(title(1), "Enter manually…");
+        assert_eq!(title(2), "Player", "active apps lead the app groups");
+        let player = list.row_at_index(2).unwrap();
+        list.emit_by_name::<()>("row-activated", &[&player]);
+        let commands = commands.borrow();
+        let [AppCommand::AddSource { source }] = commands.as_slice() else {
+            panic!("one channel is created: {commands:?}");
+        };
+        assert_eq!(source.name, "Player");
+        assert_eq!(source.kind, SourceKind::App);
+        assert_eq!(source.match_app_names, ["Player"]);
+        assert!(window.visible_dialog().is_none());
+        window.destroy();
+    }
+
+    #[test]
     fn app_source_save_rule_accepts_names_or_real_bindings() {
         let none: [String; 0] = [];
         assert!(can_save_app_source(" Work ", &none, ""));
@@ -1220,24 +1290,12 @@ mod tests {
             .downcast::<adw::NavigationView>()
             .unwrap();
         let page = nav.visible_page().unwrap();
-        let application = descendants::<adw::ActionRow>(&page)
-            .into_iter()
-            .find(|row| row.title() == "Application")
-            .unwrap();
-        application.emit_by_name::<()>("activated", &[]);
-        let page = nav.visible_page().unwrap();
         let manual = descendants::<adw::ActionRow>(&page)
             .into_iter()
             .find(|row| row.title() == "Enter manually…")
             .unwrap();
         let list = manual.parent().unwrap().downcast::<gtk::ListBox>().unwrap();
-        list.select_row(Some(&manual));
-        let next = descendants::<gtk::Button>(&page)
-            .into_iter()
-            .find(|button| button.label().as_deref() == Some("Next"))
-            .unwrap();
-        assert!(next.is_sensitive());
-        next.emit_clicked();
+        list.emit_by_name::<()>("row-activated", &[manual.upcast_ref::<gtk::ListBoxRow>()]);
         let page = nav.visible_page().unwrap();
         let entries = descendants::<adw::EntryRow>(&page);
         let name = entries
@@ -1461,16 +1519,11 @@ mod connected_capture_tests {
             .downcast::<adw::NavigationView>()
             .unwrap();
         let page = nav.visible_page().unwrap();
-        descendants::<adw::ActionRow>(&page)
-            .into_iter()
-            .find(|row| row.title() == "Capture Device")
-            .unwrap()
-            .emit_by_name::<()>("activated", &[]);
-        let page = nav.visible_page().unwrap();
         assert!(
             descendants::<adw::ActionRow>(&page)
                 .iter()
-                .any(|row| row.title() == "Connected microphone")
+                .any(|row| row.title() == "Connected microphone"),
+            "unused input devices are offered directly in the channel list"
         );
         assert_eq!(
             commands.borrow().len(),

@@ -126,7 +126,10 @@ fn absent_disconnected_and_duplicate_serials_never_authorize_a_target() {
         None
     );
     assert_eq!(
-        device_for_capture("Elgato_Elgato_Wave_XLR_MK.2_UNIT_A", &[original, other_model]),
+        device_for_capture(
+            "Elgato_Elgato_Wave_XLR_MK.2_UNIT_A",
+            &[original, other_model]
+        ),
         Some(original.unit)
     );
     let dock = ConnectedIdentity {

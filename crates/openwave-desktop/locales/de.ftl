@@ -267,7 +267,7 @@ matrix-compact-send-level = Sendepegel von { $source } in { $mix }
 matrix-compact-master-level = Ausgangspegel für { $mix }
 matrix-compact-master = Ausgang
 matrix-mute-mix = { $mix } stummschalten
-matrix-add-source = + Quelle hinzufügen
+matrix-add-source = + Kanal erstellen
 matrix-source-actions = Quellenaktionen
 matrix-remove-source = Quelle entfernen
 matrix-drag-mix = { $mix } ziehen, um die Mischungen neu anzuordnen
@@ -515,3 +515,17 @@ wavecast-remote-applying = Änderungen werden im Fernmixer übernommen…
 wavecast-remote-applied = Änderungen im Fernmixer übernommen.
 wavecast-remote-error = Fernmixer: { $error }
 wavecast-remote-disconnected = Die Wave-Cast-Sitzung ist beendet.
+
+channel-create-title = Kanal erstellen
+channel-create-hint = Ein Kanal trägt ein Eingabegerät oder beliebig viele Apps. Wähle eins aus, um seinen Kanal anzulegen, und klicke dann auf eine leere Zelle, um ihn auf einen Mix zu legen.
+channel-create-search = Geräte und Apps suchen
+channel-create-empty = Leeren Kanal hinzufügen
+channel-create-empty-help = Erst benennen, Apps später hinzufügen
+channel-create-empty-name = Neuer Kanal
+channel-create-devices = Eingabegeräte
+channel-create-suggested-apps = Vorgeschlagene Apps
+
+matrix-capture-missing = Eingabegerät nicht verbunden
+matrix-channel-not-playing = spielt nichts ab
+matrix-channel-all-apps = Alle anderen Apps
+matrix-channel-no-apps = Noch keine Apps

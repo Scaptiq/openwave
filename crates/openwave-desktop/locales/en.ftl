@@ -267,7 +267,7 @@ matrix-compact-send-level = { $source } send level in { $mix }
 matrix-compact-master-level = { $mix } master level
 matrix-compact-master = Master
 matrix-mute-mix = Mute { $mix }
-matrix-add-source = + Add Source
+matrix-add-source = + Create channel
 matrix-source-actions = Source actions
 matrix-remove-source = Remove source
 matrix-drag-mix = Drag { $mix } to reorder mixes
@@ -515,3 +515,17 @@ wavecast-remote-applying = Applying changes on the remote mixer…
 wavecast-remote-applied = Changes applied on the remote mixer.
 wavecast-remote-error = Remote mixer: { $error }
 wavecast-remote-disconnected = The Wave Cast session has ended.
+
+channel-create-title = Create channel
+channel-create-hint = A channel carries one input device or any number of apps. Pick one to create its channel, then click an empty cell to send it to a mix.
+channel-create-search = Search devices and apps
+channel-create-empty = Add empty channel
+channel-create-empty-help = Name it first, then add apps to it later
+channel-create-empty-name = New channel
+channel-create-devices = Input devices
+channel-create-suggested-apps = Suggested apps
+
+matrix-capture-missing = Input device not connected
+matrix-channel-not-playing = not playing
+matrix-channel-all-apps = All other apps
+matrix-channel-no-apps = No apps yet

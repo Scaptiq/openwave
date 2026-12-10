@@ -1035,7 +1035,7 @@ impl MatrixState {
                 }
                 let (status_text, available, waiting) = source_status(source, snapshot, &claims);
                 let display_status = if !status_text.is_empty() {
-                    status_text
+                    status_text.as_str()
                 } else if source.muted {
                     muted_label.as_str()
                 } else {
@@ -2224,8 +2224,8 @@ impl MatrixState {
                 row.fader.render(source.level, source.muted);
                 css(&row.widget, "openwave-muted", source.muted);
                 let (status_text, available, waiting) = source_status(source, snapshot, &claims);
-                row.status.set_label(status_text);
-                row.status.set_visible(!available || waiting);
+                row.status.set_label(&status_text);
+                row.status.set_visible(!status_text.is_empty());
                 css(&row.widget, "openwave-source-waiting", waiting);
                 css(&row.title, "dim-label", !available);
                 reserve(&row.remove, true);
@@ -2794,13 +2794,15 @@ fn mix_source_choice(
         _ => None,
     }
 }
+/// Channel subtitle, as in Wave Link: the apps a channel carries and
+/// whether any of them is playing, or why a device channel is silent.
 fn source_status(
     source: &Source,
     snapshot: &AppSnapshot,
     claims: &indexmap::IndexMap<SourceId, Vec<NodeIdentity>>,
-) -> (&'static str, bool, bool) {
+) -> (String, bool, bool) {
     if source.is_wavecast_input() {
-        return ("Wave Cast", true, false);
+        return ("Wave Cast".into(), true, false);
     }
     let available = source.kind != SourceKind::Device
         || snapshot
@@ -2810,13 +2812,40 @@ fn source_status(
     let waiting =
         source.kind == SourceKind::App && claims.get(&source.id).is_none_or(Vec::is_empty);
     let text = if !available {
-        "Capture device not connected"
-    } else if waiting {
-        "Waiting for audio"
+        tr("matrix-capture-missing")
+    } else if source.kind == SourceKind::App {
+        let apps = channel_apps(source);
+        if waiting {
+            format!("{apps} · {}", tr("matrix-channel-not-playing"))
+        } else {
+            apps
+        }
     } else {
-        ""
+        String::new()
     };
     (text, available, waiting)
+}
+fn channel_apps(source: &Source) -> String {
+    if source.catch_all() {
+        return tr("matrix-channel-all-apps");
+    }
+    let mut names: Vec<&str> = Vec::new();
+    for name in &source.match_app_names {
+        let name = name.rsplit('/').next().unwrap_or(name).trim();
+        if !name.is_empty()
+            && !names.iter().any(|seen| {
+                openwave_core::routing::normalize_identity(seen)
+                    == openwave_core::routing::normalize_identity(name)
+            })
+        {
+            names.push(name);
+        }
+    }
+    match names.len() {
+        0 => tr("matrix-channel-no-apps"),
+        1..=3 => names.join(", "),
+        more => format!("{} +{}", names[..2].join(", "), more - 2),
+    }
 }
 fn mix_output_summary(
     id: &MixId,
