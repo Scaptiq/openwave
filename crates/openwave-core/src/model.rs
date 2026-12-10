@@ -247,6 +247,12 @@ impl Source {
             && self.extra.get("wavecast_receive").and_then(Value::as_bool) == Some(true)
     }
 
+    /// True once the user picked the channel icon. Like Wave Link, an app
+    /// channel otherwise shows the icons of its apps.
+    pub fn icon_chosen(&self) -> bool {
+        self.extra.get("icon_chosen").and_then(Value::as_bool) == Some(true)
+    }
+
     pub fn accepts_soundboard(&self) -> bool {
         self.kind == SourceKind::App && !self.is_wavecast_input()
     }

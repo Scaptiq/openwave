@@ -307,6 +307,7 @@ pub fn add_source(
     enum Group {
         Start,
         Devices,
+        Soundboard,
         ActiveApps,
         InstalledApps,
         Transfer,
@@ -315,6 +316,8 @@ pub fn add_source(
         Empty,
         Manual,
         Create(Box<Source>),
+        /// A channel for the soundboard; it also becomes the soundboard output.
+        Soundboard(Box<Source>),
     }
     let (dialog, nav) = navigation_dialog(&tr("channel-create-title"), 480, 620);
     let (page, header, body) = page(&tr("channel-create-title"));
@@ -393,6 +396,29 @@ pub fn add_source(
             Choice::Create(Box::new(source)),
         );
     }
+    // Like Wave Link, the soundboard can get its own channel. When it already
+    // plays through a channel, choosing it moves it to the new one.
+    if let Observation::Known(library) = &snapshot.soundboard {
+        let current = library
+            .output_source
+            .as_ref()
+            .and_then(|id| snapshot.desired.sources.get(id))
+            .map(|source| source.name.clone());
+        let mut source = Source::new(tr("channel-create-soundboard"), SourceKind::App);
+        source.icon_name = "audio-x-generic-symbolic".into();
+        let subtitle = current
+            .as_deref()
+            .map(|channel| tr_args("channel-transfer-from", &[("channel", channel)]))
+            .unwrap_or_default();
+        add_row(
+            Group::Soundboard,
+            &tr("channel-create-soundboard"),
+            &subtitle,
+            icons.image("audio-x-generic-symbolic", 28),
+            normalize_identity(&tr("channel-create-soundboard")),
+            Choice::Soundboard(Box::new(source)),
+        );
+    }
     for choice in application_catalog(&snapshot, None) {
         let mut source = Source::new(choice.name.clone(), SourceKind::App);
         source.icon_name = choice.category.icon_name().into();
@@ -447,6 +473,7 @@ pub fn add_source(
                 Group::Devices => "channel-create-devices",
                 Group::ActiveApps => "source-app-active-apps",
                 Group::Transfer => "channel-create-transfer",
+                Group::Soundboard => "channel-create-soundboard",
                 _ => "channel-create-suggested-apps",
             }))
             .xalign(0.0)
@@ -488,6 +515,14 @@ pub fn add_source(
                 submit(AppCommand::AddSource {
                     source: (**source).clone(),
                 });
+                dialog.close();
+            }
+            Some(Choice::Soundboard(source)) => {
+                let id = source.id.clone();
+                submit(AppCommand::AddSource {
+                    source: (**source).clone(),
+                });
+                submit(AppCommand::SetSoundboardOutput { source: Some(id) });
                 dialog.close();
             }
             Some(Choice::Empty) => {
@@ -1101,6 +1136,11 @@ fn source_config(
         } else {
             let mut source = source.clone();
             source.name = text;
+            if *icon.borrow() != source.icon_name {
+                source
+                    .extra
+                    .insert("icon_chosen".into(), serde_json::Value::Bool(true));
+            }
             source.icon_name = icon.borrow().clone();
             source.group = group.text().trim().into();
             if let Some(names) = names {

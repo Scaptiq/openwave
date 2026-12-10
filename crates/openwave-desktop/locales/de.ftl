@@ -526,6 +526,7 @@ channel-create-empty-name = Neuer Kanal
 channel-create-devices = Eingabegeräte
 channel-create-suggested-apps = Vorgeschlagene Apps
 channel-create-transfer = Aus anderem Kanal verschieben
+channel-create-soundboard = Soundboard
 channel-transfer-from = In { $channel }
 
 matrix-capture-missing = Eingabegerät nicht verbunden

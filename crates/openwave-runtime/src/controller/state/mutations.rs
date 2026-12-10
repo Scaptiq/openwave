@@ -485,6 +485,11 @@ impl Controller {
                     record.name = name;
                 }
                 if let Some(icon) = changes.icon_name {
+                    if icon != record.icon_name {
+                        record
+                            .extra
+                            .insert("icon_chosen".into(), serde_json::Value::Bool(true));
+                    }
                     record.icon_name = icon;
                 }
                 if let Some(bindings) = changes.match_app_names {

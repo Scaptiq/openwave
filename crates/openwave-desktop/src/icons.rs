@@ -63,6 +63,7 @@ impl Icons {
     pub fn source_image(&self, source: &openwave_core::model::Source, size: i32) -> gtk::Image {
         if source.kind == openwave_core::model::SourceKind::App
             && source.icon_name.ends_with("-symbolic")
+            && !source.icon_chosen()
             && let Some(icon) = source
                 .match_app_names
                 .iter()

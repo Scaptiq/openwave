@@ -2906,6 +2906,7 @@ fn fill_source_icon(
     use openwave_core::routing::normalize_identity;
     let stacked = source.kind == SourceKind::App
         && source.icon_name.ends_with("-symbolic")
+        && !source.icon_chosen()
         && !source.catch_all()
         && !source.is_wavecast_input();
     let apps: Vec<(&str, bool)> = if stacked {

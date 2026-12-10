@@ -3555,3 +3555,28 @@ fn a_running_wavecast_session_blocks_routing_its_receive_channel_back() {
         mix: mid("record"),
     });
 }
+
+#[test]
+fn picking_a_different_channel_icon_marks_it_as_chosen() {
+    let mut f = Rig::new(
+        json!({"chat":{"icon_name":"system-users-symbolic","match_app_names":["discord"]}}),
+        json!({}),
+        None,
+    );
+    f.apply(AppCommand::EditSource {
+        source: sid("chat"),
+        changes: SourceEdit {
+            icon_name: Some("system-users-symbolic".into()),
+            ..Default::default()
+        },
+    });
+    assert!(!f.handle.snapshot().desired.sources[&sid("chat")].icon_chosen());
+    f.apply(AppCommand::EditSource {
+        source: sid("chat"),
+        changes: SourceEdit {
+            icon_name: Some("input-gaming-symbolic".into()),
+            ..Default::default()
+        },
+    });
+    assert!(f.handle.snapshot().desired.sources[&sid("chat")].icon_chosen());
+}
