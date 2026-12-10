@@ -228,6 +228,7 @@ device-low-impedance-description = Für niederohmige Kopfhörer
 device-monitor = Monitor-Mischung
 device-monitor-accessible = Monitor-Mischung zwischen Mikrofon und PC
 device-monitor-description = Monitoring-Verhältnis zwischen Mikrofon und PC
+device-monitor-value = Mic { $mic } % · PC { $pc } %
 device-info = Geräteinformationen
 device-status = Gerätestatus
 device-sample-rate = Abtastrate

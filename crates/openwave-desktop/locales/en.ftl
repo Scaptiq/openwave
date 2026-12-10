@@ -228,6 +228,7 @@ device-low-impedance-description = For low impedance headphones
 device-monitor = Monitor Mix
 device-monitor-accessible = Microphone / PC monitor mix
 device-monitor-description = Mic / PC monitoring balance
+device-monitor-value = Mic { $mic } % · PC { $pc } %
 device-info = Device Info
 device-status = Device status
 device-sample-rate = Sample rate

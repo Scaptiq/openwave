@@ -383,9 +383,17 @@ impl Sidebar {
             &tr("device-monitor-accessible"),
             &gtk::Adjustment::new(0.0, 0.0, 0x6400 as f64, 0x100 as f64, 0x800 as f64, 0.0),
             |unit, value| {
-                format!(
-                    "{:.0}%",
-                    value * 100.0 / f64::from(unit.profile.profile().mix_max)
+                // Raw 0 is microphone only; the maximum is PC only. Naming both
+                // sides keeps the balance readable in either direction.
+                let pc = (value * 100.0 / f64::from(unit.profile.profile().mix_max))
+                    .round()
+                    .clamp(0.0, 100.0);
+                tr_args(
+                    "device-monitor-value",
+                    &[
+                        ("mic", &format!("{:.0}", 100.0 - pc)),
+                        ("pc", &format!("{pc:.0}")),
+                    ],
                 )
             },
         );
@@ -1753,7 +1761,8 @@ mod tests {
         assert!(
             descendants::<gtk::Label>(&sidebar.monitor.value_row)
                 .iter()
-                .any(|label| label.text() == "50%")
+                .any(|label| label.text().replace(['\u{2068}', '\u{2069}'], "")
+                    == "Mic 50 % · PC 50 %")
         );
         assert!(!sidebar.knob_row.is_visible());
         let legacy = unit("LEGACY", 2, -90.0);
