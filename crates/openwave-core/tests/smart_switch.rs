@@ -38,7 +38,8 @@ fn saved_priority_survives_unknown_graph_and_legacy_configs_default_to_disabled(
             .reconcile_observation(&mut matrix, Some(&[]))
             .unwrap()
     );
-    assert_eq!(matrix.output(&policy.listening_mix), "none");
+    // With no preferred device connected the mix falls back to automatic choice.
+    assert_eq!(matrix.output(&policy.listening_mix), "auto");
     assert_eq!(matrix.smart_switch().unwrap(), policy);
     let before = matrix.clone();
     let mut invalid = policy.clone();
@@ -115,7 +116,7 @@ fn priority_follows_hotplug_and_transfers_only_the_selected_device() {
             .unwrap()
     );
     policy.reconcile(&mut matrix, &[]).unwrap();
-    assert_eq!(matrix.output(&policy.listening_mix), "none");
+    assert_eq!(matrix.output(&policy.listening_mix), "auto");
     assert_eq!(policy.priority, ["headset", "speakers"]);
     policy.reconcile(&mut matrix, &[headset]).unwrap();
     assert_eq!(matrix.output(&policy.listening_mix), "headset");
@@ -244,4 +245,49 @@ fn drag_placement_uses_current_neighbors_and_never_resurrects_removed_devices() 
         edit.apply(&mut policy).unwrap();
         assert_eq!(policy, before);
     }
+}
+
+#[test]
+fn smart_switch_swaps_only_the_main_device_and_keeps_extra_outputs() {
+    let mut policy = SmartSwitch::disabled(MixId::new("personal").unwrap());
+    policy.priority = vec!["headset".into(), "speakers".into()];
+    policy.enabled = true;
+    let mut matrix =
+        MatrixState::from_value(json!({"outputs":{"personal":["speakers","stream_dac"]}})).unwrap();
+    policy
+        .reconcile(
+            &mut matrix,
+            &[output("speakers", "2"), output("headset", "1")],
+        )
+        .unwrap();
+    assert_eq!(
+        matrix.outputs[&policy.listening_mix].choices(),
+        ["headset", "stream_dac"]
+    );
+    policy.reconcile(&mut matrix, &[]).unwrap();
+    assert_eq!(
+        matrix.outputs[&policy.listening_mix].choices(),
+        ["stream_dac"]
+    );
+}
+
+#[test]
+fn manually_taking_the_main_device_moves_the_listening_mix() {
+    let personal = MixId::new("personal").unwrap();
+    let chat = MixId::new("chat").unwrap();
+    let mut matrix = MatrixState::from_value(json!({"outputs":{"personal":"headset"}})).unwrap();
+    matrix
+        .set_smart_switch(&SmartSwitch {
+            enabled: true,
+            listening_mix: personal.clone(),
+            priority: vec!["headset".into()],
+        })
+        .unwrap();
+    matrix
+        .assign_manual_outputs(chat.clone(), "headset".into())
+        .unwrap();
+    let policy = matrix.smart_switch().unwrap();
+    assert!(policy.enabled);
+    assert_eq!(policy.listening_mix, chat);
+    assert_eq!(matrix.output(&personal), "none");
 }

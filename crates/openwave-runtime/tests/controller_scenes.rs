@@ -1340,7 +1340,7 @@ fn smart_switch_hotplug_uses_current_graph_and_manual_scene_recall_stops_it() {
     assert_eq!(f.read("mixes.json")["outputs"]["personal"], "headset");
     let third = latest_route(&f);
     observe(&f, third, &[], true, "all-unplugged");
-    assert_eq!(f.read("mixes.json")["outputs"]["personal"], "none");
+    assert_eq!(f.read("mixes.json")["outputs"]["personal"], "auto");
     assert_eq!(
         f.read("mixes.json")["smart_switch"]["priority"],
         json!(["headset", "speakers"])
@@ -1524,7 +1524,7 @@ fn direct_listening_transfers_only_the_needed_manual_output_in_one_commit() {
         (
             "configured target",
             json!({"personal":["headset","speakers"],"record":["rec_dac","meter_dac"]}),
-            json!({"personal":["headset","speakers"],"record":["rec_dac","meter_dac"]}),
+            json!({"personal":"speakers","record":["headset","rec_dac","meter_dac"]}),
         ),
         (
             "explicit automatic output",

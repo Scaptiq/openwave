@@ -133,6 +133,8 @@ struct Controller {
     requests: HashMap<CommandId, RequestCompletion>,
     accepted: HashSet<CommandId>,
     pending: HashMap<PendingKey, PendingEdit>,
+    /// Level and mute of sends removed this session, restored when re-added.
+    removed_cells: HashMap<String, LevelState>,
     jobs: HashMap<u64, DeviceJob>,
     next_job: u64,
     bindings: IndexMap<String, CaptureBinding>,
@@ -323,6 +325,7 @@ impl Controller {
                 "Graph has not been observed",
             )),
             pending: HashMap::new(),
+            removed_cells: HashMap::new(),
             jobs: HashMap::new(),
             next_job: 1,
             bindings: IndexMap::new(),

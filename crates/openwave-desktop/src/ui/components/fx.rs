@@ -201,6 +201,17 @@ impl FxControls {
         }
     }
 
+    /// Marks the button owning this popover while any effect processes the channel.
+    pub(crate) fn set_indicator(&self, active: bool) {
+        if let Some(button) = self.popover.parent() {
+            if active {
+                button.add_css_class("openwave-fx-active");
+            } else {
+                button.remove_css_class("openwave-fx-active");
+            }
+        }
+    }
+
     pub(crate) fn render(&self, settings: FxSettings) {
         self.updating.set(true);
         self.lowcut.set_selected(match settings.lowcut {

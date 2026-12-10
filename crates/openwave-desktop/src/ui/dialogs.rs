@@ -396,6 +396,14 @@ pub fn add_source(
         let mut source = Source::new(choice.name.clone(), SourceKind::App);
         source.icon_name = choice.category.icon_name().into();
         source.match_app_names.push(choice.binding.clone());
+        // Wrapper launchers start a differently named binary (google-chrome-stable
+        // runs chrome), but the stream still reports the display name.
+        if !choice.active
+            && usable_application_rule(&choice.name)
+            && normalize_identity(&choice.name) != normalize_identity(&choice.binding)
+        {
+            source.match_app_names.push(choice.name.clone());
+        }
         let image = [choice.binding.as_str(), choice.name.as_str()]
             .into_iter()
             .find_map(|name| icons.application_icon(name))

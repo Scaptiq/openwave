@@ -552,7 +552,7 @@ impl MatrixView {
                     let index = selector.selected() as usize;
                     if let Some((mix, _)) = state.listening_mix_entries.borrow().get(index).cloned()
                     {
-                        (state.submit)(AppCommand::SetListeningMix { mix });
+                        (state.submit)(AppCommand::ListenToMix { mix });
                     }
                 });
         }
@@ -1000,7 +1000,18 @@ impl MatrixState {
                 .filter(|id| snapshot.desired.mixes.contains_key(id))
                 .or_else(|| snapshot.desired.mixes.keys().next().cloned()),
         };
-        let source_order: Vec<_> = snapshot.desired.sources.keys().cloned().collect();
+        // Like Wave Link, a compact view of one mix lists only the channels in it.
+        let source_order: Vec<_> = snapshot
+            .desired
+            .sources
+            .keys()
+            .filter(|id| {
+                editing_mix
+                    .as_ref()
+                    .is_none_or(|mix| compact_in_mix(snapshot, id, mix))
+            })
+            .cloned()
+            .collect();
         let key = (layout, editing_mix.clone(), source_order);
         if self.compact_key.borrow().as_ref() != Some(&key) {
             self.rebuild_compact(snapshot, layout, editing_mix.as_ref());
@@ -1050,14 +1061,14 @@ impl MatrixState {
                 } else {
                     strip.fader.render(source.level, source.muted);
                 }
-                strip.fx.render(
-                    snapshot
-                        .pending_fx
-                        .get(id)
-                        .or(source.fx.as_ref())
-                        .cloned()
-                        .unwrap_or_default(),
-                );
+                let settings = snapshot
+                    .pending_fx
+                    .get(id)
+                    .or(source.fx.as_ref())
+                    .cloned()
+                    .unwrap_or_default();
+                strip.fx.set_indicator(fx_active(source, &settings));
+                strip.fx.render(settings);
             }
         }
 
@@ -1165,14 +1176,27 @@ impl MatrixState {
                 .set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         }
 
-        if snapshot.desired.sources.is_empty() {
-            let empty = gtk::Label::new(Some(&tr("matrix-empty")));
+        let in_view =
+            |id: &SourceId| editing_mix.is_none_or(|mix| compact_in_mix(snapshot, id, &mix.id));
+        if !snapshot.desired.sources.keys().any(in_view) {
+            let text = if snapshot.desired.sources.is_empty() {
+                tr("matrix-empty")
+            } else {
+                tr("compact-mix-empty")
+            };
+            let empty = gtk::Label::new(Some(&text));
             empty.add_css_class("dim-label");
+            empty.set_wrap(true);
             empty.set_hexpand(true);
             empty.set_vexpand(true);
             self.compact_channels.append(&empty);
         } else {
-            for (id, source) in &snapshot.desired.sources {
+            for (id, source) in snapshot
+                .desired
+                .sources
+                .iter()
+                .filter(|(id, _)| in_view(id))
+            {
                 let strip = self.build_compact_channel(source, editing_mix, horizontal);
                 self.compact_channels.append(&strip.widget);
                 self.compact_rows.borrow_mut().insert(id.clone(), strip);
@@ -2212,14 +2236,14 @@ impl MatrixState {
                 css(&row.title, "dim-label", !available);
                 reserve(&row.remove, true);
                 if let Some(fx) = &row.fx {
-                    fx.render(
-                        snapshot
-                            .pending_fx
-                            .get(id)
-                            .or(source.fx.as_ref())
-                            .cloned()
-                            .unwrap_or_default(),
-                    );
+                    let settings = snapshot
+                        .pending_fx
+                        .get(id)
+                        .or(source.fx.as_ref())
+                        .cloned()
+                        .unwrap_or_default();
+                    fx.set_indicator(fx_active(source, &settings));
+                    fx.render(settings);
                 }
             }
         }
@@ -2764,17 +2788,24 @@ fn mix_source_choice(
         .get(&key)
         .or_else(|| snapshot.desired.matrix.cells.get(&key));
     match (picker, send) {
-        (MixSourcePicker::Add, send) if send.is_none_or(|send| send.volume == 0.0) => {
-            Some(MixSourceChoice::Add)
-        }
-        (MixSourcePicker::Remove, Some(send)) if send.volume > 0.0 => {
-            Some(MixSourceChoice::Remove {
-                level: send.volume,
-                muted: send.muted,
-            })
-        }
+        // Membership is the existence of the send, not its level: a send
+        // turned down to 0 % is still in the mix and can be removed.
+        (MixSourcePicker::Add, None) => Some(MixSourceChoice::Add),
+        (MixSourcePicker::Remove, Some(send)) => Some(MixSourceChoice::Remove {
+            level: send.volume,
+            muted: send.muted,
+        }),
         _ => None,
     }
+}
+/// A channel belongs to a mix while its send exists, committed or pending.
+fn compact_in_mix(snapshot: &AppSnapshot, source: &SourceId, mix: &MixId) -> bool {
+    let key = format!("{source}.{mix}");
+    snapshot.pending_cells.contains_key(&key) || snapshot.desired.matrix.cells.contains_key(&key)
+}
+/// True while a built-in effect or a VST plugin that is not bypassed processes the channel.
+fn fx_active(source: &Source, settings: &openwave_core::effects::FxSettings) -> bool {
+    settings.active() || source.plugins.iter().any(|plugin| !plugin.bypassed)
 }
 /// Normalized names of every application currently playing audio.
 fn playing_apps(snapshot: &AppSnapshot) -> std::collections::BTreeSet<String> {
@@ -3630,7 +3661,8 @@ mod tests {
         until(&|| add.is_mapped());
         add.popup();
         until(&|| popover.is_mapped());
-        assert_eq!(names(), ["fresh", "stale", "zero"]);
+        // A 0 % send is still in the mix, so it is offered for removal, not adding.
+        assert_eq!(names(), ["fresh", "stale"]);
         let first = row("fresh");
         until(&|| popover.width() >= 240 && first.has_focus());
         for choice in rows() {
@@ -3651,7 +3683,7 @@ mod tests {
 
         add.popup();
         until(&|| popover.is_mapped());
-        assert_eq!(names(), ["fresh", "zero"]);
+        assert_eq!(names(), ["fresh"]);
         let first = row("fresh");
         until(&|| first.has_focus());
         assert!(first.activate());
@@ -3673,7 +3705,7 @@ mod tests {
         remove.popup();
         until(&|| remove_popover.is_mapped() && remove_popover.width() >= 240);
         let choices = descendants::<gtk::Button>(&remove_popover);
-        assert_eq!(choices.len(), 3);
+        assert_eq!(choices.len(), 4);
         assert!(
             choices
                 .iter()
@@ -4217,6 +4249,16 @@ mod smart_switch_visual_tests {
         Arc::make_mut(&mut snapshot.desired)
             .sources
             .insert(mic.clone(), source);
+        // Compact views of one mix list only the channels routed to it.
+        for key in ["mic.personal", "mic.record"] {
+            Arc::make_mut(&mut snapshot.desired).matrix.cells.insert(
+                key.into(),
+                openwave_core::model::LevelState {
+                    volume: 1.0,
+                    ..Default::default()
+                },
+            );
+        }
         snapshot.outputs = Arc::new(
             [("headphones", "Headphones"), ("speakers", "Speakers")]
                 .into_iter()
@@ -4264,7 +4306,7 @@ mod smart_switch_visual_tests {
         let cmds = submitted.borrow();
         assert!(matches!(
             &cmds[0],
-            AppCommand::SetListeningMix { mix } if mix.as_str() == "record"
+            AppCommand::ListenToMix { mix } if mix.as_str() == "record"
         ));
         assert!(matches!(
             &cmds[1],

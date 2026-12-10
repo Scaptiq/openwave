@@ -3474,3 +3474,55 @@ fn adding_a_mix_send_keeps_newer_positive_levels_and_preserves_other_edits() {
         json!({"volume":1.0,"muted":false,"annotation":"keep"})
     );
 }
+
+#[test]
+fn zero_sends_can_be_removed_and_re_adding_restores_the_previous_level() {
+    let mut f = Rig::new(
+        json!({"music":{}}),
+        json!({
+            "music.personal":{"volume":0.0,"muted":false},
+            "music.record":{"volume":0.35,"muted":true},
+        }),
+        None,
+    );
+    f.apply(AppCommand::RemoveMixSend {
+        source: sid("music"),
+        mix: mid("personal"),
+        expected_level: 0.0,
+        expected_muted: false,
+    });
+    f.apply(AppCommand::RemoveMixSend {
+        source: sid("music"),
+        mix: mid("record"),
+        expected_level: 0.35,
+        expected_muted: true,
+    });
+    // Muting a send that is not in the mix must not create one.
+    f.apply(AppCommand::ToggleCellMute {
+        source: sid("music"),
+        mix: mid("record"),
+    });
+    let cells = f.handle.snapshot().desired.matrix.cells.clone();
+    assert!(!cells.contains_key("music.personal"));
+    assert!(!cells.contains_key("music.record"));
+    f.apply(AppCommand::AddMixSend {
+        source: sid("music"),
+        mix: mid("record"),
+    });
+    f.apply(AppCommand::AddMixSend {
+        source: sid("music"),
+        mix: mid("personal"),
+    });
+    let cells = f.handle.snapshot().desired.matrix.cells.clone();
+    assert_eq!(
+        (cells["music.record"].volume, cells["music.record"].muted),
+        (0.35, true)
+    );
+    assert_eq!(
+        (
+            cells["music.personal"].volume,
+            cells["music.personal"].muted
+        ),
+        (1.0, false)
+    );
+}

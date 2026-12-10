@@ -663,12 +663,24 @@ impl Controller {
             }
             AppCommand::AddMixSend { source, mix } => {
                 self.require_cell(&source, &mix)?;
+                let key = format!("{source}.{mix}");
+                let absent = !self.store.matrix.value().cells.contains_key(&key)
+                    && !self
+                        .pending
+                        .contains_key(&PendingKey::Cell(source.clone(), mix.clone()));
                 let mut cell = self.effective_cell(&source, &mix);
-                if cell.volume == 0.0 {
-                    cell.volume = 1.0;
-                    cell.muted = false;
+                if absent || cell.volume == 0.0 {
+                    // Like Wave Link, a re-added send gets back the level and
+                    // mute it had when it was removed during this session.
+                    match self.removed_cells.remove(&key) {
+                        Some(previous) if absent && previous.volume > 0.0 => cell = previous,
+                        _ => {
+                            cell.volume = 1.0;
+                            cell.muted = false;
+                        }
+                    }
                     let mut matrix = self.store.matrix.value().clone();
-                    matrix.cells.insert(format!("{source}.{mix}"), cell);
+                    matrix.cells.insert(key, cell);
                     self.commit_matrix(matrix)?;
                     self.cancel_pending(
                         |key| matches!(key, PendingKey::Cell(s, m) if *s == source && *m == mix),
@@ -683,10 +695,7 @@ impl Controller {
             } => {
                 self.require_cell(&source, &mix)?;
                 let current = self.effective_cell(&source, &mix);
-                if current.volume <= 0.0
-                    || current.volume != expected_level
-                    || current.muted != expected_muted
-                {
+                if current.volume != expected_level || current.muted != expected_muted {
                     return Err(OperationError::unavailable(
                         "The send has changed. Open the mix source list again.",
                     ));
@@ -697,6 +706,8 @@ impl Controller {
                     .shift_remove(&format!("{source}.{mix}"))
                     .is_some()
                 {
+                    self.removed_cells
+                        .insert(format!("{source}.{mix}"), current.clone());
                     self.commit_matrix(matrix)?;
                 }
                 self.cancel_pending(
@@ -1152,18 +1163,38 @@ impl Controller {
         if previous == &mix {
             return Ok(());
         }
-        if transfer_output
-            && !policy.enabled
-            && matrix.output(&mix) == "none"
-            && self.store.mixes.value().contains_key(previous)
-        {
+        if transfer_output && !policy.enabled && self.store.mixes.value().contains_key(previous) {
             let primary = matrix.output(previous).to_owned();
-            if primary == "auto" {
-                // Automatic selection has no exclusive device claim to transfer.
-                matrix.assign_outputs(previous.clone(), "none".into())?;
-            }
-            if primary != "none" {
-                matrix.assign_outputs(mix.clone(), primary.into())?;
+            match primary.as_str() {
+                "none" => {}
+                "auto" => {
+                    // Automatic selection has no exclusive device claim; it can
+                    // only move to a mix that has no outputs of its own.
+                    if matrix.output(&mix) == "none" {
+                        matrix.assign_outputs(previous.clone(), "none".into())?;
+                        matrix.assign_outputs(mix.clone(), "auto".into())?;
+                    }
+                }
+                _ => {
+                    // Like Wave Link, the main device joins the target mix in
+                    // front of its existing outputs and leaves the previous one.
+                    let mut choices = vec![primary.clone()];
+                    if let Some(current) = matrix.outputs.get(&mix) {
+                        choices.extend(
+                            current
+                                .choices()
+                                .iter()
+                                .filter(|c| {
+                                    !matches!(c.as_str(), "auto" | "none") && **c != primary
+                                })
+                                .cloned(),
+                        );
+                    }
+                    matrix.assign_outputs(
+                        mix.clone(),
+                        openwave_core::outputs::OutputSelection::from_choices(choices),
+                    )?;
+                }
             }
         }
         policy.listening_mix = mix;
@@ -1205,6 +1236,15 @@ impl Controller {
     }
     fn edit_cell_mute(&mut self, source: SourceId, mix: MixId, muted: Option<bool>) -> Result<()> {
         self.require_cell(&source, &mix)?;
+        let key = format!("{source}.{mix}");
+        if !self.store.matrix.value().cells.contains_key(&key)
+            && !self
+                .pending
+                .contains_key(&PendingKey::Cell(source.clone(), mix.clone()))
+        {
+            // Muting a send that is not in the mix must not create a 0 % send.
+            return Ok(());
+        }
         let mut cell = self.effective_cell(&source, &mix);
         cell.muted = muted.unwrap_or(!cell.muted);
         self.cancel_pending(

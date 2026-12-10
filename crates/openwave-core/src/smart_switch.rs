@@ -180,11 +180,33 @@ impl SmartSwitch {
         if !self.enabled {
             return Ok(false);
         }
+        // Only the main (first) device changes; other outputs of the listening mix stay.
+        // Without a connected preference the mix falls back to automatic choice.
+        let rest: Vec<String> = matrix
+            .outputs
+            .get(&self.listening_mix)
+            .map(|current| {
+                current
+                    .choices()
+                    .iter()
+                    .skip(1)
+                    .filter(|choice| {
+                        !matches!(choice.as_str(), "auto" | "none")
+                            && !self.priority.contains(choice)
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let selection = match selected {
+            Some(device) => OutputSelection::from_choices(
+                std::iter::once(device.to_owned()).chain(rest).collect(),
+            ),
+            None if rest.is_empty() => "auto".into(),
+            None => OutputSelection::from_choices(rest),
+        };
         let mut next = matrix.clone();
-        next.assign_outputs(
-            self.listening_mix.clone(),
-            selected.unwrap_or("none").into(),
-        )?;
+        next.assign_outputs(self.listening_mix.clone(), selection)?;
         let changed = next != *matrix;
         *matrix = next;
         Ok(changed)
@@ -207,8 +229,21 @@ impl MatrixState {
     pub fn assign_manual_outputs(&mut self, mix: MixId, selection: OutputSelection) -> Result<()> {
         let mut policy = self.smart_switch()?;
         let mut next = self.clone();
-        next.assign_outputs(mix.clone(), selection)?;
-        if policy.enabled && policy.listening_mix == mix {
+        let main = self
+            .outputs
+            .get(&policy.listening_mix)
+            .map(|current| current.primary().to_owned());
+        next.assign_outputs(mix.clone(), selection.clone())?;
+        if policy.enabled
+            && policy.listening_mix != mix
+            && main.as_deref().is_some_and(|main| {
+                !matches!(main, "auto" | "none") && selection.choices().iter().any(|c| c == main)
+            })
+        {
+            // The listening mix is the mix that holds the main device.
+            policy.listening_mix = mix;
+            next.set_smart_switch(&policy)?;
+        } else if policy.enabled && policy.listening_mix == mix {
             policy.enabled = false;
             next.set_smart_switch(&policy)?;
         }
