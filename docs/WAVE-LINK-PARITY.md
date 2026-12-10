@@ -3025,3 +3025,32 @@ level. The cause of the recorded gap remains undetermined.
 The installed one-lane GUI smoke verified bidirectional stereo, remote
 mixer changes and disconnect with the startup correction. See
 `target/evidence/wavecast-startup-final.sj08cJ`.
+
+### Standing receive latency and CPU contention (2026-12-10)
+
+Native CachyOS runs on a 32-thread host passed ten of ten five-lane runs with
+no concealment. Adding 32 busy loops at the same niceness reproduced the
+failures: three of five runs missed PCM checks. PCM diagnostics showed failing
+lanes holding 27–28 of 32 receive slots for the whole run. Latency gained while
+the playback pipe started never drained, because sender and receiver run at
+the same rate. Each capture burst then exceeded the window, and the rejected
+packets later played as silence.
+
+The receiver now tracks the shallowest queue depth over each second of
+playout. When that minimum still exceeds the eight-packet pre-roll by four or
+more packets, it discards the excess once from the oldest end. The new
+`trimmed` lane counter reports these packets.
+
+pw-cat runs its stream and pipe I/O on one ordinary thread. The Wave Cast
+engine thread and its pw-cat helpers now request `SCHED_FIFO` priority 10
+within `RLIMIT_RTPRIO`, below PipeWire's data loops. If that limit is
+unavailable, they fall back to nice −11 within `RLIMIT_NICE`.
+`SCHED_RESET_ON_FORK` keeps later children at normal policy. The isolated
+smoke now loads `libpipewire-module-rt` and gives its fixture sources and
+recorders the same priority when the limit allows it. Without a limit, both
+behave as before.
+
+Under the same contention, 20 of 20 runs passed with both changes. With the
+trim alone, 9 of 10 passed. Ten uncontended runs also passed and no longer
+showed concealment. Evidence is under `target/evidence/wavecast-load-trim.*`,
+`wavecast-load-final.*`, `wavecast-load-noprio.*` and `wavecast-idle-trim.*`.

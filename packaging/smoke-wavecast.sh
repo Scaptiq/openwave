@@ -90,6 +90,11 @@ context.spa-libs = {
     support.* = support/libspa-support
 }
 context.modules = [
+    # Like a desktop session, raise data threads through RLIMIT_RTPRIO when
+    # the host allows it. Without a limit this module only logs and continues.
+    { name = libpipewire-module-rt
+        args = { rtportal.enabled = false rtkit.enabled = false }
+        flags = [ ifexists nofail ] }
     { name = libpipewire-module-protocol-native }
     { name = libpipewire-module-profiler }
     { name = libpipewire-module-access args = { access.force = unrestricted } }
@@ -113,6 +118,9 @@ cat >/work/pulse.conf <<'PULSE'
 context.properties = { log.level = 2 }
 context.spa-libs = { audio.convert.* = audioconvert/libspa-audioconvert support.* = support/libspa-support }
 context.modules = [
+    { name = libpipewire-module-rt
+        args = { rtportal.enabled = false rtkit.enabled = false }
+        flags = [ ifexists nofail ] }
     { name = libpipewire-module-protocol-native }
     { name = libpipewire-module-client-node }
     { name = libpipewire-module-adapter }
@@ -218,13 +226,24 @@ wait_for test -s /work/b.ready
 wait_for grep -q '^WAVECAST_PEER_CONNECTED ' /work/a/peer.log
 wait_for grep -q '^WAVECAST_PEER_CONNECTED ' /work/b/peer.log
 
+# Desktop sources and recorders such as games or OBS run their audio on
+# realtime data threads. Give the single-threaded fixture clients the same
+# treatment when RLIMIT_RTPRIO allows it, so CPU contention measures OpenWave
+# rather than a starved test fixture. Without a limit the fixtures run as before.
+fixture_rt=()
+if chrt -f 10 true 2>/dev/null; then
+    fixture_rt=(chrt -f 10)
+    echo 'Fixture tone sources and recorders use SCHED_FIFO priority 10.'
+fi
+export FIXTURE_RT="${fixture_rt[*]}"
+
 tones=()
 for side in a b; do
     letter=${side^^}
     for ((lane=0;lane<lanes;lane++)); do
         title="Fixture Wave $letter"
         if ((lane > 0)); then title+=" $((lane + 1))"; fi
-        start "$side" "tone-$lane" timeout --signal=TERM --kill-after=2 120 bash -o pipefail -c '
+        start "$side" "tone-$lane" timeout --signal=TERM --kill-after=2 120 ${fixture_rt[@]+"${fixture_rt[@]}"} bash -o pipefail -c '
             python3 -Bu /work/tone.py "$1" "$2" |
               pacat --playback --raw --format=float32le --rate=48000 --channels=2 --client-name="$3" --property="application.name=$3" --device=fixture_output
         ' bash "$side" "$lane" "$title"
@@ -258,7 +277,8 @@ if [[ ${OPENWAVE_WAVECAST_PCM_DIAGNOSTICS-} == 1 ]] && grep -qw -- --properties 
     properties=(--properties "{\"node.name\":\"wavecast_smoke_record_${name%.f32}\"}")
 fi
 code=0
-timeout --signal=INT --kill-after=2 6 pw-cat "${raw[@]}" "${properties[@]}" --record \
+read -ra fixture_rt <<<"${FIXTURE_RT-}"
+timeout --signal=INT --kill-after=2 6 ${fixture_rt[@]+"${fixture_rt[@]}"} pw-cat "${raw[@]}" "${properties[@]}" --record \
     --format=f32 --rate=48000 --channels=2 --target="$1" - > "$2" || code=$?
 [[ $code == 124 ]]
 BASH

@@ -18,6 +18,12 @@ const RECOVERY_HISTORY_BLOCKS: u32 = u16::BITS;
 const REBUFFER_LATE_MISSES: u32 = 3;
 const REBUFFER_LOW_WATER_PACKETS: usize = 2;
 const REBUFFER_AHEAD_PACKETS: u8 = 3;
+/// Playout ticks (120 frames each) observed before judging standing latency: 1 s.
+const TRIM_WINDOW_TICKS: u16 = 400;
+/// Queue depth that the lane keeps even at the shallowest point of a window.
+const TRIM_TARGET_PACKETS: usize = PRE_ROLL_PACKETS;
+/// Excess below this is left alone, so jitter does not cause frequent trims.
+const TRIM_MIN_EXCESS_PACKETS: usize = 4;
 const _: () = assert!(RECEIVE_WINDOW_PACKETS.is_power_of_two());
 
 pub const DATAGRAM_BYTES: usize = HEADER_BYTES + FRAMES_PER_PACKET * 2 * size_of::<f32>();
@@ -154,6 +160,9 @@ struct Lane {
     recent_misses: u16,
     late_misses: u16,
     ahead_run: Option<AheadRun>,
+    depth_floor: usize,
+    depth_ticks: u16,
+    trimmed: u64,
 }
 
 fn distance(sequence: u32, origin: u32) -> i32 {
@@ -179,6 +188,9 @@ impl Lane {
             recent_misses: 0,
             late_misses: 0,
             ahead_run: None,
+            depth_floor: usize::MAX,
+            depth_ticks: 0,
+            trimmed: 0,
         }
     }
 
@@ -193,6 +205,48 @@ impl Lane {
         self.recent_misses = 0;
         self.late_misses = 0;
         self.ahead_run = None;
+        self.reset_depth_window();
+    }
+
+    fn reset_depth_window(&mut self) {
+        self.depth_floor = usize::MAX;
+        self.depth_ticks = 0;
+    }
+
+    /// Sender and receiver run at the same rate, so latency gained while the
+    /// playback pipe starts or after a stall never drains by itself. A deep
+    /// standing queue leaves no room for the next burst, and the window then
+    /// rejects new packets that later play as silence. When even the
+    /// shallowest point of a full window keeps excess packets, discard that
+    /// excess from the oldest end once.
+    fn trim_standing_latency(&mut self) {
+        self.depth_floor = self.depth_floor.min(self.queued);
+        self.depth_ticks += 1;
+        if self.depth_ticks < TRIM_WINDOW_TICKS {
+            return;
+        }
+        let excess = self.depth_floor.saturating_sub(TRIM_TARGET_PACKETS);
+        self.reset_depth_window();
+        if excess < TRIM_MIN_EXCESS_PACKETS {
+            return;
+        }
+        let Some(mut next) = self.next else {
+            return;
+        };
+        let mut discarded = 0;
+        while discarded < excess {
+            if self.slots[slot(next)].take().is_some() {
+                self.queued -= 1;
+                discarded += 1;
+            }
+            self.retired = Some(next);
+            next = next.wrapping_add(1);
+        }
+        self.next = Some(next);
+        self.recent_misses = 0;
+        self.late_misses = 0;
+        self.ahead_run = None;
+        self.trimmed += discarded as u64;
     }
 
     fn enqueue(&mut self, packet: MediaPacket) -> Enqueue {
@@ -319,6 +373,7 @@ impl Lane {
         self.recent_misses = 0;
         self.late_misses = 0;
         self.ahead_run = None;
+        self.reset_depth_window();
     }
 
     fn playout(&mut self) -> Playout {
@@ -349,6 +404,10 @@ impl Lane {
             self.start_rebuffer(next, false);
             return Playout::Rebuffering;
         }
+        self.trim_standing_latency();
+        let Some(next) = self.next else {
+            return Playout::Waiting;
+        };
         self.next = Some(next.wrapping_add(1));
         self.retired = Some(next);
         self.recent_misses <<= 1;
@@ -411,6 +470,11 @@ impl Receiver {
         Ok((lane.next, lane.queued))
     }
 
+    /// Packets discarded from the oldest end to remove standing latency.
+    pub fn trimmed_packets(&self, stream: u8) -> Result<u64, PacketError> {
+        Ok(self.lanes[index(stream)?].trimmed)
+    }
+
     pub fn reset(&mut self, stream: u8) -> Result<(), PacketError> {
         self.lanes[index(stream)?].reset();
         Ok(())
@@ -459,6 +523,76 @@ mod tests {
             );
         }
         first.wrapping_add(PRE_ROLL_PACKETS as u32)
+    }
+
+    fn audio(sequence: u32) -> Playout {
+        let value = sequence as f32;
+        Playout::Audio([[value, -value]; FRAMES_PER_PACKET])
+    }
+
+    /// Start a lane with `depth` packets queued after its initial pre-roll.
+    fn start_with_depth(receiver: &mut Receiver, depth: u32) -> (u32, u32) {
+        for sequence in 0..depth {
+            receiver
+                .enqueue(packet(0, sequence, sequence as f32))
+                .unwrap();
+        }
+        for _ in 0..PRE_ROLL_PACKETS {
+            assert_eq!(receiver.playout(0), Ok(Playout::Waiting));
+        }
+        (0, depth)
+    }
+
+    #[test]
+    fn standing_latency_is_trimmed_once_from_the_oldest_end() {
+        let mut receiver = Receiver::new();
+        let depth = 20;
+        let (mut played, mut sent) = start_with_depth(&mut receiver, depth);
+        // Steady state: one packet arrives per playout, so the depth never drains.
+        for _ in 1..TRIM_WINDOW_TICKS {
+            assert_eq!(receiver.playout(0), Ok(audio(played)));
+            played += 1;
+            receiver.enqueue(packet(0, sent, sent as f32)).unwrap();
+            sent += 1;
+        }
+        assert_eq!(receiver.trimmed_packets(0), Ok(0));
+        // The window closes on this playout: twelve excess packets are skipped.
+        let excess = depth - TRIM_TARGET_PACKETS as u32;
+        assert_eq!(receiver.playout(0), Ok(audio(played + excess)));
+        assert_eq!(receiver.trimmed_packets(0), Ok(u64::from(excess)));
+        assert_eq!(receiver.buffered_packets(0), Ok(TRIM_TARGET_PACKETS - 1));
+        // Older packets now arrive late instead of replaying.
+        assert_eq!(receiver.enqueue(packet(0, played, 0.0)), Ok(Enqueue::Late));
+        played += excess + 1;
+        for _ in 0..TRIM_WINDOW_TICKS {
+            receiver.enqueue(packet(0, sent, sent as f32)).unwrap();
+            sent += 1;
+            assert_eq!(receiver.playout(0), Ok(audio(played)));
+            played += 1;
+        }
+        assert_eq!(receiver.trimmed_packets(0), Ok(u64::from(excess)));
+    }
+
+    #[test]
+    fn a_single_shallow_point_in_the_window_prevents_a_trim() {
+        let mut receiver = Receiver::new();
+        let (mut played, mut sent) = start_with_depth(&mut receiver, 20);
+        for tick in 0..TRIM_WINDOW_TICKS * 2 {
+            assert_eq!(receiver.playout(0), Ok(audio(played)));
+            played += 1;
+            // Once per window the queue dips to the target plus a small margin,
+            // as after a sender stall, and the burst then refills it.
+            let arrivals = match tick % TRIM_WINDOW_TICKS {
+                100..=109 => 0,
+                110 => 11,
+                _ => 1,
+            };
+            for _ in 0..arrivals {
+                receiver.enqueue(packet(0, sent, sent as f32)).unwrap();
+                sent += 1;
+            }
+        }
+        assert_eq!(receiver.trimmed_packets(0), Ok(0));
     }
 
     #[test]

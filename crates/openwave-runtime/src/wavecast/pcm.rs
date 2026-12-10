@@ -127,6 +127,19 @@ impl CaptureMode {
     }
 }
 
+fn log_helper_promotion(role: &str, promotion: super::priority::Promotion) {
+    use super::priority::Promotion;
+    match promotion {
+        Promotion::Realtime(level) => {
+            log::debug!("Wave Cast {role} helper uses SCHED_FIFO priority {level}")
+        }
+        Promotion::Nice(level) => log::debug!("Wave Cast {role} helper uses nice {level}"),
+        Promotion::Unchanged(reason) => {
+            log::debug!("Wave Cast {role} helper keeps its scheduling: {reason}")
+        }
+    }
+}
+
 pub(super) struct Capture {
     child: OwnedChild,
     output: ChildStdout,
@@ -142,6 +155,7 @@ impl Capture {
     ) -> Result<Self> {
         let (program, args) = mode.command(target)?;
         let mut child = OwnedChild::spawn_in(paths, program, &args, Stdio::piped())?;
+        log_helper_promotion("capture", super::priority::promote_helper(child.id()));
         let output = child
             .take_stdout()
             .ok_or_else(|| OperationError::unavailable("Wave Cast capture pipe unavailable"))?;
@@ -221,6 +235,7 @@ impl Playback {
     pub(super) fn spawn(paths: &RuntimePaths, target: &NodeIdentity, raw: bool) -> Result<Self> {
         let args = arguments(Direction::Playback, target, raw)?;
         let mut child = OwnedChild::spawn_with_stdin_in(paths, "pw-cat", &args, Stdio::null())?;
+        log_helper_promotion("playback", super::priority::promote_helper(child.id()));
         let input = child
             .take_stdin()
             .ok_or_else(|| OperationError::unavailable("Wave Cast playback pipe unavailable"))?;

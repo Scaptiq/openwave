@@ -3,6 +3,7 @@ mod diagnostics;
 pub mod identity;
 mod packet_trace;
 mod pcm;
+mod priority;
 pub mod remote;
 pub mod session;
 pub mod transport;
@@ -231,6 +232,8 @@ pub struct ReceiveLaneStats {
     pub too_far_ahead: u64,
     pub concealed: u64,
     pub rebuffered: u64,
+    /// Packets discarded to remove standing receive latency.
+    pub trimmed: u64,
     pub peak_queue: usize,
 }
 
@@ -299,6 +302,19 @@ async fn run_audio_inner(
             ErrorCode::Cancelled,
             "Wave Cast cancelled",
         ));
+    }
+    // Callers drive this future on a dedicated current-thread runtime, so the
+    // promotion applies only to the Wave Cast engine thread.
+    match priority::promote_current_thread() {
+        priority::Promotion::Realtime(level) => {
+            log::info!("Wave Cast engine thread uses SCHED_FIFO priority {level}")
+        }
+        priority::Promotion::Nice(level) => {
+            log::info!("Wave Cast engine thread uses nice {level}")
+        }
+        priority::Promotion::Unchanged(reason) => {
+            log::info!("Wave Cast engine thread keeps its scheduling: {reason}")
+        }
     }
     let offer = plan.offer()?;
     let ports = plan.ports(&snapshot())?;
@@ -481,6 +497,9 @@ async fn run_audio_inner(
                             None
                         };
                         let state = recv.playout(slot as u8).map_err(|error| OperationError::invalid(error.to_string()))?;
+                        if let Ok(trimmed) = recv.trimmed_packets(slot as u8) {
+                            stats.receive_lanes[slot].trimmed = trimmed;
+                        }
                         if !observing {
                             break;
                         }

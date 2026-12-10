@@ -473,13 +473,14 @@ async fn run(
         .enumerate()
     {
         println!(
-            "WAVECAST_RECEIVE_LANE stream={stream} accepted={} duplicate={} late={} too_far_ahead={} concealed={} rebuffered={} peak_queue={}",
+            "WAVECAST_RECEIVE_LANE stream={stream} accepted={} duplicate={} late={} too_far_ahead={} concealed={} rebuffered={} trimmed={} peak_queue={}",
             lane.accepted,
             lane.duplicate,
             lane.late,
             lane.too_far_ahead,
             lane.concealed,
             lane.rebuffered,
+            lane.trimmed,
             lane.peak_queue
         );
     }
