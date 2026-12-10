@@ -3067,3 +3067,41 @@ whose stored icon is a generic symbolic placeholder show the installed desktop
 application's own icon, found by desktop id, executable or name; a chosen
 non-symbolic icon is kept. Ballistics and scaling have unit tests; the
 ignored GTK matrix tests pass, except the two that need private X11 tooling.
+
+## Wave Link 3.5 mixer behaviour reference — 2026-12-10
+
+Recorded from Wave Link 3.5.0.5259 for Windows (decompiled view models and
+app logic; behaviour facts only, no vendor code). OpenWave follows these
+unless noted.
+
+- **Layout.** Channels are rows, mixes are columns; each crossing is a cell
+  with its own level, mute and post-fader L/R meter. Channel rows and mix
+  headers also meter. Meters are peak-based with a −60 dB floor.
+- **Channels.** A channel is one input device or any number of apps. Each
+  app belongs to exactly one channel; adding it elsewhere moves it. Apps in
+  no channel keep the system default output and are not routed.
+- **Creating a channel.** One searchable list, ordered: hardware devices,
+  Wave Cast peers, soundboard, active apps, suggested apps (ever active or
+  catalogued), installed apps, then apps to transfer from another channel.
+  Choosing an app creates a channel named after it immediately. An empty
+  channel takes its name and glyph from an icon choice (Music, Browser,
+  System, Game, SFX, Voice chat). New channels join no mix; clicking an
+  empty cell routes them ("Click empty cell to route channel").
+- **Channel row.** Without a chosen icon, a stack of up to three member app
+  icons plus "+N"; apps that are not playing are drawn at 30 % opacity. No
+  app list in the subtitle; warnings only (device unavailable, hardware
+  mute, feedback loop). Context menu: Delete. Effects button always shown.
+- **Cells.** Inactive cells keep no persisted level. Removing a cell is a
+  hover close button; the "…" menu holds ducking, low-latency monitoring
+  and delete. Sliders show by default (`AlwaysShowSliders` per mix).
+- **Mix header.** Icon, name, meter, "Listening" when it feeds the main
+  output, output count and mute warnings. Master level, mute and outputs
+  live in the mix dialog, not in the header. Assigning an output to a mix
+  removes it from any other mix. Max 5 mixes; at least 1.
+- **First run.** Mixes Personal, Stream and Chat. A "System" app channel
+  becomes the system default output and feeds Personal. Wave microphones
+  are added automatically and feed Stream and Chat, not Personal.
+  OpenWave's defaults remain Personal, Chat and Record, with no System
+  channel; a newly found Wave mic feeds every mix except Personal.
+- **Limits.** 8 software or non-Wave channels, 4 Wave inputs, unlimited
+  apps per channel. Channel Boost is 0–12 dB (XLR Pro hardware mixing).
