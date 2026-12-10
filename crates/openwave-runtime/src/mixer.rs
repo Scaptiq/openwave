@@ -1624,7 +1624,7 @@ impl Reconciler {
                 continue; // No route before or after; levels never cross zero here.
             }
             let level = cell.volume * source.level;
-            let muted = source.muted || cell.muted || source.level <= 0.0;
+            let muted = source.muted || cell.muted || source.level <= 0.0 || cell.volume <= 0.0;
             let key = RouteKey::Cell(id, mid);
             let Some(route) = self.routes.get_mut(&key) else {
                 return false;
@@ -2679,10 +2679,9 @@ impl Reconciler {
                 unreachable!()
             };
             let source = desired.sources.get(sid);
-            let (volume, muted) = desired
-                .matrix
-                .cells
-                .get(&format!("{sid}.{mid}"))
+            let cell = desired.matrix.cells.get(&format!("{sid}.{mid}"));
+            let present = cell.is_some();
+            let (volume, muted) = cell
                 .map(|cell| (cell.volume, cell.muted))
                 .unwrap_or((0.0, false));
             let raw_missing = source.is_some_and(|s| {
@@ -2695,17 +2694,14 @@ impl Reconciler {
                         != 1
             });
             let fx_missing = effective.get(sid).is_some_and(Option::is_none);
-            if source.is_none()
-                || !ready.contains(mid)
-                || volume <= 0.0
-                || raw_missing
-                || fx_missing
-            {
+            if source.is_none() || !ready.contains(mid) || !present || raw_missing || fx_missing {
                 self.drop_route(&key)?;
                 continue;
             }
             let source = source.expect("checked source");
-            if source.muted || muted || source.level <= 0.0 {
+            // A send at 0 % stays in the mix like in Wave Link: its route is kept
+            // and muted, so moving through zero never interrupts the audio path.
+            if source.muted || muted || source.level <= 0.0 || volume <= 0.0 {
                 let route = self.routes.get_mut(&key).expect("existing cell");
                 if !route.child.running()? {
                     self.drop_route(&key)?;
@@ -2810,15 +2806,10 @@ impl Reconciler {
                 if !ready.contains(mid) {
                     continue;
                 }
-                let (volume, muted) = desired
-                    .matrix
-                    .cells
-                    .get(&format!("{id}.{mid}"))
-                    .map(|cell| (cell.volume, cell.muted))
-                    .unwrap_or((0.0, false));
-                if volume <= 0.0 {
+                let Some(cell) = desired.matrix.cells.get(&format!("{id}.{mid}")) else {
                     continue;
-                }
+                };
+                let (volume, muted) = (cell.volume, cell.muted);
                 let Some(target) = graph.node(&mix.sink).map(|n| n.identity.clone()) else {
                     continue;
                 };
@@ -2835,7 +2826,7 @@ impl Reconciler {
                     spec,
                     routing::cell_route_name(id, mid),
                     volume * source.level,
-                    source.muted || muted || source.level <= 0.0,
+                    source.muted || muted || source.level <= 0.0 || volume <= 0.0,
                 ) {
                     errors.push(issue(format!("cell:{id}.{mid}"), error));
                     silence_blocked.insert(id.clone());

@@ -566,6 +566,13 @@ impl Fixture {
             },
         );
     }
+    /// Removes the send from the mix; a send at 0 % stays in the mix.
+    fn uncell(&mut self, source: &str, mix: &str) {
+        self.desired
+            .matrix
+            .cells
+            .shift_remove(&format!("{source}.{mix}"));
+    }
     fn cell(&mut self, source: &str, mix: &str, level: f64) {
         self.desired.matrix.cells.insert(
             format!("{source}.{mix}"),
@@ -687,7 +694,7 @@ fn duplicate_names_claim_by_serial_and_retry_moves_links_levels_without_copying(
             .unwrap()
             .route("openwave_src_a", "openwave_chat_mix", None)
     );
-    f.cell("b", "chat", 0.0);
+    f.uncell("b", "chat");
     f.apply();
     f.until(|w| !w.route("openwave_src_b", "openwave_chat_mix", None));
     assert_eq!(
@@ -1023,7 +1030,7 @@ fn failed_termination_of_zero_send_also_blocks_new_opening() {
         .expect("routing fixture lock poisoned")
         .fail_terminate
         .insert("openwave_loop_1_a_chat".into());
-    f.cell("a", "chat", 0.0);
+    f.uncell("a", "chat");
     f.cell("b", "chat", 0.1);
     f.apply();
     f.observation(|o| !o.errors.is_empty());
@@ -3080,12 +3087,15 @@ fn trim_reaching_zero_takes_the_full_pass_and_silences() {
 }
 
 #[test]
-fn cell_reaching_zero_takes_the_full_pass_and_drops_the_route() {
+fn cell_reaching_zero_takes_the_full_pass_and_keeps_the_route_muted() {
     let mut f = retune_fixture();
     f.cell("music", "chat", 0.0);
     f.apply();
-    f.until(|w| !w.route("openwave_src_music", "openwave_chat_mix", None));
+    f.until(|w| w.route("openwave_src_music", "openwave_chat_mix", Some((0.0, true))));
     assert!(f.world.lock().unwrap().volume_writes.is_empty());
+    f.uncell("music", "chat");
+    f.apply();
+    f.until(|w| !w.route("openwave_src_music", "openwave_chat_mix", None));
 }
 
 #[test]
