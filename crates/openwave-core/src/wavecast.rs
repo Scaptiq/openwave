@@ -243,9 +243,8 @@ impl Lane {
                         && self.queued == RECEIVE_WINDOW_PACKETS
                         && let Some(warmup) = &mut self.pre_roll
                     {
-                        // While the playback pipe starts, keep a contiguous
-                        // window of the newest audio instead of saving an old
-                        // burst and rejecting everything that follows it.
+                        // Keep a contiguous window of the newest audio while
+                        // the playback pipe is starting.
                         let oldest = self.slots[slot(next)].take();
                         debug_assert!(oldest.is_some_and(|item| item.sequence == next));
                         self.queued -= 1;

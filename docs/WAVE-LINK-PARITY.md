@@ -3012,8 +3012,16 @@ admitting contiguous packets and reported zero of those startup
 concealments. Both arms passed their later scored stereo windows.
 See `target/evidence/wavecast-startup-skew.hm7cejdx`.
 
-The candidate's five-lane run showed no repetition of the initial full-window
-rejection on the traced lane. Six of twenty PCM channel checks still failed
+The traced lane accepted its initial contiguous burst in the candidate's
+five-lane run. Six of twenty PCM channel checks still failed
 on other lanes. The trace also recorded a route-evidence interruption after
 the scored window. See
 `target/evidence/wavecast-packet-provenance.8dsnjvhk`.
+
+A second five-lane run traced the second lane and failed two of twenty
+scored channel checks. The affected recording contained a 256-frame gap.
+This lane's trace also recorded a late packet and a low playback-pipe
+level. The cause of the recorded gap remains undetermined.
+The installed one-lane GUI smoke verified bidirectional stereo, remote
+mixer changes and disconnect with the startup correction. See
+`target/evidence/wavecast-startup-final.sj08cJ`.
