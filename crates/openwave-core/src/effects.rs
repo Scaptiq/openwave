@@ -3,6 +3,11 @@ use serde_json::{Value, json};
 
 use crate::model::{OperationError, Result, Source, SourceId, SourceKind};
 
+/// Butterworth Q as written into the filter graph. The rounded literal is
+/// kept so existing PipeWire filter configurations stay byte-identical.
+#[allow(clippy::approx_constant)]
+const BUTTERWORTH_Q: f64 = 0.70710678;
+
 pub const FX_NODE_PREFIX: &str = "openwave_fx_";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -272,7 +277,7 @@ pub fn render_fx_config(source: &Source, channels: u32, owner: &str) -> Result<O
             add(
                 "hp",
                 "bq_highpass",
-                Some(json!({"Freq":settings.lowcut,"Q":0.70710678})),
+                Some(json!({"Freq":settings.lowcut,"Q":BUTTERWORTH_Q})),
                 None,
                 None,
             );
@@ -313,7 +318,7 @@ pub fn render_fx_config(source: &Source, channels: u32, owner: &str) -> Result<O
                 add(
                     key,
                     label,
-                    Some(json!({"Freq":frequency,"Gain":gain,"Q":0.70710678})),
+                    Some(json!({"Freq":frequency,"Gain":gain,"Q":BUTTERWORTH_Q})),
                     None,
                     None,
                 );
