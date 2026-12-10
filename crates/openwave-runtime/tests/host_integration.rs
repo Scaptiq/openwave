@@ -889,6 +889,57 @@ fn outdated_owned_usb_rule_alone_asks_only_for_a_usb_update() {
     assert!(state.required && !state.usb_update);
 }
 #[test]
+fn stopped_current_service_is_started_instead_of_requesting_setup() {
+    let f = Fixture::new("systemctl");
+    fs::write(
+        f.host.udev_directory.join("99-openwave.rules"),
+        setup::udev_rules(),
+    )
+    .unwrap();
+    setup::run_with(&f.paths, &default_mixes(), &f.host).unwrap();
+    f.installed(false);
+    assert!(!setup::inspect_with(&f.paths, &f.host).unwrap().required);
+    let starts = || {
+        fixture_lock(&f.commands.calls)
+            .unwrap()
+            .iter()
+            .filter(|(_, args)| args.iter().any(|a| a == "start"))
+            .count()
+    };
+    let set_state = |state: &str| {
+        let mut show = fixture_lock(&f.commands.show).unwrap();
+        *show = show
+            .lines()
+            .map(|line| {
+                if line.starts_with("ActiveState=") {
+                    format!("ActiveState={state}\n")
+                } else {
+                    format!("{line}\n")
+                }
+            })
+            .collect();
+    };
+    // Running: nothing to do.
+    assert!(!service::start_stopped_with(&f.paths, &f.host).unwrap());
+    // Merely stopped and current: start it rather than asking for setup.
+    set_state("inactive");
+    assert!(setup::inspect_with(&f.paths, &f.host).unwrap().required);
+    assert!(service::start_stopped_with(&f.paths, &f.host).unwrap());
+    assert_eq!(starts(), 1);
+    // A failed unit is reported, not silently restarted.
+    set_state("failed");
+    assert!(!service::start_stopped_with(&f.paths, &f.host).unwrap());
+    // A unit whose effective ownership is unknown is never started.
+    f.missing();
+    assert!(service::start_stopped_with(&f.paths, &f.host).is_err());
+    // A missing unit still needs setup.
+    fs::remove_file(f.unit()).unwrap();
+    assert!(!service::start_stopped_with(&f.paths, &f.host).unwrap());
+    let state = setup::inspect_resuming_service_with(&f.paths, &f.host).unwrap();
+    assert!(state.required);
+    assert_eq!(starts(), 1);
+}
+#[test]
 fn sandbox_and_unsupported_setup_do_not_mutate_native_integration() {
     let mut f = Fixture::new("none");
     f.host.sandboxed = true;

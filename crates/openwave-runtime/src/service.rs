@@ -646,6 +646,29 @@ pub fn install_with(paths: &RuntimePaths, host: &HostContext) -> Result<()> {
     }
     Ok(())
 }
+/// Starts the installed, enabled and current user service when it is merely
+/// stopped (for example after a crash outside its restart policy or a manual
+/// stop). Returns whether a start was issued. A missing, stale, failed or
+/// disabled unit is left for explicit setup.
+pub fn start_stopped_with(paths: &RuntimePaths, host: &HostContext) -> Result<bool> {
+    host.require_native()?;
+    if !systemd(host) {
+        return Ok(false);
+    }
+    let Some(unit) = observe_systemd(paths, host)? else {
+        return Ok(false);
+    };
+    let current = unit.managed || (unit.enabled && unit.text == render_unit(paths, host)?);
+    if unit.running || unit.failed || !current {
+        return Ok(false);
+    }
+    host.command(
+        "systemctl",
+        &["--user", "start", SYSTEMD_UNIT],
+        Duration::from_secs(30),
+    )?;
+    Ok(true)
+}
 pub fn stop_owned_with(paths: &RuntimePaths, host: &HostContext) -> Result<()> {
     host.require_native()?;
     if systemd(host) {

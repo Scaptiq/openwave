@@ -212,6 +212,26 @@ pub fn inspect_with(paths: &RuntimePaths, host: &HostContext) -> Result<SetupSta
 pub fn inspect(paths: &RuntimePaths) -> Result<SetupState> {
     inspect_with(paths, &HostContext::discover()?)
 }
+/// Like [`inspect`], but a configured service that is only stopped is started
+/// first instead of being reported as first-run setup.
+pub fn inspect_resuming_service(paths: &RuntimePaths) -> Result<SetupState> {
+    inspect_resuming_service_with(paths, &HostContext::discover()?)
+}
+pub fn inspect_resuming_service_with(
+    paths: &RuntimePaths,
+    host: &HostContext,
+) -> Result<SetupState> {
+    let state = inspect_with(paths, host)?;
+    // A start that cannot be proven safe is not an error here: the state
+    // above is still the truthful answer and setup remains available.
+    if state.required
+        && !host.sandboxed
+        && service::start_stopped_with(paths, host).unwrap_or(false)
+    {
+        return inspect_with(paths, host);
+    }
+    Ok(state)
+}
 pub fn run_with(paths: &RuntimePaths, mixes: &Mixes, host: &HostContext) -> Result<SetupOutcome> {
     host.require_native()?;
     // Validate all read-only prerequisites before changing the first host file.

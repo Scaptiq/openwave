@@ -344,7 +344,7 @@ impl NativeBackend {
         let (required, usb_update) = if setup::is_sandboxed() {
             (false, false)
         } else {
-            match setup::inspect(&paths) {
+            match setup::inspect_resuming_service(&paths) {
                 Ok(state) => (state.required, state.usb_update),
                 Err(error) => {
                     queued.push_back(BackendEvent::Error(OperationIssue {
