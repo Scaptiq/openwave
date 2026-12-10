@@ -101,6 +101,7 @@ struct MixCell {
     widget: gtk::Stack,
     add: gtk::Button,
     fader: Fader,
+    meter: LevelMeter,
     level_menu: gtk::MenuButton,
     level_popup: gtk::Box,
 }
@@ -759,15 +760,11 @@ impl MatrixView {
         self.state.updating.set(false);
         if self.widget.is_mapped() {
             if layout == MixerLayout::Matrix {
-                for row in self.state.rows.borrow().values() {
-                    row.meter.push(
-                        snapshot
-                            .meters
-                            .get(&row.meter_key)
-                            .copied()
-                            .unwrap_or(0.0)
-                            .clamp(0.0, 1.0),
-                    );
+                for (id, row) in self.state.rows.borrow().iter() {
+                    row.meter.push(channel_peak(&snapshot, id));
+                }
+                for ((source, mix), cell) in self.state.cells.borrow().iter() {
+                    cell.meter.push(send_peak(&snapshot, source, mix));
                 }
                 for header in self.state.headers.borrow().values() {
                     let peak = snapshot
@@ -779,15 +776,17 @@ impl MatrixView {
                     header.meter.push(peak);
                 }
             } else {
-                for strip in self.state.compact_rows.borrow().values() {
-                    strip.meter.push(
-                        snapshot
-                            .meters
-                            .get(&strip.meter_key)
-                            .copied()
-                            .unwrap_or(0.0)
-                            .clamp(0.0, 1.0),
-                    );
+                let editing_mix = self
+                    .state
+                    .compact_key
+                    .borrow()
+                    .as_ref()
+                    .and_then(|(_, mix, _)| mix.clone());
+                for (id, strip) in self.state.compact_rows.borrow().iter() {
+                    strip.meter.push(match &editing_mix {
+                        Some(mix) => send_peak(&snapshot, id, mix),
+                        None => channel_peak(&snapshot, id),
+                    });
                 }
                 if let Some(master) = self.state.compact_master.borrow().as_ref() {
                     let peak = snapshot
@@ -1624,6 +1623,10 @@ impl MatrixState {
         let popover = gtk::Popover::builder().child(&level_popup).build();
         level_menu.set_popover(Some(&popover));
         fader.widget.append(&level_menu);
+        // Like Wave Link, each send shows its own post-fader level.
+        let meter = LevelMeter::new(gtk::Orientation::Vertical, 5, 34);
+        meter.widget().set_valign(gtk::Align::Center);
+        fader.widget.append(meter.widget());
         let (sid, mid, weak) = (source.clone(), mix.clone(), Rc::downgrade(self));
         fader.connect_changed(LevelMute::FollowLevel, move |change| {
             if let Some(state) = weak.upgrade() {
@@ -1644,6 +1647,7 @@ impl MatrixState {
             widget,
             add,
             fader,
+            meter,
             level_menu,
             level_popup,
         }
@@ -2812,6 +2816,39 @@ fn mix_source_choice(
         _ => None,
     }
 }
+/// Fader positions use wpctl's cubic volume scale, so linear gain is level³.
+fn fader_gain(level: f64, muted: bool) -> f64 {
+    if muted {
+        0.0
+    } else {
+        level.clamp(0.0, 1.0).powi(3)
+    }
+}
+/// Like Wave Link, a channel meter shows the input after the channel fader.
+fn channel_peak(snapshot: &AppSnapshot, source: &SourceId) -> f64 {
+    let peak = snapshot
+        .meters
+        .get(&format!("src:{source}"))
+        .copied()
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    snapshot
+        .desired
+        .sources
+        .get(source)
+        .map_or(peak, |s| peak * fader_gain(s.level, s.muted))
+}
+/// Post-fader level of one send; silent while the send is not in the mix.
+fn send_peak(snapshot: &AppSnapshot, source: &SourceId, mix: &MixId) -> f64 {
+    let key = format!("{source}.{mix}");
+    snapshot
+        .pending_cells
+        .get(&key)
+        .or_else(|| snapshot.desired.matrix.cells.get(&key))
+        .map_or(0.0, |cell| {
+            channel_peak(snapshot, source) * fader_gain(cell.volume, cell.muted)
+        })
+}
 /// A channel belongs to a mix while its send exists, committed or pending.
 fn compact_in_mix(snapshot: &AppSnapshot, source: &SourceId, mix: &MixId) -> bool {
     let key = format!("{source}.{mix}");
@@ -2997,6 +3034,35 @@ fn mix_output_summary(
 mod tests {
     use super::*;
     use crate::ui::test_support::{Rig, descendants, icons};
+
+    #[test]
+    fn meters_follow_the_channel_and_send_faders() {
+        let mut snapshot = AppSnapshot::default();
+        let mut source = Source::new("Mic".into(), SourceKind::Device);
+        source.level = 0.5;
+        let id = source.id.clone();
+        let personal = MixId::new("personal").unwrap();
+        let record = MixId::new("record").unwrap();
+        let desired = Arc::make_mut(&mut snapshot.desired);
+        desired.sources.insert(id.clone(), source);
+        desired.matrix.cells.insert(
+            format!("{id}.personal"),
+            openwave_core::model::LevelState {
+                volume: 0.5,
+                ..Default::default()
+            },
+        );
+        snapshot.meters = Arc::new([(format!("src:{id}"), 0.8)].into_iter().collect());
+        assert!((channel_peak(&snapshot, &id) - 0.1).abs() < 1e-9);
+        assert!((send_peak(&snapshot, &id, &personal) - 0.0125).abs() < 1e-9);
+        assert_eq!(send_peak(&snapshot, &id, &record), 0.0);
+        Arc::make_mut(&mut snapshot.desired)
+            .sources
+            .get_mut(&id)
+            .unwrap()
+            .muted = true;
+        assert_eq!(channel_peak(&snapshot, &id), 0.0);
+    }
 
     #[test]
     fn mix_drop_edges_account_for_removal_and_mirror_in_rtl() {
