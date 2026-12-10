@@ -1008,6 +1008,7 @@ impl MatrixState {
         }
 
         let claims = claim_streams(&snapshot.desired.sources, &snapshot.streams);
+        let playing = playing_apps(snapshot);
         let output_assignments = resolve_mix_outputs(
             &snapshot.desired.mixes,
             &snapshot.desired.matrix,
@@ -1022,17 +1023,7 @@ impl MatrixState {
             if let Some(source) = snapshot.desired.sources.get(id) {
                 strip.title.set_label(&source.name);
                 strip.title.set_tooltip_text(Some(&source.name));
-                if previous
-                    .desired
-                    .sources
-                    .get(id)
-                    .is_some_and(|old| old.icon_name != source.icon_name)
-                {
-                    while let Some(child) = strip.icon.first_child() {
-                        strip.icon.remove(&child);
-                    }
-                    strip.icon.append(&self.icons.source_image(source, 22));
-                }
+                fill_source_icon(&self.icons, &strip.icon, source, &playing, 22);
                 let (status_text, available, waiting) = source_status(source, snapshot, &claims);
                 let display_status = if !status_text.is_empty() {
                     status_text.as_str()
@@ -2179,6 +2170,7 @@ impl MatrixState {
 
     fn render_data(&self, snapshot: &AppSnapshot, previous: &AppSnapshot) {
         let claims = claim_streams(&snapshot.desired.sources, &snapshot.streams);
+        let playing = playing_apps(snapshot);
         let listening_mix = snapshot
             .desired
             .matrix
@@ -2202,17 +2194,7 @@ impl MatrixState {
                 row.fader
                     .scale
                     .update_property(&[gtk::accessible::Property::Label(&trim_label)]);
-                if previous
-                    .desired
-                    .sources
-                    .get(id)
-                    .is_some_and(|old| old.icon_name != source.icon_name)
-                {
-                    while let Some(child) = row.icon.first_child() {
-                        row.icon.remove(&child);
-                    }
-                    row.icon.append(&self.icons.source_image(source, 26));
-                }
+                fill_source_icon(&self.icons, &row.icon, source, &playing, 26);
                 row.group.set_label(&source.group);
                 row.group.set_visible(!source.group.is_empty());
                 reserve(&row.switch, !source.group.is_empty());
@@ -2794,8 +2776,114 @@ fn mix_source_choice(
         _ => None,
     }
 }
-/// Channel subtitle, as in Wave Link: the apps a channel carries and
-/// whether any of them is playing, or why a device channel is silent.
+/// Normalized names of every application currently playing audio.
+fn playing_apps(snapshot: &AppSnapshot) -> std::collections::BTreeSet<String> {
+    use openwave_core::routing::normalize_identity;
+    snapshot
+        .streams
+        .iter()
+        .flat_map(|stream| {
+            [
+                stream.app_name.as_str(),
+                stream.node_name.as_str(),
+                stream.binary.as_str(),
+                stream.binary.rsplit('/').next().unwrap_or_default(),
+            ]
+        })
+        .map(normalize_identity)
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+/// The apps an application channel carries, deduplicated, in rule order.
+fn channel_app_names(source: &Source) -> Vec<&str> {
+    use openwave_core::routing::normalize_identity;
+    let mut names: Vec<&str> = Vec::new();
+    for name in &source.match_app_names {
+        let name = name.trim();
+        let short = name.rsplit('/').next().unwrap_or(name);
+        if !short.is_empty()
+            && !names
+                .iter()
+                .any(|seen| normalize_identity(seen) == normalize_identity(name))
+        {
+            names.push(name);
+        }
+    }
+    names
+}
+/// Wave Link's channel icon: without a chosen icon, an app channel shows the
+/// icons of up to three member apps plus "+N"; apps that are not playing are
+/// drawn faded. A chosen (non-placeholder) icon is shown as is.
+fn fill_source_icon(
+    icons: &crate::icons::Icons,
+    container: &gtk::Box,
+    source: &Source,
+    playing: &std::collections::BTreeSet<String>,
+    size: i32,
+) {
+    use openwave_core::routing::normalize_identity;
+    let stacked = source.kind == SourceKind::App
+        && source.icon_name.ends_with("-symbolic")
+        && !source.catch_all()
+        && !source.is_wavecast_input();
+    let apps: Vec<(&str, bool)> = if stacked {
+        channel_app_names(source)
+            .into_iter()
+            .map(|name| {
+                let short = name.rsplit('/').next().unwrap_or(name);
+                let live = playing.contains(&normalize_identity(name))
+                    || playing.contains(&normalize_identity(short));
+                (name, live)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let key = format!(
+        "{}|{size}|{}",
+        source.icon_name,
+        apps.iter()
+            .map(|(name, live)| format!("{name}:{live}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    if container.widget_name() == key.as_str() {
+        return;
+    }
+    container.set_widget_name(&key);
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+    if apps.is_empty() {
+        container.append(&icons.image(&source.icon_name, size));
+        return;
+    }
+    let shown = if apps.len() > 3 { 2 } else { apps.len() };
+    let each = if shown == 1 { size } else { size * 3 / 4 };
+    container.set_spacing(2);
+    for (name, live) in &apps[..shown] {
+        let short = name.rsplit('/').next().unwrap_or(name);
+        let image = icons
+            .application_icon(name)
+            .or_else(|| icons.application_icon(short))
+            .map_or_else(
+                || icons.image(&source.icon_name, each),
+                |icon| gtk::Image::from_gicon(&icon),
+            );
+        image.set_pixel_size(each);
+        image.set_opacity(if *live { 1.0 } else { 0.3 });
+        image.set_tooltip_text(Some(short));
+        container.append(&image);
+    }
+    if apps.len() > shown {
+        let more = gtk::Label::new(Some(&format!("+{}", apps.len() - shown)));
+        more.add_css_class("caption");
+        more.add_css_class("dim-label");
+        container.append(&more);
+    }
+}
+/// Channel warning line: a missing input device or an app channel without
+/// apps. As in Wave Link, member apps are shown by the icon stack instead.
 fn source_status(
     source: &Source,
     snapshot: &AppSnapshot,
@@ -2813,39 +2901,15 @@ fn source_status(
         source.kind == SourceKind::App && claims.get(&source.id).is_none_or(Vec::is_empty);
     let text = if !available {
         tr("matrix-capture-missing")
-    } else if source.kind == SourceKind::App {
-        let apps = channel_apps(source);
-        if waiting {
-            format!("{apps} · {}", tr("matrix-channel-not-playing"))
-        } else {
-            apps
-        }
+    } else if source.kind == SourceKind::App
+        && channel_app_names(source).is_empty()
+        && !source.catch_all()
+    {
+        tr("matrix-channel-no-apps")
     } else {
         String::new()
     };
     (text, available, waiting)
-}
-fn channel_apps(source: &Source) -> String {
-    if source.catch_all() {
-        return tr("matrix-channel-all-apps");
-    }
-    let mut names: Vec<&str> = Vec::new();
-    for name in &source.match_app_names {
-        let name = name.rsplit('/').next().unwrap_or(name).trim();
-        if !name.is_empty()
-            && !names.iter().any(|seen| {
-                openwave_core::routing::normalize_identity(seen)
-                    == openwave_core::routing::normalize_identity(name)
-            })
-        {
-            names.push(name);
-        }
-    }
-    match names.len() {
-        0 => tr("matrix-channel-no-apps"),
-        1..=3 => names.join(", "),
-        more => format!("{} +{}", names[..2].join(", "), more - 2),
-    }
 }
 fn mix_output_summary(
     id: &MixId,

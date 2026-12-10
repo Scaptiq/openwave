@@ -526,6 +526,4 @@ channel-create-devices = Input devices
 channel-create-suggested-apps = Suggested apps
 
 matrix-capture-missing = Input device not connected
-matrix-channel-not-playing = not playing
-matrix-channel-all-apps = All other apps
 matrix-channel-no-apps = No apps yet

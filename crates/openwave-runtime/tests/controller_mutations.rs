@@ -1517,6 +1517,38 @@ fn dock_mk2_capture_is_offered_with_its_own_device_identity() {
 }
 
 #[test]
+fn new_wave_mk2_mic_leads_channels_and_feeds_all_but_the_personal_mix() {
+    let f = Rig::new(
+        json!({"music":{"id":"music","kind":"app","name":"Music","icon_name":"audio-x-generic-symbolic","match_app_names":["player"],"node_name":"","level":1.0,"muted":false,"protected":false,"group":""}}),
+        json!({}),
+        None,
+    );
+    let name = "alsa_input.usb-Elgato_Elgato_Wave_XLR_MK.2_FIXTURE-00.analog-stereo";
+    f.graph(vec![capture(name, None, None)], IndexMap::new());
+    f.barrier("MK.2 discovered");
+    let snapshot = f.handle.snapshot();
+    let (index, (id, source)) = snapshot
+        .desired
+        .sources
+        .iter()
+        .enumerate()
+        .find(|(_, (_, source))| source.node_name == name)
+        .expect("MK.2 mic channel");
+    assert_eq!(index, 0, "the microphone leads application channels");
+    assert_eq!(source.name, "Wave XLR MK.2");
+    assert!(snapshot.desired.mixes.len() >= 2);
+    for mix in snapshot.desired.mixes.keys() {
+        let routed = snapshot
+            .desired
+            .matrix
+            .cells
+            .get(&format!("{id}.{mix}"))
+            .is_some_and(|cell| cell.volume > 0.0);
+        assert_eq!(routed, mix.as_str() != "personal", "mix {mix}");
+    }
+}
+
+#[test]
 fn single_wave_legacy_send_migrates_and_removed_connected_row_stays_removed() {
     let mut f = Rig::new(
         json!({}),

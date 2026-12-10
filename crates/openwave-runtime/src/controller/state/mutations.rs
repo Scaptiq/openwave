@@ -1741,6 +1741,33 @@ impl Controller {
                     }
                 }
             }
+            // Like Wave Link's first run, a newly found Wave microphone feeds
+            // every mix except the personal (self-monitoring) mix, unless
+            // migrated legacy sends already route it.
+            let routed = self
+                .store
+                .matrix
+                .value()
+                .cells
+                .keys()
+                .any(|key| key.starts_with(&format!("{id}.")));
+            if !routed {
+                let mut matrix = self.store.matrix.value().clone();
+                for mix in self.store.mixes.value().keys() {
+                    if mix.as_str() != "personal" {
+                        matrix.cells.insert(
+                            format!("{id}.{mix}"),
+                            openwave_core::model::LevelState {
+                                volume: 1.0,
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
+                if let Err(error) = self.commit_matrix(matrix) {
+                    self.issue("matrix", error);
+                }
+            }
             let mut preferences = (*self.view.preferences).clone();
             preferences
                 .offered_capture_nodes
