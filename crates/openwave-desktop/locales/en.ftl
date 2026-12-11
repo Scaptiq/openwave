@@ -702,6 +702,7 @@ hardware-led-meter-brightness = Meter brightness
 hardware-led-gain-color = Gain color
 hardware-led-headphone-color = Headphone color
 hardware-led-monitor-color = Monitor mix color
+hardware-led-mute-color = Mute color
 hardware-led-choose = Choose…
 hardware-led-description = Colors follow the dial mode.
 hardware-led-unavailable = Lighting settings unavailable; audio controls remain available.

@@ -90,6 +90,7 @@ impl HardwareLed {
             (Mode::Gain, "hardware-led-gain-color"),
             (Mode::Headphones, "hardware-led-headphone-color"),
             (Mode::Monitor, "hardware-led-monitor-color"),
+            (Mode::Mute, "hardware-led-mute-color"),
         ]
         .into_iter()
         .map(|(mode, key)| {

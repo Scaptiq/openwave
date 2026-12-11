@@ -19,6 +19,8 @@ pub enum Mode {
     Gain,
     Headphones,
     Monitor,
+    /// Ring color while the microphone is muted (Wave Link `/mute_background`).
+    Mute,
 }
 
 impl Mode {
@@ -27,6 +29,7 @@ impl Mode {
             Self::Gain => 11,
             Self::Headphones => 19,
             Self::Monitor => 27,
+            Self::Mute => 3,
         }
     }
 }

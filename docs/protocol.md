@@ -387,6 +387,30 @@ Four-byte color slots start at 11 (gain mode), 19 (headphone mode) and 27
 white channel alone. Brightness below byte value 8 was not measured. These
 observations do not establish mute-light control or an off setting.
 
+Wave Link 3.5's `waveapi.dll` field descriptors name the `/leds` fields of
+this block (each descriptor packs size << 16 | byte offset):
+
+| Offset | Size | Wave Link field |
+|---|---|---|
+| 0 | 1 | `indicator_brightness_main` |
+| 1 | 1 | `status_brightness` |
+| 2 | 1 | `background_brightness` |
+| 3 | 4 | `mute_background` (ring color while muted) |
+| 7 | 4 | `gain_reduction_value_indicator` |
+| 11 | 4 | `gain_value_indicator` |
+| 15 | 4 | `gain_meter_background` |
+| 19 | 4 | `headphone_value_indicator` |
+| 23 | 4 | `headphone_meter_background` |
+| 27 | 4 | `mix_value_indicator` |
+| 31 | 4 | `mix_background` |
+| 35 | 4 | `bettermaker_value_indicator` |
+| 39–55 | 4 each | autogain process/success/failure, Voice Tune min/max |
+| 59 | 1 | `mute_background_brightness` |
+
+The local unit reported `00 00 ff 00` at offset 3, red in the block's
+blue-green-red-white order, which matches the MK.2's red mute ring. OpenWave
+now offers the mute color next to the three mode colors.
+
 Byte 60 reports the physical dial mode. On 2026-12-10, one physical `00b6`
 unit on firmware 1.0.15 was polled every 50 ms while its dial was pressed
 through two full cycles. Byte 60 stepped `01` → `03` → `04` → `01` twice. No

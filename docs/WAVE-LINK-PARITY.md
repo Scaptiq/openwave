@@ -3169,8 +3169,8 @@ two MK.2 items (details in `docs/protocol.md`):
   this direction.
 
 Still open: Inline Boost Compatibility (its field exists only in a schema that
-conflicts with the verified MK.2 layout), phantom-power mute state and LED mute
-colour. The monitoring options "Linear" (routing byte 1) and "Monitor with
+conflicts with the verified MK.2 layout), and phantom-power mute state. The LED
+mute colour (`/mute_background`, LED block offset 3) is now editable. The monitoring options "Linear" (routing byte 1) and "Monitor with
 effects" (routing byte 2) are now switches in the headphone group.
 
 ### Routing after an unclean exit — 2026-12-10

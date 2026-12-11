@@ -75,6 +75,7 @@ fn color_edits_are_mode_scoped_and_invalid_batches_do_not_mutate() {
         (Mode::Gain, 11),
         (Mode::Headphones, 19),
         (Mode::Monitor, 27),
+        (Mode::Mute, 3),
     ] {
         for (rgb, expected) in [
             (

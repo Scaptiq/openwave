@@ -702,6 +702,7 @@ hardware-led-meter-brightness = Helligkeit der Pegelanzeige
 hardware-led-gain-color = Farbe für Verstärkung
 hardware-led-headphone-color = Farbe für Kopfhörer
 hardware-led-monitor-color = Farbe für Monitor-Mischung
+hardware-led-mute-color = Farbe bei Stummschaltung
 hardware-led-choose = Auswählen…
 hardware-led-description = Die Farben folgen dem Modus des Drehreglers.
 hardware-led-unavailable = Beleuchtungseinstellungen nicht verfügbar; Audioeinstellungen bleiben verfügbar.
