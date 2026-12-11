@@ -336,3 +336,22 @@ fn effect_toggles_are_atomic_for_device_and_app_sources() {
     record.kind = SourceKind::App;
     assert!(toggle_fx(&record, "gate").unwrap().gate);
 }
+
+#[test]
+fn eq_bypass_keeps_gains_but_drops_the_bands() {
+    let record = source(json!({"eq":false,"eq_low":6,"eq_high":-3}));
+    let settings = record.fx.clone().unwrap();
+    assert!(!settings.eq && settings.eq_low == 6.0 && settings.eq_high == -3.0);
+    assert!(!settings.active(), "a bypassed EQ alone starts no filter");
+    let record = source(json!({"eq":false,"eq_low":6,"clipguard":true}));
+    let graph = &args(&record, 1)["filter.graph"];
+    assert!(
+        graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|node| !node["name"].as_str().unwrap().starts_with("eq_"))
+    );
+    // Older settings without the switch keep their EQ.
+    assert!(source(json!({"eq_low":6})).fx.unwrap().eq_active());
+}

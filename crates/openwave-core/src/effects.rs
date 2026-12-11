@@ -22,6 +22,8 @@ pub struct FxSettings {
     pub comp_release_ms: f64,
     pub comp_makeup_gain_db: f64,
     pub clipguard: bool,
+    /// Bypass switch for the three-band EQ; the gains survive while it is off.
+    pub eq: bool,
     pub eq_low: f64,
     pub eq_mid: f64,
     pub eq_high: f64,
@@ -42,6 +44,7 @@ impl Default for FxSettings {
             comp_release_ms: 150.0,
             comp_makeup_gain_db: 0.0,
             clipguard: false,
+            eq: true,
             eq_low: 0.0,
             eq_mid: 0.0,
             eq_high: 0.0,
@@ -66,7 +69,7 @@ impl FxSettings {
         let mut settings = Self::default();
         for (key, value) in object {
             match key.as_str() {
-                "gate" | "comp" | "clipguard" | "mono" => {
+                "gate" | "comp" | "clipguard" | "eq" | "mono" => {
                     let value = value.as_bool().ok_or_else(|| {
                         OperationError::invalid(format!("{key} must be a boolean"))
                     })?;
@@ -74,6 +77,7 @@ impl FxSettings {
                         "gate" => settings.gate = value,
                         "comp" => settings.comp = value,
                         "clipguard" => settings.clipguard = value,
+                        "eq" => settings.eq = value,
                         _ => settings.mono = value,
                     }
                 }
@@ -160,11 +164,13 @@ impl FxSettings {
             || self.gate
             || (self.comp && self.comp_ratio > 1.0)
             || self.clipguard
-            || self.eq_low != 0.0
-            || self.eq_mid != 0.0
-            || self.eq_high != 0.0
+            || self.eq_active()
             || self.delay_ms != 0.0
             || self.mono
+    }
+
+    pub fn eq_active(&self) -> bool {
+        self.eq && (self.eq_low != 0.0 || self.eq_mid != 0.0 || self.eq_high != 0.0)
     }
 
     /// Reject unknown actions before mutation; lowcut toggles off ↔ 80 Hz.
@@ -175,6 +181,7 @@ impl FxSettings {
             "gate" => next.gate = !next.gate,
             "comp" => next.comp = !next.comp,
             "clipguard" => next.clipguard = !next.clipguard,
+            "eq" => next.eq = !next.eq,
             "mono" => next.mono = !next.mono,
             _ => return Err(OperationError::invalid("effect cannot be toggled")),
         }
@@ -320,7 +327,7 @@ pub fn render_fx_config(source: &Source, channels: u32, owner: &str) -> Result<O
             ("eq_mid", "bq_peaking", 1000.0, settings.eq_mid),
             ("eq_high", "bq_highshelf", 8000.0, settings.eq_high),
         ] {
-            if gain != 0.0 {
+            if settings.eq && gain != 0.0 {
                 add(
                     key,
                     label,

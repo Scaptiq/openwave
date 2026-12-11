@@ -1158,7 +1158,7 @@ fn describe_processing(
         if fx.comp {
             active.push("Compressor".into());
         }
-        if fx.eq_low != 0.0 || fx.eq_mid != 0.0 || fx.eq_high != 0.0 {
+        if fx.eq_active() {
             active.push("3-band EQ".into());
         }
         if fx.delay_ms > 0.0 {

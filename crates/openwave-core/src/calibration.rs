@@ -250,6 +250,7 @@ impl Analysis {
         if let Some(tone) = tone {
             next.lowcut = tone.lowcut;
             next.eq_high = tone.eq_high;
+            next.eq = true;
             if let Some(mono) = tone.mono {
                 next.mono = mono;
             }

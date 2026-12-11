@@ -1,7 +1,7 @@
 use super::{
     components::{
         fader::{Fader, FaderChange, LevelMute},
-        fx::FxControls,
+        fx::{FxControls, PluginAction},
         level_meter::LevelMeter,
     },
     dialogs,
@@ -1077,6 +1077,7 @@ impl MatrixState {
                     .unwrap_or_default();
                 strip.fx.set_indicator(fx_active(source, &settings));
                 strip.fx.render(settings);
+                strip.fx.render_plugins(&source.plugins);
             }
         }
 
@@ -1499,6 +1500,7 @@ impl MatrixState {
         });
         let (sid, weak) = (source.id.clone(), Rc::downgrade(self));
         let (calibration_source, calibration_state) = (source.id.clone(), Rc::downgrade(self));
+        let (plugin_source, plugin_state) = (source.id.clone(), Rc::downgrade(self));
         let fx = FxControls::new(
             source.kind == SourceKind::Device,
             move |settings| {
@@ -1516,6 +1518,44 @@ impl MatrixState {
                         source: calibration_source.clone(),
                     });
                 }
+            },
+            move |action| {
+                let Some(state) = plugin_state.upgrade() else {
+                    return;
+                };
+                let Some(expected) = state
+                    .latest
+                    .borrow()
+                    .desired
+                    .sources
+                    .get(&plugin_source)
+                    .map(|source| source.plugins.clone())
+                else {
+                    return;
+                };
+                let command = match action {
+                    PluginAction::Bypass { entry, bypassed } => {
+                        let mut plugins = expected.clone();
+                        let Some(plugin) = plugins.iter_mut().find(|p| p.id == entry) else {
+                            return;
+                        };
+                        if plugin.bypassed == bypassed {
+                            return;
+                        }
+                        plugin.bypassed = bypassed;
+                        AppCommand::EditPlugins {
+                            source: plugin_source.clone(),
+                            expected,
+                            plugins,
+                        }
+                    }
+                    PluginAction::Open { entry } => AppCommand::OpenPluginEditor {
+                        source: plugin_source.clone(),
+                        expected,
+                        entry,
+                    },
+                };
+                (state.submit)(command);
             },
         );
         fx_button.set_popover(Some(&fx.popover));
@@ -2332,6 +2372,7 @@ impl MatrixState {
                         .unwrap_or_default();
                     fx.set_indicator(fx_active(source, &settings));
                     fx.render(settings);
+                    fx.render_plugins(&source.plugins);
                 }
             }
         }
