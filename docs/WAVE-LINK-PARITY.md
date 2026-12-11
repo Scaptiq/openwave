@@ -3218,3 +3218,22 @@ stay visible.
 **Meters in the faders.** Like Wave Link, the source, send and mix faders now
 draw the level inside the fader track instead of in a separate bar. Right-click
 on a send offers "Remove from mix" directly.
+
+### Device page sections — 2026-12-11
+
+Wave Link 3.5's `ElgatoDevicePropertiesVisibilityViewModel` splits the device
+page into a microphone section, a hardware effects section
+(`ShowHardwareEffectsSection`), headphones, self-monitoring options
+(`ShowSelfMonitoringOptions`: `MixerMode`, `MixInputsSourceSelect`), a
+general section (dial function) and LED sections. The OpenWave sidebar now
+follows that split: gain, mute, Clipguard, low cut, phantom power, gain lock
+and calibration under Microphone; expander, compressor and Voice Tune under
+Hardware Effects, with the dynamics parameters folded under each switch; the
+Mic/PC balance with Linear and With-Effects under Self-Monitoring; and the
+dial mode under General.
+
+Channel effects with Clipguard on produced no audio at all: the filter chain
+named the swh limiter by its file name instead of its LADSPA label
+(`fastLookaheadLimiter`), so PipeWire refused the whole filter and the
+microphone vanished from every mix, including self-monitoring through the
+Personal mix.

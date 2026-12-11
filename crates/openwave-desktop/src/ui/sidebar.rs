@@ -37,7 +37,13 @@ pub struct Sidebar {
     selector: adw::ComboRow,
     selector_entries: RefCell<Vec<(UnitId, String)>>,
     microphone: adw::PreferencesGroup,
+    /// Wave Link's hardware effects section (expander, compressor, Voice Tune).
+    effects: adw::PreferencesGroup,
     headphones: adw::PreferencesGroup,
+    /// Wave Link's self-monitoring section (Mic/PC mix and its options).
+    monitoring: adw::PreferencesGroup,
+    /// Wave Link's general section (dial function).
+    general: adw::PreferencesGroup,
     mute: adw::SwitchRow,
     gain: DeviceSlider,
     gain_lock: gtk::ToggleButton,
@@ -51,6 +57,8 @@ pub struct Sidebar {
     hardware_clipguard: adw::SwitchRow,
     hardware_gain_lock: adw::SwitchRow,
     hardware_dynamics: Vec<(DspParameter, DeviceSlider)>,
+    /// Collapsible parameter rows under the expander and compressor switches.
+    dynamics_details: [adw::ExpanderRow; 2],
     hardware_eq: HardwareEq,
     compressor: adw::SwitchRow,
     knob: gtk::Label,
@@ -298,7 +306,6 @@ impl Sidebar {
             .title(tr("device-mute"))
             .subtitle(tr("device-mute-description"))
             .build();
-        microphone.add(&mute);
         let gain = DeviceSlider::new(
             &tr("device-gain"),
             8,
@@ -314,6 +321,7 @@ impl Sidebar {
         gain_lock.add_css_class("flat");
         gain.value_row.add_suffix(&gain_lock);
         gain.add_to(&microphone);
+        microphone.add(&mute);
         let calibration_row = adw::ActionRow::builder()
             .title(tr("device-calibrate-title"))
             .use_markup(false)
@@ -324,7 +332,6 @@ impl Sidebar {
             .build();
         calibration_row.add_suffix(&calibrate);
         calibration_row.set_activatable_widget(Some(&calibrate));
-        microphone.add(&calibration_row);
         {
             let interaction = interaction.clone();
             let submit = submit.clone();
@@ -347,32 +354,52 @@ impl Sidebar {
             .title(tr("device-phantom"))
             .subtitle(tr("device-phantom-description"))
             .build();
-        microphone.add(&phantom);
         let low_cut = adw::SwitchRow::builder()
             .title(tr("device-low-cut"))
             .subtitle(tr("device-low-cut-description"))
             .build();
-        microphone.add(&low_cut);
+        let effects = adw::PreferencesGroup::builder()
+            .title(tr("device-hardware-effects"))
+            .description(tr("device-hardware-effects-description"))
+            .build();
         let expander = adw::SwitchRow::builder()
             .title(tr("device-expander"))
             .subtitle(tr("device-expander-description"))
             .build();
-        microphone.add(&expander);
+        effects.add(&expander);
         let voice_tune = adw::SwitchRow::builder()
             .title(tr("device-voice-tune"))
             .subtitle(tr("device-voice-tune-description"))
             .build();
-        microphone.add(&voice_tune);
+
         let hardware_clipguard = adw::SwitchRow::builder()
             .title(tr("device-clipguard"))
             .subtitle(tr("device-clipguard-description"))
             .build();
-        microphone.add(&hardware_clipguard);
         let hardware_gain_lock = adw::SwitchRow::builder()
             .title(tr("device-hardware-lock"))
             .subtitle(tr("device-hardware-lock-description"))
             .build();
+        // Wave Link order: gain, mute, Clipguard, low cut, phantom power,
+        // gain lock, then the auto-gain wizard.
+        microphone.add(&hardware_clipguard);
+        microphone.add(&low_cut);
+        microphone.add(&phantom);
         microphone.add(&hardware_gain_lock);
+        microphone.add(&calibration_row);
+        let compressor = adw::SwitchRow::builder()
+            .title(tr("device-compressor"))
+            .subtitle(tr("device-compressor-description"))
+            .build();
+        let expander_details = adw::ExpanderRow::builder()
+            .title(tr("device-expander-settings"))
+            .build();
+        let compressor_details = adw::ExpanderRow::builder()
+            .title(tr("device-compressor-settings"))
+            .build();
+        effects.add(&expander_details);
+        effects.add(&compressor);
+        effects.add(&compressor_details);
         let hardware_dynamics: Vec<_> = DspParameter::ALL
             .into_iter()
             .map(|parameter| {
@@ -386,7 +413,11 @@ impl Sidebar {
                     |_, value| format!("{value}"),
                 );
                 slider.value_row.set_subtitle(parameter.suffix());
-                slider.add_to(&microphone);
+                slider.add_to_expander(if parameter.is_compressor() {
+                    &compressor_details
+                } else {
+                    &expander_details
+                });
                 (parameter, slider)
             })
             .collect();
@@ -397,24 +428,30 @@ impl Sidebar {
             &gtk::Adjustment::new(0.0, 0.0, 100.0, 1.0, 10.0, 0.0),
             |_, value| format!("{value:.0}%"),
         );
-        voice_tune_strength.add_to(&microphone);
-        let compressor = adw::SwitchRow::builder()
-            .title(tr("device-compressor"))
-            .subtitle(tr("device-compressor-description"))
+        effects.add(&voice_tune);
+        voice_tune_strength.add_to(&effects);
+        let general = adw::PreferencesGroup::builder()
+            .title(tr("device-general"))
             .build();
-        microphone.add(&compressor);
         let (knob_row, knob) = value_row(&tr("device-knob"), 0);
         knob_row.set_subtitle(&tr("device-knob-description"));
         knob.remove_css_class("monospace");
         knob.add_css_class("dim-label");
-        microphone.add(&knob_row);
+        general.add(&knob_row);
 
         let headphones = adw::PreferencesGroup::builder()
             .title(tr("device-headphones"))
             .build();
+        let monitoring = adw::PreferencesGroup::builder()
+            .title(tr("device-self-monitoring"))
+            .description(tr("device-self-monitoring-description"))
+            .build();
         let hardware_eq = HardwareEq::new(interaction.clone(), submit.clone());
+        content.append(&effects);
         content.append(&hardware_eq.group);
         content.append(&headphones);
+        content.append(&monitoring);
+        content.append(&general);
         let hardware_led = HardwareLed::new(interaction.clone(), submit.clone());
         content.append(&hardware_led.group);
         let headphone = DeviceSlider::new(
@@ -470,17 +507,17 @@ impl Sidebar {
         monitor
             .value_row
             .set_subtitle(&tr("device-monitor-description"));
-        monitor.add_to(&headphones);
+        monitor.add_to(&monitoring);
         let monitor_linear = adw::SwitchRow::builder()
             .title(tr("device-monitor-linear"))
             .subtitle(tr("device-monitor-linear-description"))
             .build();
-        headphones.add(&monitor_linear);
+        monitoring.add(&monitor_linear);
         let monitor_effects = adw::SwitchRow::builder()
             .title(tr("device-monitor-effects"))
             .subtitle(tr("device-monitor-effects-description"))
             .build();
-        headphones.add(&monitor_effects);
+        monitoring.add(&monitor_effects);
         for (row, linear) in [(&monitor_linear, true), (&monitor_effects, false)] {
             let interaction = interaction.clone();
             let submit = submit.clone();
@@ -505,8 +542,10 @@ impl Sidebar {
         {
             let interaction = interaction.clone();
             let submit = submit.clone();
-            let microphone = microphone.downgrade();
-            let headphones = headphones.downgrade();
+            let groups: Vec<_> = [&microphone, &effects, &headphones, &monitoring, &general]
+                .into_iter()
+                .map(|group| group.downgrade())
+                .collect();
             selector.connect_selected_notify(move |row| {
                 if !interaction.accepting() {
                     return;
@@ -520,10 +559,7 @@ impl Sidebar {
                 if let Some(unit) = unit {
                     // Do not expose A's rendered controls as gestures for B.
                     interaction.pending_selection.set(Some(unit));
-                    if let Some(group) = microphone.upgrade() {
-                        group.set_sensitive(false);
-                    }
-                    if let Some(group) = headphones.upgrade() {
+                    for group in groups.iter().filter_map(|group| group.upgrade()) {
                         group.set_sensitive(false);
                     }
                     submit(AppCommand::SelectUnit { unit: Some(unit) });
@@ -883,7 +919,10 @@ impl Sidebar {
             selector,
             selector_entries: RefCell::new(Vec::new()),
             microphone,
+            effects,
             headphones,
+            monitoring,
+            general,
             mute,
             gain,
             gain_lock,
@@ -897,6 +936,7 @@ impl Sidebar {
             hardware_clipguard,
             hardware_gain_lock,
             hardware_dynamics,
+            dynamics_details: [expander_details, compressor_details],
             hardware_eq,
             compressor,
             knob,
@@ -993,6 +1033,9 @@ impl Sidebar {
             .set_sensitive(controls_ready && selected.is_some());
         self.headphones
             .set_sensitive(controls_ready && selected.is_some());
+        for group in [&self.effects, &self.monitoring, &self.general] {
+            group.set_sensitive(controls_ready && selected.is_some());
+        }
         let supports_calibration = selected.is_some_and(|unit| {
             openwave_core::hardware_status::supported(unit.id.profile, &unit.info.firmware)
         });
@@ -1030,8 +1073,12 @@ impl Sidebar {
         for (_, slider) in &self.hardware_dynamics {
             slider.set_visible(has_wave_fx);
         }
+        for details in &self.dynamics_details {
+            details.set_visible(has_wave_fx);
+        }
         self.voice_tune_strength.set_visible(has_wave_fx);
         self.compressor.set_visible(has_wave_fx);
+        self.effects.set_visible(has_wave_fx);
         self.low_z
             .set_visible(selected.is_some_and(|unit| unit.id.profile.profile().has_low_z()));
         if selected
@@ -1047,6 +1094,7 @@ impl Sidebar {
         }
         let has_monitor = selected.is_some_and(|unit| unit.id.profile.profile().has_monitor_mix());
         self.monitor.set_visible(has_monitor);
+        self.monitoring.set_visible(has_monitor);
 
         self.gain_lock.set_active(snapshot.preferences.gain_locked);
         if self.interaction.snapshot.borrow().preferences.gain_locked
@@ -1294,9 +1342,11 @@ impl Sidebar {
             unit.and_then(|unit| monitor.map(|raw| (unit.id, f64::from(raw)))),
             true,
         );
-        self.knob_row.set_visible(profile.is_some_and(|profile| {
+        let has_knob = profile.is_some_and(|profile| {
             profile.legacy.is_some() || profile.id == openwave_core::profiles::ProfileId::WaveXlrMk2
-        }));
+        });
+        self.knob_row.set_visible(has_knob);
+        self.general.set_visible(has_knob);
         self.knob
             .set_label(&match state.map(|state| state.knob_mode) {
                 Some(KnobMode::Gain) => tr("device-gain"),
@@ -1465,6 +1515,105 @@ fn info_row(expander: &adw::ExpanderRow, title: &str) -> gtk::Label {
 mod tests {
     use super::*;
     use crate::ui::test_support::{Rig, descendants, icons, unit};
+
+    #[test]
+    #[ignore = "requires the isolated installed GTK test runner"]
+    fn mk2_sections_follow_wave_link_device_page_order() {
+        use openwave_core::{profiles::ProfileId, protocol::ConfigBuffer};
+        adw::init().unwrap();
+        let mut mk2 = unit("MK2", 1, 0.0);
+        mk2.id.profile = ProfileId::WaveXlrMk2;
+        mk2.info.firmware = "1.0.15".into();
+        let state = ConfigBuffer::decode_vendor(
+            ProfileId::WaveXlrMk2,
+            &[0; 38],
+            &[0x13, 0],
+            &[0, 1, 2, 3, 2, 0],
+        )
+        .unwrap()
+        .with_firmware("1.0.15")
+        .state();
+        mk2.state = openwave_core::model::Observation::Known(state);
+        let sidebar = Sidebar::new(icons(), Rc::new(|_| {}));
+        sidebar.render(Arc::new(AppSnapshot {
+            lifecycle: Lifecycle::Running,
+            selected_unit: Some(mk2.id),
+            units: vec![mk2].into(),
+            ..Default::default()
+        }));
+        // descendants() walks siblings last-first; the groups are siblings.
+        let titles: Vec<String> = descendants::<adw::PreferencesGroup>(&sidebar.widget)
+            .into_iter()
+            .rev()
+            .filter(|group| group.get_visible() && !group.title().is_empty())
+            .map(|group| group.title().to_string())
+            .collect();
+        let position = |title: &str| {
+            titles
+                .iter()
+                .position(|candidate| candidate == title)
+                .unwrap_or_else(|| panic!("{title} missing from {titles:?}"))
+        };
+        let order = [
+            "Microphone",
+            "Hardware Effects",
+            "Headphones",
+            "Self-Monitoring",
+            "General",
+            "Device lighting",
+        ]
+        .map(position);
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{titles:?}");
+        // Self-monitoring holds the Mic/PC balance and both Wave Link options.
+        assert!(sidebar.monitor_linear.get_visible() && sidebar.monitor_effects.get_visible());
+        assert!(sidebar.monitor_effects.is_active() && !sidebar.monitor_linear.is_active());
+        if let Some(directory) = std::env::var_os("OPENWAVE_TEST_SCREENSHOT_DIR") {
+            let window = gtk::Window::builder()
+                .default_width(420)
+                .default_height(1100)
+                .child(&sidebar.widget)
+                .build();
+            window.present();
+            let context = glib::MainContext::default();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while std::time::Instant::now() < deadline {
+                while context.pending() {
+                    context.iteration(false);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            // The sidebar scrolls; capture it page by page.
+            let adjustment = sidebar.widget.vadjustment();
+            let mut page = 0;
+            loop {
+                let paintable = gtk::WidgetPaintable::new(Some(&window));
+                let snapshot = gtk::Snapshot::new();
+                paintable.snapshot(&snapshot, window.width().into(), window.height().into());
+                let node = snapshot.to_node().expect("render node");
+                window
+                    .renderer()
+                    .expect("renderer")
+                    .render_texture(&node, None)
+                    .save_to_png(
+                        std::path::Path::new(&directory).join(format!("sidebar-mk2-{page}.png")),
+                    )
+                    .unwrap();
+                let next = adjustment.value() + adjustment.page_size();
+                if next >= adjustment.upper() || page > 6 {
+                    break;
+                }
+                adjustment.set_value(next);
+                page += 1;
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
+                while std::time::Instant::now() < until {
+                    while context.pending() {
+                        context.iteration(false);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        }
+    }
 
     #[test]
     #[ignore = "requires the isolated installed GTK test runner"]

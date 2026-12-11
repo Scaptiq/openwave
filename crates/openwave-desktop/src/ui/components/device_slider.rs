@@ -53,6 +53,12 @@ impl DeviceSlider {
         group.add(&self.slider_row);
     }
 
+    /// Nests the slider in a collapsible row, like Wave Link's effect cards.
+    pub(crate) fn add_to_expander(&self, row: &adw::ExpanderRow) {
+        row.add_row(&self.value_row);
+        row.add_row(&self.slider_row);
+    }
+
     pub(crate) fn set_visible(&self, visible: bool) {
         self.value_row.set_visible(visible);
         self.slider_row.set_visible(visible);

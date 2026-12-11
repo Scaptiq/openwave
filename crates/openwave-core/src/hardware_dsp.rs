@@ -21,6 +21,18 @@ pub enum DspParameter {
 pub type Dynamics = BTreeMap<DspParameter, f64>;
 
 impl DspParameter {
+    /// Whether this parameter belongs to the compressor (else the expander).
+    pub const fn is_compressor(self) -> bool {
+        matches!(
+            self,
+            Self::CompressorThreshold
+                | Self::CompressorRatio
+                | Self::CompressorAttack
+                | Self::CompressorRelease
+                | Self::CompressorMakeup
+        )
+    }
+
     pub const ALL: [Self; 10] = [
         Self::ExpanderThreshold,
         Self::ExpanderRatio,
