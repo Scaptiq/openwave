@@ -60,6 +60,13 @@ const MK2_LIMITER_ENABLED: u8 = 0;
 /// Limiter mode 2 (hard clip), written when Clipguard is turned off.
 const MK2_LIMITER_HARDCLIP: u8 = 2 << 1;
 const MK2_GAIN_LOCK: u8 = 0x08;
+/// Routing block byte 1 (`mixer/mode`). Wave Link's "linear" option is the
+/// inverse of this flag; the observed unit default is 1.
+const MONITOR_MODE_LINEAR: u8 = 0;
+const MONITOR_MODE_DEFAULT: u8 = 1;
+/// Routing block byte 2 (`mixer_inputs/source_select`).
+const MONITOR_SOURCE_POST_DSP: u8 = 1;
+const MONITOR_SOURCE_POST_VST: u8 = 2;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceState {
@@ -75,6 +82,10 @@ pub struct DeviceState {
     pub hp_volume_db: f64,
     /// Headphone output mute; only vendor-block profiles expose it.
     pub headphone_muted: Option<bool>,
+    /// Linear self-monitoring curve; only vendor-block profiles expose it.
+    pub monitor_linear: Option<bool>,
+    /// Direct monitoring includes the effects; vendor-block profiles only.
+    pub monitor_effects: Option<bool>,
     pub phantom: Option<bool>,
     pub low_impedance: Option<bool>,
     pub low_cut: Option<bool>,
@@ -204,6 +215,8 @@ impl ConfigBuffer {
                 muted: self.bytes[1] & 1 != 0,
                 hp_volume_db: -f64::from(self.headphones[0]) / 4.0,
                 headphone_muted: Some(self.headphones[1] & 1 != 0),
+                monitor_linear: Some(self.monitor[1] == MONITOR_MODE_LINEAR),
+                monitor_effects: Some(self.monitor[2] == MONITOR_SOURCE_POST_VST),
                 phantom: Some(self.bytes[1] & 2 != 0),
                 low_impedance: Some(self.headphones[1] & 2 != 0),
                 low_cut: profile.has_low_cut().then(|| self.bytes[1] & 0x10 != 0),
@@ -242,6 +255,8 @@ impl ConfigBuffer {
             hp_volume_db: f64::from(read_i16(&self.bytes, p.off_hp_vol))
                 / f64::from(profile.hp_scale),
             headphone_muted: None,
+            monitor_linear: None,
+            monitor_effects: None,
             phantom: p.off_phantom.map(|offset| self.bytes[offset] != 0),
             low_impedance: p.off_low_z.map(|offset| self.bytes[offset] != 0),
             low_cut: None,
@@ -311,6 +326,20 @@ impl ConfigBuffer {
                 }
                 DeviceSetting::HeadphoneMute(value) => {
                     self.headphones[1] = (self.headphones[1] & !1) | u8::from(value);
+                }
+                DeviceSetting::MonitorLinear(linear) => {
+                    self.monitor[1] = if linear {
+                        MONITOR_MODE_LINEAR
+                    } else {
+                        MONITOR_MODE_DEFAULT
+                    };
+                }
+                DeviceSetting::MonitorEffects(effects) => {
+                    self.monitor[2] = if effects {
+                        MONITOR_SOURCE_POST_VST
+                    } else {
+                        MONITOR_SOURCE_POST_DSP
+                    };
                 }
                 DeviceSetting::LowImpedance(value) => {
                     self.headphones[1] = (self.headphones[1] & !2) | (u8::from(value) << 1);
@@ -409,8 +438,10 @@ impl ConfigBuffer {
                 self.put_u16(p.off_monitor_mix.expect("validated capability"), value)
             }
             DeviceSetting::LowCut(_) => unreachable!("legacy profiles have no hardware low cut"),
-            DeviceSetting::HeadphoneMute(_) => {
-                unreachable!("legacy profiles have no headphone mute")
+            DeviceSetting::HeadphoneMute(_)
+            | DeviceSetting::MonitorLinear(_)
+            | DeviceSetting::MonitorEffects(_) => {
+                unreachable!("legacy profiles have no headphone mute or routing block")
             }
             DeviceSetting::Expander(_)
             | DeviceSetting::AdjustGainIfUnlocked(_)
@@ -515,6 +546,11 @@ pub fn validate_setting(profile: ProfileId, setting: DeviceSetting) -> Result<De
         }
         DeviceSetting::HeadphoneMute(_) if p.legacy.is_some() => {
             return Err(unsupported("headphone mute"));
+        }
+        DeviceSetting::MonitorLinear(_) | DeviceSetting::MonitorEffects(_)
+            if p.legacy.is_some() =>
+        {
+            return Err(unsupported("monitoring options"));
         }
         DeviceSetting::LowCut(_) if !p.has_low_cut() => return Err(unsupported("low cut")),
         DeviceSetting::Expander(_) if !p.has_wave_fx() => return Err(unsupported("expander")),

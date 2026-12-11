@@ -45,6 +45,8 @@ enum SettingField {
     Compressor,
     Monitor,
     HeadphoneMute,
+    MonitorLinear,
+    MonitorEffects,
 }
 fn setting_field(setting: DeviceSetting) -> SettingField {
     match setting {
@@ -56,6 +58,8 @@ fn setting_field(setting: DeviceSetting) -> SettingField {
         DeviceSetting::Mute(_) => SettingField::Mute,
         DeviceSetting::HeadphoneDb(_) => SettingField::Headphones,
         DeviceSetting::HeadphoneMute(_) => SettingField::HeadphoneMute,
+        DeviceSetting::MonitorLinear(_) => SettingField::MonitorLinear,
+        DeviceSetting::MonitorEffects(_) => SettingField::MonitorEffects,
         DeviceSetting::Phantom(_) => SettingField::Phantom,
         DeviceSetting::LowImpedance(_) => SettingField::LowImpedance,
         DeviceSetting::LowCut(_) => SettingField::LowCut,

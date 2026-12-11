@@ -1262,6 +1262,8 @@ mod tests {
                 muted: false,
                 hp_volume_db: -10.0,
                 headphone_muted: Some(false),
+                monitor_linear: Some(false),
+                monitor_effects: Some(true),
                 phantom: Some(false),
                 low_impedance: Some(false),
                 low_cut: Some(false),

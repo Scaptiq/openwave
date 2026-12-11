@@ -35,6 +35,8 @@ fn mk2_unit(serial: &str, monitor_mix: u16, hw_muted: bool) -> UnitSnapshot {
             muted: hw_muted,
             hp_volume_db: -12.0,
             headphone_muted: Some(false),
+            monitor_linear: Some(false),
+            monitor_effects: Some(true),
             phantom: Some(false),
             low_impedance: Some(false),
             low_cut: Some(true),

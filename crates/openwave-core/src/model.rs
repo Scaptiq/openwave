@@ -178,6 +178,12 @@ pub enum DeviceSetting {
     HeadphoneDb(f64),
     /// Headphone output mute, vendor-block profiles only (block 5 byte 1 bit 0).
     HeadphoneMute(bool),
+    /// Wave Link's "linear" self-monitoring curve, vendor-block profiles only
+    /// (routing block byte 1 `mixer/mode`; linear is mode 0).
+    MonitorLinear(bool),
+    /// Include the effects in direct monitoring, vendor-block profiles only
+    /// (routing block byte 2 `mixer_inputs/source_select`: 2 post-VST, 1 post-DSP).
+    MonitorEffects(bool),
     Phantom(bool),
     LowImpedance(bool),
     LowCut(bool),

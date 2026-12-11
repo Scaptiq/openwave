@@ -59,6 +59,8 @@ pub struct Sidebar {
     low_z: adw::SwitchRow,
     headphone_mute: adw::SwitchRow,
     monitor: DeviceSlider,
+    monitor_linear: adw::SwitchRow,
+    monitor_effects: adw::SwitchRow,
     autostart: adw::SwitchRow,
     hidden_autostart: adw::SwitchRow,
     tray_color: adw::ComboRow,
@@ -469,6 +471,37 @@ impl Sidebar {
             .value_row
             .set_subtitle(&tr("device-monitor-description"));
         monitor.add_to(&headphones);
+        let monitor_linear = adw::SwitchRow::builder()
+            .title(tr("device-monitor-linear"))
+            .subtitle(tr("device-monitor-linear-description"))
+            .build();
+        headphones.add(&monitor_linear);
+        let monitor_effects = adw::SwitchRow::builder()
+            .title(tr("device-monitor-effects"))
+            .subtitle(tr("device-monitor-effects-description"))
+            .build();
+        headphones.add(&monitor_effects);
+        for (row, linear) in [(&monitor_linear, true), (&monitor_effects, false)] {
+            let interaction = interaction.clone();
+            let submit = submit.clone();
+            row.connect_active_notify(move |row| {
+                if interaction.updating.get() || !row.is_sensitive() {
+                    return;
+                }
+                if let Some(unit) = interaction.selected() {
+                    let setting = if linear {
+                        DeviceSetting::MonitorLinear(row.is_active())
+                    } else {
+                        DeviceSetting::MonitorEffects(row.is_active())
+                    };
+                    submit(AppCommand::SetDeviceSetting {
+                        unit,
+                        setting,
+                        timing: EditTiming::Immediate,
+                    });
+                }
+            });
+        }
         {
             let interaction = interaction.clone();
             let submit = submit.clone();
@@ -872,6 +905,8 @@ impl Sidebar {
             low_z,
             headphone_mute,
             monitor,
+            monitor_linear,
+            monitor_effects,
             autostart,
             hidden_autostart,
             tray_color,
@@ -1094,6 +1129,8 @@ impl Sidebar {
         let mut phantom = state.and_then(|state| state.phantom);
         let mut low_z = state.and_then(|state| state.low_impedance);
         let mut headphone_mute = state.and_then(|state| state.headphone_muted);
+        let mut monitor_linear = state.and_then(|state| state.monitor_linear);
+        let mut monitor_effects = state.and_then(|state| state.monitor_effects);
         let mut low_cut = state.and_then(|state| state.low_cut);
         let mut expander = state.and_then(|state| state.expander);
         let mut voice_tune = state.and_then(|state| state.voice_tune);
@@ -1119,6 +1156,8 @@ impl Sidebar {
                     DeviceSetting::Phantom(value) => phantom = Some(value),
                     DeviceSetting::LowImpedance(value) => low_z = Some(value),
                     DeviceSetting::HeadphoneMute(value) => headphone_mute = Some(value),
+                    DeviceSetting::MonitorLinear(value) => monitor_linear = Some(value),
+                    DeviceSetting::MonitorEffects(value) => monitor_effects = Some(value),
                     DeviceSetting::LowCut(value) => low_cut = Some(value),
                     DeviceSetting::Expander(value) => expander = Some(value),
                     DeviceSetting::VoiceTune(value) => voice_tune = Some(value),
@@ -1212,6 +1251,14 @@ impl Sidebar {
         self.headphone_mute.set_sensitive(headphone_mute.is_some());
         self.headphone_mute
             .set_active(headphone_mute.unwrap_or(false));
+        for (row, value) in [
+            (&self.monitor_linear, monitor_linear),
+            (&self.monitor_effects, monitor_effects),
+        ] {
+            row.set_visible(value.is_some());
+            row.set_sensitive(value.is_some());
+            row.set_active(value.unwrap_or(false));
+        }
         self.low_cut.set_sensitive(low_cut.is_some());
         self.low_cut.set_active(low_cut.unwrap_or(false));
         self.expander.set_sensitive(expander.is_some());

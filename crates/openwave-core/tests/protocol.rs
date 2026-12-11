@@ -499,6 +499,8 @@ fn dock_patches_preserve_reserved_bits_and_every_unrelated_block() {
         assert_eq!(original.state().phantom, Some(flags & 2 != 0));
         assert_eq!(original.state().low_impedance, Some(flags & 2 != 0));
         assert_eq!(original.state().headphone_muted, Some(flags & 1 != 0));
+        assert_eq!(original.state().monitor_linear, Some(false));
+        assert_eq!(original.state().monitor_effects, Some(false));
         assert_eq!(original.state().hp_volume_db, -12.75);
         assert_eq!(original.state().gain_raw, 35);
         assert_eq!(original.state().monitor_mix, Some(100));
@@ -515,6 +517,10 @@ fn dock_patches_preserve_reserved_bits_and_every_unrelated_block() {
             DeviceSetting::HeadphoneMute(false),
             DeviceSetting::HeadphoneMute(true),
             DeviceSetting::MonitorMix(200),
+            DeviceSetting::MonitorLinear(true),
+            DeviceSetting::MonitorLinear(false),
+            DeviceSetting::MonitorEffects(true),
+            DeviceSetting::MonitorEffects(false),
         ] {
             let mut expected_settings = settings;
             let mut expected_headphones = headphones;
@@ -533,6 +539,8 @@ fn dock_patches_preserve_reserved_bits_and_every_unrelated_block() {
                     expected_headphones[1] = (flags & !1) | u8::from(on)
                 }
                 DeviceSetting::MonitorMix(_) => expected_monitor[0] = 200,
+                DeviceSetting::MonitorLinear(on) => expected_monitor[1] = u8::from(!on),
+                DeviceSetting::MonitorEffects(on) => expected_monitor[2] = if on { 2 } else { 1 },
                 DeviceSetting::LowCut(_)
                 | DeviceSetting::Expander(_)
                 | DeviceSetting::VoiceTune(_)
@@ -775,6 +783,27 @@ fn calibration_eq_admission_requires_exact_values_and_a_verified_transaction() {
                 }
             )
             .is_err()
+        );
+    }
+}
+
+#[test]
+fn mk2_monitoring_options_follow_the_observed_routing_block() {
+    // Routing block read from a Wave XLR MK.2 on firmware 1.0.15.
+    let monitor = [0x00, 0x01, 0x02, 0x03, 0x02, 0x00];
+    let config =
+        ConfigBuffer::decode_vendor(ProfileId::WaveXlrMk2, &[0; 38], &[0x13, 0x00], &monitor)
+            .unwrap();
+    assert_eq!(config.state().monitor_linear, Some(false));
+    assert_eq!(config.state().monitor_effects, Some(true));
+    for profile in [ProfileId::WaveXlr, ProfileId::Wave3] {
+        assert!(
+            openwave_core::protocol::validate_setting(profile, DeviceSetting::MonitorLinear(true))
+                .is_err()
+        );
+        assert!(
+            openwave_core::protocol::validate_setting(profile, DeviceSetting::MonitorEffects(true))
+                .is_err()
         );
     }
 }
