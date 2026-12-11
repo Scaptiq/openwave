@@ -120,7 +120,15 @@ fn clip_guard_renders_a_lookahead_limiter_and_can_be_toggled() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|node| node["plugin"] == "fast_lookahead_limiter_1913")
+            .any(|node| node["plugin"] == "fast_lookahead_limiter_1913"
+                // The plugin's LADSPA label; the file name is not a label,
+                // and PipeWire refuses the whole filter for an unknown one.
+                && node["label"] == "fastLookaheadLimiter")
+    );
+    // The limiter is a stereo plugin: its ports are numbered.
+    assert_eq!(
+        graph["filter.graph"]["outputs"],
+        json!(["clipguard_0:Output 1"])
     );
 }
 
@@ -137,7 +145,7 @@ fn clip_guard_limits_after_eq_and_delay_in_every_output_channel() {
         for channel in 0..outputs {
             assert_eq!(
                 graph["outputs"][channel],
-                format!("clipguard_{channel}:Output")
+                format!("clipguard_{channel}:Output 1")
             );
             let links = graph["links"].as_array().unwrap();
             for (output, input) in [
@@ -147,7 +155,7 @@ fn clip_guard_limits_after_eq_and_delay_in_every_output_channel() {
                 ),
                 (
                     format!("delay_{channel}:Out"),
-                    format!("clipguard_{channel}:Input"),
+                    format!("clipguard_{channel}:Input 1"),
                 ),
             ] {
                 assert!(

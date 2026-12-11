@@ -216,6 +216,8 @@ pub fn capture_channels(observed: Option<u32>) -> Result<u32> {
     }
 }
 
+const LIMITER_PLUGIN: &str = "fast_lookahead_limiter_1913";
+
 pub fn render_fx_config(source: &Source, channels: u32, owner: &str) -> Result<Option<String>> {
     let settings = source
         .fx
@@ -267,10 +269,14 @@ pub fn render_fx_config(source: &Source, channels: u32, owner: &str) -> Result<O
             if let Some(config) = config {
                 node["config"] = config;
             }
-            strip.push((
-                format!("{name}:{}", if plugin.is_some() { "Input" } else { "In" }),
-                format!("{name}:{}", if plugin.is_some() { "Output" } else { "Out" }),
-            ));
+            // swh's lookahead limiter is a stereo plugin ("Input 1"/"Output 1");
+            // each strip uses its first channel.
+            let (input, output) = match plugin {
+                Some(LIMITER_PLUGIN) => ("Input 1", "Output 1"),
+                Some(_) => ("Input", "Output"),
+                None => ("In", "Out"),
+            };
+            strip.push((format!("{name}:{input}"), format!("{name}:{output}")));
             nodes.push(node);
         };
         if settings.lowcut != 0 {
@@ -337,11 +343,12 @@ pub fn render_fx_config(source: &Source, channels: u32, owner: &str) -> Result<O
         if settings.clipguard {
             add(
                 "clipguard",
-                "fast_lookahead_limiter",
+                // The LADSPA label inside fast_lookahead_limiter_1913.so.
+                "fastLookaheadLimiter",
                 Some(json!({
                     "Input gain (dB)":0.0,"Limit (dB)":-1.0,"Release time (s)":0.1
                 })),
-                Some("fast_lookahead_limiter_1913"),
+                Some(LIMITER_PLUGIN),
                 None,
             );
         }
